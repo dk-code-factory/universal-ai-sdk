@@ -620,9 +620,11 @@ slot. Delivery accepted during an active turn can appear at the next peer-tool
 boundary for the same work. If the turn ends first, the SDK queues one follow-up
 turn. A recipient busy with different work receives a separate queued turn, so
 accounting keeps the correct work identity. Ordinary tool output is unchanged;
-there is no immediate native interruption or speaker scheduler. Independent
-instances can progress concurrently while each instance runs one native turn at
-a time, including when the orchestrator concurrency is one.
+there is no immediate native interruption or speaker scheduler. Eligible
+instances can execute native turns concurrently within configured global and
+provider concurrency limits. Each instance runs one native turn at a time. With
+global concurrency one, native execution is serialized while peer receipts and
+coordination continue without another execution permit or deadlocking peer calls.
 
 `PeerReceipts()` distinguishes approval and terminal routing results. Tool inbox
 delivery means a payload was returned through the tool, not that a model read or
