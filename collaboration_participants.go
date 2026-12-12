@@ -442,13 +442,14 @@ func safeParticipantError(err error) error {
 	}
 	// Equality against SDK-owned comparable sentinels never calls user Error,
 	// Is, Unwrap or MarshalJSON methods while the state lock is held.
-	for _, safe := range []error{context.DeadlineExceeded, context.Canceled,
-		ErrReplacementRequired, ErrParticipantPolicy, ErrHostAccess,
-		ErrCoordinatorDecision, ErrCoordinatorClosed, ErrCoordinatorRepair,
-		ErrCoordinatorGrant, ErrCollaborationTools, ErrPeerConflict, ErrClosed,
-		ErrWorkLimit, ErrCollaborationOverflow} {
+	for _, safe := range participantErrorSentinels() {
 		if err == safe {
 			return safe
+		}
+	}
+	for _, kind := range participantErrorKinds() {
+		if err == kind {
+			return kind
 		}
 	}
 	return ErrParticipantPolicy
@@ -602,6 +603,9 @@ func CollaborationParticipantOperation() CollaborationOperation {
 			if old.row.Proposal.Content != string(mustCoordinatorJSON(args.Effects)) {
 				return nil, ErrPeerConflict
 			}
+			if args.Action == "propose" && args.Permit != "" {
+				return nil, ErrPeerConflict
+			}
 			if args.Action == "self_update" {
 				record := h.coordinator.byProposal[old.row.Proposal.ProposalID]
 				if record == nil || record.selfPermit == nil || record.selfPermit.row.ID != args.Permit {
@@ -686,23 +690,32 @@ func strictParticipantJSON(raw []byte) bool {
 	return err == io.EOF
 }
 
-// Validator errors are arbitrary host objects. Classify wrapped contexts once,
+// Execution and validator errors are arbitrary host objects. Classify SDK matches once,
 // outside SDK locks, then retain only SDK-owned errors for public projections.
 func classifyParticipantError(err error) error {
 	if err == nil {
 		return nil
 	}
-	cancelled, expired := errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded)
-	if cancelled && expired {
-		return errors.Join(context.Canceled, context.DeadlineExceeded)
+	var matches []error
+	for _, sentinel := range participantErrorSentinels() {
+		if errors.Is(err, sentinel) {
+			matches = append(matches, sentinel)
+		}
 	}
-	if cancelled {
-		return context.Canceled
+	for _, kind := range participantErrorKinds() {
+		if errors.Is(err, kind) {
+			// Rebuild typed evidence without retaining provider, operation, message
+			// or arbitrary causes. The category itself remains usable with As too.
+			matches = append(matches, &Error{Kind: kind, cause: kind})
+		}
 	}
-	if expired {
-		return context.DeadlineExceeded
+	if len(matches) == 0 {
+		return ErrParticipantPolicy
 	}
-	return safeParticipantError(err)
+	if len(matches) == 1 {
+		return matches[0]
+	}
+	return errors.Join(matches...)
 }
 func (h *Collaboration) participantRememberReceiptLocked(result PeerToolResult) {
 	if result.Receipt == nil {
@@ -712,4 +725,24 @@ func (h *Collaboration) participantRememberReceiptLocked(result PeerToolResult) 
 		receipt := *result.Receipt
 		record.participantReceipt = &receipt
 	}
+}
+
+// These finite targets are SDK-owned. Matching host wrappers is restricted to
+// classifyParticipantError outside locks; locked projections use equality only.
+func participantErrorKinds() []ErrorKind {
+	// Prefer the specific model category before its general unavailable match.
+	return []ErrorKind{ErrNativeFailure, ErrAuthenticationRequired, ErrUnsupportedFeature,
+		ErrModelUnavailable, ErrUnavailable, ErrProtocolFailure, ErrConversationLost,
+		ErrBackpressure, ErrOwnershipConflict, ErrInterrupted, ErrBudgetExhausted, ErrBudgetUnknownCost}
+}
+func participantErrorSentinels() []error {
+	return []error{context.Canceled, context.DeadlineExceeded,
+		ErrInvalidContent, ErrUnsupportedContent, ErrInvalidOutputSchema, ErrUnsupportedOutputSchema,
+		ErrInvalidStructuredOutput, ErrNoStructuredOutput, ErrDecodeStructuredOutput,
+		ErrQuestionInvalid, ErrQuestionUnsupported, ErrQuestionUnavailable, ErrQuestionCanceled, ErrQuestionHandler,
+		ErrStreamBackpressure, ErrStreamHandler, ErrNativeChildOverflow, ErrQueueFull, ErrClosed,
+		ErrAgentLeased, ErrAgentBusy, ErrCollaborationOverflow, ErrWorkLimit,
+		ErrPeerDecision, ErrPeerConflict, ErrPeerPolicyClosed,
+		ErrCoordinatorDecision, ErrCoordinatorClosed, ErrCoordinatorRepair, ErrCoordinatorGrant,
+		ErrCollaborationTools, ErrCollaborationOrigin, ErrParticipantPolicy, ErrHostAccess, ErrReplacementRequired}
 }

@@ -142,23 +142,18 @@ func (e participantReentrantWrappedError) MarshalJSON() ([]byte, error) {
 }
 
 func TestParticipantWrappedValidatorContextsReachProjectedHistory(t *testing.T) {
-	for _, mode := range []string{"cancel", "deadline", "both", "reentrant"} {
+	for _, mode := range participantProjectionErrorModes() {
 		t.Run(mode, func(t *testing.T) {
 			observed := make(chan string, 32)
 			var f *participantFixture
 			op := scopedTestOperation(t, func(context.Context, CollaborationInvocation, json.RawMessage) (any, error) { return nil, nil })
 			f = newParticipantFixture(t, false, ParticipantOptions{}, func(o *CoordinatorOptions) {
 				o.ValidateGrants = func(context.Context, CoordinatorRequest, CoordinatorDecision) error {
-					switch mode {
-					case "cancel":
-						return fmt.Errorf("private validator payload: %w", context.Canceled)
-					case "deadline":
-						return fmt.Errorf("private validator payload: %w", context.DeadlineExceeded)
-					case "both":
-						return fmt.Errorf("private validator payload: %w", errors.Join(context.Canceled, context.DeadlineExceeded))
-					default:
-						return participantReentrantWrappedError{h: f.h, cause: context.Canceled, observed: observed}
+					cause := participantProjectionCause(mode)
+					if mode == "reentrant" {
+						return participantReentrantWrappedError{h: f.h, cause: cause, observed: observed}
 					}
+					return fmt.Errorf("private validator payload: %w", cause)
 				}
 			}, op)
 			source := f.start(t, "wrapped-"+mode, "a")
@@ -166,11 +161,7 @@ func TestParticipantWrappedValidatorContextsReachProjectedHistory(t *testing.T) 
 			result := participantApply(t, f, req, "denied")
 			check := func(err error) {
 				t.Helper()
-				cancelled := mode != "deadline"
-				expired := mode == "deadline" || mode == "both"
-				if errors.Is(err, context.Canceled) != cancelled || errors.Is(err, context.DeadlineExceeded) != expired {
-					t.Fatal("projected wrapped context lost", mode, err)
-				}
+				assertParticipantProjectionMatches(t, mode, err)
 				if strings.Contains(err.Error(), "private") {
 					t.Fatal("private payload leaked", err)
 				}
@@ -224,6 +215,14 @@ func TestParticipantProposalRetryKeepsOriginalReceipt(t *testing.T) {
 			f := newParticipantFixture(t, false, ParticipantOptions{}, nil)
 			source := f.start(t, "retry-"+terminal, "a")
 			input := map[string]any{"action": "propose", "key": "once", "revision": f.h.Snapshot().Coordinator.Revision, "effects": CoordinatorEffects{Patches: []ParticipantPatch{{Participant: "a", Set: map[string]string{"status": "value"}}}}}
+			malformed := make(map[string]any)
+			for key, value := range input {
+				malformed[key] = value
+			}
+			malformed["permit"] = "unexpected-permit"
+			if _, err := participantExecute(source, malformed); !errors.Is(err, ErrParticipantPolicy) || len(f.h.Snapshot().Coordinator.Records) != 0 {
+				t.Fatal("malformed first proposal was admitted", err)
+			}
 			first, err := participantExecute(source, input)
 			if err != nil {
 				t.Fatal(err)
@@ -241,6 +240,14 @@ func TestParticipantProposalRetryKeepsOriginalReceipt(t *testing.T) {
 				}
 				if !reflect.DeepEqual(original, *out.(PeerToolResult).Receipt) {
 					t.Fatal("retry changed original receipt", original, out)
+				}
+				before := f.h.Snapshot()
+				if _, err := participantExecute(source, malformed); !errors.Is(err, ErrPeerConflict) {
+					t.Fatal("changed proposal permit did not conflict", err)
+				}
+				after := f.h.Snapshot()
+				if !reflect.DeepEqual(before.Coordinator.Records, after.Coordinator.Records) || !reflect.DeepEqual(before.ParticipantPolicy, after.ParticipantPolicy) || len(before.Peers.Routes) != len(after.Peers.Routes) {
+					t.Fatal("changed-permit retry changed records or capability uses")
 				}
 			}
 			assertRetry() // Pending state is not the original proposed receipt.
@@ -279,7 +286,7 @@ func TestParticipantProposalRetryKeepsOriginalReceipt(t *testing.T) {
 
 func TestParticipantCompletedWorkContextsReachProjectedRequests(t *testing.T) {
 	for _, prebound := range []bool{false, true} {
-		for _, mode := range []string{"cancel", "deadline", "both", "reentrant"} {
+		for _, mode := range participantProjectionErrorModes() {
 			t.Run(fmt.Sprintf("%v/%s", prebound, mode), func(t *testing.T) {
 				observed := make(chan string, 64)
 				var f *participantFixture
@@ -290,12 +297,8 @@ func TestParticipantCompletedWorkContextsReachProjectedRequests(t *testing.T) {
 						if err != nil || request.Prompt != "source" {
 							return response, err
 						}
-						var cause error = context.Canceled
-						if mode == "deadline" {
-							cause = context.DeadlineExceeded
-						} else if mode == "both" {
-							cause = errors.Join(context.Canceled, context.DeadlineExceeded)
-						} else if mode == "reentrant" {
+						cause := participantProjectionCause(mode)
+						if mode == "reentrant" {
 							return response, participantReentrantWrappedError{h: f.h, cause: cause, observed: observed}
 						}
 						return response, fmt.Errorf("private completed-work payload: %w", cause)
@@ -316,15 +319,17 @@ func TestParticipantCompletedWorkContextsReachProjectedRequests(t *testing.T) {
 				original := collabReceive(t, f.h.Outcomes()) // Observe A settlement before B proposes.
 				check := func(err error) {
 					t.Helper()
-					if errors.Is(err, context.Canceled) != (mode != "deadline") || errors.Is(err, context.DeadlineExceeded) != (mode == "deadline" || mode == "both") {
-						t.Fatal("completed work context classification lost", mode, err)
-					}
+					assertParticipantProjectionMatches(t, mode, err, original.Outcome.Err)
 				}
 				check(original.Outcome.Err)
 				if !strings.Contains(original.Outcome.Err.Error(), "private") || !strings.Contains(f.h.Snapshot().Work[0].Outcome.Outcome.Err.Error(), "private") {
 					t.Fatal("privileged completed work error payload lost")
 				}
-				if original.State != "cancelled" || original.Outcome.Result.TaskID != source.request.TaskID || target.ctx.Err() != nil {
+				wantState := "failed"
+				if errors.Is(original.Outcome.Err, ErrInterrupted) || errors.Is(original.Outcome.Err, context.Canceled) || errors.Is(original.Outcome.Err, context.DeadlineExceeded) {
+					wantState = "cancelled"
+				}
+				if original.State != wantState || original.Outcome.Result.TaskID != source.request.TaskID || target.ctx.Err() != nil {
 					t.Fatal("source completion did not retain live peer task")
 				}
 				// B uses its actual still-running task context and retained source work authority.
@@ -390,5 +395,108 @@ func TestParticipantCompletedWorkContextsReachProjectedRequests(t *testing.T) {
 				peerRouteSnapshot(t, f.h, root.Proposal.ProposalID, true)
 			})
 		}
+	}
+}
+
+func participantProjectionErrorModes() []string {
+	return []string{"cancel", "deadline", "both", "reentrant", "interrupted", "typed-interrupted", "combined", "categories", "sentinels"}
+}
+func participantProjectionKinds() []ErrorKind {
+	return []ErrorKind{ErrNativeFailure, ErrAuthenticationRequired, ErrUnsupportedFeature, ErrUnavailable, ErrModelUnavailable, ErrProtocolFailure, ErrConversationLost, ErrBackpressure, ErrOwnershipConflict, ErrInterrupted, ErrBudgetExhausted, ErrBudgetUnknownCost}
+}
+func participantProjectionCause(mode string) error {
+	switch mode {
+	case "cancel":
+		return context.Canceled
+	case "reentrant":
+		return errors.Join(context.Canceled, ErrInterrupted, ErrPeerConflict)
+	case "deadline":
+		return context.DeadlineExceeded
+	case "both":
+		return errors.Join(context.Canceled, context.DeadlineExceeded)
+	case "interrupted":
+		return ErrInterrupted
+	case "typed-interrupted":
+		return &Error{Kind: ErrInterrupted, Provider: "private-provider", Operation: "private-operation", message: "private-message", cause: errors.New("private-cause")}
+	case "combined":
+		return errors.Join(participantProjectionCause("typed-interrupted"), context.Canceled, context.DeadlineExceeded, ErrPeerConflict, ErrQueueFull, ErrInvalidContent)
+	case "categories":
+		var causes []error
+		for _, kind := range participantProjectionKinds() {
+			causes = append(causes, &Error{Kind: kind, Provider: "private-provider", Operation: "private-operation", message: "private-message", cause: errors.New("private-cause")})
+		}
+		return errors.Join(causes...)
+	case "sentinels":
+		return errors.Join(ErrPeerConflict, ErrCoordinatorGrant, ErrQuestionCanceled, ErrInvalidContent, ErrQueueFull)
+	}
+	panic("unknown error stimulus")
+}
+func assertParticipantProjectionMatches(t *testing.T, mode string, got error, expected ...error) {
+	t.Helper()
+	want := participantProjectionCause(mode)
+	if len(expected) > 0 {
+		want = expected[0]
+	}
+	targets := []error{context.Canceled, context.DeadlineExceeded, ErrPeerConflict, ErrCoordinatorGrant, ErrQuestionCanceled, ErrInvalidContent, ErrQueueFull}
+	for _, kind := range participantProjectionKinds() {
+		targets = append(targets, kind)
+	}
+	for _, target := range targets {
+		if errors.Is(got, target) != errors.Is(want, target) {
+			t.Fatalf("projected SDK error match lost or invented: mode=%s target=%v got=%v", mode, target, got)
+		}
+	}
+}
+
+func TestParticipantSafeErrorClassificationPreservesSDKMatches(t *testing.T) {
+	// Independent public targets cover identity sentinels and category implications.
+	targets := []error{context.Canceled, context.DeadlineExceeded,
+		ErrInvalidContent, ErrUnsupportedContent, ErrInvalidOutputSchema, ErrUnsupportedOutputSchema,
+		ErrInvalidStructuredOutput, ErrNoStructuredOutput, ErrDecodeStructuredOutput,
+		ErrQuestionInvalid, ErrQuestionUnsupported, ErrQuestionUnavailable, ErrQuestionCanceled, ErrQuestionHandler,
+		ErrStreamBackpressure, ErrStreamHandler, ErrNativeChildOverflow, ErrQueueFull, ErrClosed,
+		ErrAgentLeased, ErrAgentBusy, ErrCollaborationOverflow, ErrWorkLimit,
+		ErrPeerDecision, ErrPeerConflict, ErrPeerPolicyClosed,
+		ErrCoordinatorDecision, ErrCoordinatorClosed, ErrCoordinatorRepair, ErrCoordinatorGrant,
+		ErrCollaborationTools, ErrCollaborationOrigin, ErrParticipantPolicy, ErrHostAccess, ErrReplacementRequired}
+	for _, kind := range participantProjectionKinds() {
+		targets = append(targets, kind)
+	}
+	for i, target := range targets {
+		t.Run(fmt.Sprint(i), func(t *testing.T) {
+			raw := fmt.Errorf("private-wrapper: %w", errors.Join(target, context.Canceled, context.DeadlineExceeded))
+			safe := classifyParticipantError(raw)
+			for _, match := range targets {
+				if errors.Is(safe, match) != errors.Is(raw, match) {
+					t.Fatal("SDK identity or category matching changed", target, match)
+				}
+			}
+			if strings.Contains(safe.Error(), "private") || errors.Is(safe, raw) {
+				t.Fatal("host wrapper retained")
+			}
+		})
+	}
+	for _, kind := range participantProjectionKinds() {
+		t.Run(string(kind), func(t *testing.T) {
+			raw := &Error{Kind: kind, Provider: "private-provider", Operation: "private-operation", message: "private-message", cause: errors.New("private-cause")}
+			safe := classifyParticipantError(fmt.Errorf("private-wrapper: %w", raw))
+			var projected *Error
+			var category ErrorKind
+			if !errors.As(safe, &projected) || projected == raw || projected.Kind != kind || projected.Provider != "" || projected.Operation != "" || projected.message != "" || projected.cause != kind {
+				t.Fatal("safe typed error retained host evidence")
+			}
+			if !errors.As(safe, &category) || category != kind {
+				t.Fatal("safe SDK category is unavailable to As")
+			}
+			for _, match := range targets {
+				if errors.Is(safe, match) != errors.Is(raw, match) {
+					t.Fatal("typed error matching changed", kind, match)
+				}
+			}
+			assertNoParticipantText(t, safe, "private")
+		})
+	}
+	if classifyParticipantError(nil) != nil || classifyParticipantError(errors.New("private unknown host payload")) != ErrParticipantPolicy {
+		t.Fatal("unknown error redaction changed")
 	}
 }
