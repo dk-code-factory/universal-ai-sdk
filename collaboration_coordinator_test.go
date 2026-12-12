@@ -909,3 +909,147 @@ func TestCoordinatorSnapshotSizingDoesNotInvokeHostErrorCode(t *testing.T) {
 	default:
 	}
 }
+
+func TestCoordinatorInterruptOriginalIdentityAndSettlement(t *testing.T) {
+	for _, kind := range []string{"accept", "revise"} {
+		t.Run(kind, func(t *testing.T) {
+			b := newInterruptBackend()
+			runGate, controlGate := make(chan struct{}), make(chan struct{})
+			b.returnGate = runGate
+			b.control = func(ctx context.Context, r InterruptRequest, s *interruptSession) (InterruptResult, error) {
+				close(s.stop)
+				select {
+				case <-controlGate:
+				case <-ctx.Done():
+					return InterruptResult{}, ctx.Err()
+				}
+				return InterruptResult{AgentID: r.AgentID, TaskID: r.TaskID, State: InterruptInterrupted, Reusable: true}, nil
+			}
+			f := newCoordinatorFixture(t, false, nil, func(chan<- collaborationToolSession) Backend { return b })
+			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+			defer cancel()
+			f.work <- Work{ID: "original", Goal: "source", Assignee: "a"}
+			if admission := collabReceive(t, f.h.Admissions()); !admission.Admitted {
+				t.Fatal(admission)
+			}
+			source := collabReceive(t, b.started)
+			peerPropose(t, collaborationToolSession{ctx: source.ctx, request: source.request}, "continuation", "a")
+			req := collabReceive(t, f.h.CoordinatorRequests())
+			d := coordinatorDecisionFor(req, "continue", kind)
+			if kind == "revise" {
+				d.Guidance = "include evidence"
+			}
+			f.decisions <- d
+			if r := coordinatorResultFor(t, f.h, d.ID); !r.Applied {
+				t.Fatal(r)
+			}
+			f.h.mu.Lock()
+			w := f.h.byID["original"]
+			f.h.mu.Unlock()
+			select {
+			case <-w.ready:
+			case <-ctx.Done():
+				t.Fatal("original submission readiness was not published")
+			}
+			f.h.mu.Lock()
+			original := w.task
+			f.h.mu.Unlock()
+			if original == nil {
+				t.Fatal("original submission was not published")
+			}
+			interrupted := make(chan error, 1)
+			go func() {
+				r, err := f.h.Interrupt(ctx, "original")
+				if err == nil && (r.TaskID != source.request.TaskID || !r.Reusable) {
+					err = errors.New("control targeted a continuation")
+				}
+				interrupted <- err
+			}()
+			if r := collabReceive(t, b.requests); r.TaskID != source.request.TaskID {
+				t.Fatal(r)
+			}
+			// Returning from Run alone cannot publish final accounting or start
+			// the same-agent continuation while the control call is unsettled.
+			close(runGate)
+			c := f.agents[0].c
+			collabEventually(t, func() bool {
+				c.mu.Lock()
+				defer c.mu.Unlock()
+				return c.running != nil && c.running.returned
+			})
+			select {
+			case <-original.done:
+				t.Fatal("task settled before interruption control")
+			default:
+			}
+			select {
+			case r := <-f.h.Outcomes():
+				t.Fatal("work outcome preceded control settlement", r)
+			case r := <-b.started:
+				t.Fatal("continuation bypassed control fence", r.request)
+			default:
+			}
+			f.h.mu.Lock()
+			pending := w.row.Outcome == nil && w.nativeActive > 0
+			f.h.mu.Unlock()
+			if !pending {
+				t.Fatal("runner guessed physical settlement")
+			}
+			close(controlGate)
+			if err := collabReceive(t, interrupted); err != nil {
+				t.Fatal(err)
+			}
+			outcome := collabReceive(t, f.h.Outcomes())
+			if outcome.State != "cancelled" || !errors.Is(outcome.Outcome.Err, ErrInterrupted) || outcome.Outcome.Result.Text != "partial" || outcome.Outcome.Result.Cost.EstimatedUSD == nil {
+				t.Fatal(outcome)
+			}
+			next := collabReceive(t, b.started)
+			if next.request.TaskID == source.request.TaskID || next.request.Correlation.WorkID != "original" {
+				t.Fatal("continuation lost exact task identity", next.request)
+			}
+			f.h.mu.Lock()
+			unchanged := w.task == original
+			f.h.mu.Unlock()
+			if !unchanged {
+				t.Fatal("peer or repair replaced original control handle")
+			}
+			if _, err := f.h.Interrupt(ctx, "original"); !errors.Is(err, ErrUnavailable) {
+				t.Fatal("settled original targeted continuation", err)
+			}
+			close(next.finish)
+			collabEventually(t, func() bool {
+				f.h.mu.Lock()
+				defer f.h.mu.Unlock()
+				return w.nativeActive == 0
+			})
+			if rows := f.agents[0].Results(); len(rows) != 2 {
+				t.Fatal("original and continuation must each settle once", len(rows))
+			}
+		})
+	}
+}
+
+func TestCoordinatorOriginalRejectedSubmissionPublishesReady(t *testing.T) {
+	f := newCoordinatorFixture(t, false, nil)
+	f.h.mu.Lock()
+	lease := f.h.leases["a"]
+	w := &collaborationWork{ready: make(chan struct{})}
+	f.h.byID["rejected"] = w
+	f.h.mu.Unlock()
+	// Empty prompts fail before native acceptance, so no TaskHandle exists.
+	_, err := f.h.runNativeIntent(context.Background(), collaborationNativeIntent{kind: "work", lease: lease, correlation: Correlation{CollaborationID: f.h.ID(), WorkID: "rejected", Participant: "a"}})
+	if err == nil {
+		t.Fatal("invalid submission accepted")
+	}
+	select {
+	case <-w.ready:
+	default:
+		t.Fatal("failed submission left original controls waiting")
+	}
+	f.h.mu.Lock()
+	if w.task != nil || w.nativeActive != 0 {
+		t.Error("rejected submission retained native activity")
+	}
+	delete(f.h.byID, "rejected")
+	f.h.mu.Unlock()
+}
