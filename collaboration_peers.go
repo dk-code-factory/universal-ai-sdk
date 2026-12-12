@@ -542,9 +542,7 @@ func (h *Collaboration) peerDecisionLocked(input PeerDecision) {
 	}
 }
 
-// peerCommitLocked is the single revision-checked host transaction seam. All
-// validation and capacity reservation precede any routing effect. C3 can stage
-// richer state effects here; dispatch only observes fully committed intents.
+// peerCommitPlan describes validated routing intents without applying them.
 type peerCommitPlan struct {
 	aliases []string
 	leases  []*collaborationLease
@@ -552,6 +550,9 @@ type peerCommitPlan struct {
 	reject  bool
 }
 
+// peerPrepareLocked validates the decision and available routing capacity against
+// the supplied group view without routing effects. Callers retain h.mu through
+// their final transaction validation and application.
 func (h *Collaboration) peerPrepareLocked(route *peerRoute, d PeerDecision, groups map[string][]string) (peerCommitPlan, error) {
 	var plan peerCommitPlan
 	p := h.peers
@@ -638,6 +639,9 @@ func (h *Collaboration) peerPrepareLocked(route *peerRoute, d PeerDecision, grou
 	return peerCommitPlan{aliases: aliases, leases: leases, content: content}, nil
 }
 
+// peerCommitLocked prepares and applies standalone peer decisions. Coordinated
+// decisions use coordinatorCommitLocked to combine preparation and application
+// directly with the other room state effects.
 func (h *Collaboration) peerCommitLocked(route *peerRoute, d PeerDecision) error {
 	plan, err := h.peerPrepareLocked(route, d, h.peers.groups)
 	if err != nil {
@@ -650,6 +654,9 @@ func (h *Collaboration) peerCommitLocked(route *peerRoute, d PeerDecision) error
 	return nil
 }
 
+// peerApplyLocked installs prepared routing intents after all transaction
+// validation succeeds. Delivery goroutines observe committed state after h.mu
+// is released.
 func (h *Collaboration) peerApplyLocked(route *peerRoute, plan peerCommitPlan) {
 	if plan.reject {
 		h.peerFinishLocked(route, "rejected", nil)
