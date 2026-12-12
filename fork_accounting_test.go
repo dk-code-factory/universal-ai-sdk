@@ -139,3 +139,105 @@ func TestNativeForkCapabilityErrorsAreTypedAndRedacted(t *testing.T) {
 		}
 	}
 }
+
+func TestNativeForkAbsentAccountingRetainsUnknownModels(t *testing.T) {
+	row := func(tokens int) json.RawMessage {
+		return json.RawMessage(fmt.Sprintf(`{"inputTokens":%d,"outputTokens":0,"cacheReadInputTokens":0,"cacheCreationInputTokens":0,"webSearchRequests":0}`, tokens*1_000_000))
+	}
+	snapshot := func(a, b int) *NativeAccounting {
+		models := map[string]json.RawMessage{"b": row(b)}
+		if a >= 0 {
+			models["a"] = row(a)
+		}
+		return &NativeAccounting{Provider: Claude, Cumulative: true, Models: models}
+	}
+	for _, inherited := range []bool{true, false} {
+		t.Run(fmt.Sprintf("fork=%v", inherited), func(t *testing.T) {
+			steps := []struct {
+				name       string
+				accounting *NativeAccounting
+				known      float64
+				complete   bool
+			}{
+				{"nil_before_baseline", nil, 0, false},
+				{"first_models", snapshot(1, 10), 0, false},
+				{"complete_baseline", snapshot(2, 11), 2, true},
+				{"nil_after_complete", nil, 0, false},
+				{"b_after_gap", snapshot(-1, 12), 0, false},
+				{"b_consecutive_a_missing", snapshot(-1, 13), 1, !inherited},
+				{"a_reappears", snapshot(4, 14), 1, false},
+				{"both_consecutive", snapshot(5, 15), 2, true},
+			}
+			if !inherited {
+				// Ordinary conversation new-model semantics are deliberately unchanged.
+				steps[6].known, steps[6].complete = 5, true
+			}
+			b := newForkTestBackend()
+			b.provider = Claude
+			index := 0
+			b.run = func(context.Context, Request) (Response, error) {
+				accounting := steps[index].accounting
+				index++
+				return Response{Accounting: accounting}, nil
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			o, err := New(Options{
+				Backend: b, Agents: map[string]AgentConfig{"same": {Provider: Claude}},
+				Prices:         PriceBook{Claude: {"*": {Input: 1, Output: 1}}},
+				SpendingLimits: &SpendingLimits{Run: &SpendingLimit{LimitUSD: 100, ReservationUSD: 3, Valuation: EstimatedValuation, UnknownCost: ReserveUnknownCost}},
+			})
+			if err != nil {
+				cancel()
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				cancel()
+				done := make(chan error, 1)
+				go func() { done <- o.Close() }()
+				collabReceive(t, done)
+			})
+			source, err := o.Start(ctx, "same")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer runtime.KeepAlive(source)
+			a := source
+			if inherited {
+				a, _, err = o.Fork(ctx, source, allowFork(source))
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			defer runtime.KeepAlive(a)
+			known, retained, unknown := 0.0, 0.0, 0
+			for i, step := range steps {
+				result := forkTurn(t, ctx, a)
+				entries := o.Ledger().Entries()
+				if len(entries) != i+1 {
+					t.Fatal("unexpected ledger rows", len(entries))
+				}
+				for _, cost := range []Spending{result.Cost, entries[i]} {
+					if cost.KnownEstimatedUSD != step.known || (cost.EstimatedUSD != nil) != step.complete || cost.AgentID != a.Status().AgentID {
+						t.Fatalf("%s: accounting gap lost unknown models or charged across gap: %+v", step.name, cost)
+					}
+					if cost.EstimatedUSD != nil && *cost.EstimatedUSD != step.known {
+						t.Fatal("wrong complete delta", step.name, cost)
+					}
+				}
+				known += step.known
+				if !step.complete {
+					unknown++
+					retained += 3 - step.known
+				}
+				eligibility, err := o.SpendingEligibility("same")
+				if err != nil {
+					t.Fatal(err)
+				}
+				allowance := eligibility.Run
+				if allowance.UnknownTasks != unknown || allowance.KnownSpentUSD != known || allowance.RetainedUSD != retained || allowance.ReservedUSD != 0 || allowance.SpentUSD != nil {
+					t.Fatalf("%s: unknown reservation released: %+v", step.name, allowance)
+				}
+			}
+		})
+	}
+}

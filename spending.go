@@ -454,11 +454,18 @@ func (l *Ledger) Close() error {
 	return nil
 }
 
-// nextAccountingBaseline retains unknown model rows across partial fork reports.
-// Missing counters are not carried forward as if observed in the current turn.
+// nextAccountingBaseline retains unknown model rows across partial or absent
+// fork reports. Missing counters are never carried forward as current observations.
 func nextAccountingBaseline(current, previous *NativeAccounting, inherited bool) *NativeAccounting {
 	next := clone(current)
-	if !inherited || next == nil || previous == nil || next.Provider != Claude || previous.Provider != Claude || !next.Cumulative || !previous.Cumulative {
+	if !inherited || previous == nil || previous.Provider != Claude || !previous.Cumulative {
+		return next
+	}
+	if next == nil {
+		// This carries identities only. No usage or cost counter was observed.
+		next = &NativeAccounting{Provider: Claude, Cumulative: true}
+	}
+	if next.Provider != Claude || !next.Cumulative {
 		return next
 	}
 	if next.Models == nil {
