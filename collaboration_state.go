@@ -54,7 +54,7 @@ func (h *Collaboration) coordinatorCommitLocked(r *coordinatorRecord, d Coordina
 			return ErrCoordinatorDecision
 		}
 		if m.Detach {
-			if m.Agent != nil || members[m.Participant] == nil || h.peerBusyLocked(m.Participant) {
+			if m.Agent != nil || members[m.Participant] == nil || h.assignedBusyLocked(m.Participant) || h.peerBusyLocked(m.Participant) {
 				return ErrAgentBusy
 			}
 			for _, w := range h.work {

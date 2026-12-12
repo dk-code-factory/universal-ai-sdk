@@ -110,6 +110,17 @@ func main(){
  scoped,err:=agents.ScopedCollaborationOperation(agents.CollaborationOperation{Name:"read",InputSchema:map[string]any{"type":"object"},Execute:func(context.Context,agents.CollaborationInvocation,json.RawMessage)(any,error){return "read",nil}},agents.HostAccessScope{Resource:"document:one",Action:"read"})
  if err!=nil{panic(err)}
  if _,err:=agents.NewCollaborationBridge(scoped);err!=nil{panic(err)}
+ assignedCtx,assignedCancel:=context.WithCancel(context.Background())
+ assignedInput:=make(chan agents.AssignedWork,1)
+ assigned,err:=agents.NewCollaboration(assignedCtx,agents.CollaborationOptions{AssignedWork:&agents.AssignedWorkOptions{Work:assignedInput,StatusPolicy:func(ctx context.Context,r agents.WorkReport,s agents.AssignedWorkSnapshot)(agents.WorkStatusDecision,error){return agents.WorkStatusDecision{Revision:s.Revision},ctx.Err()}}})
+ if err!=nil{panic(err)}
+ defer closeWithin(assignedCancel,func()error{err:=assigned.Close();if errors.Is(err,context.Canceled){return nil};return err})
+ if assigned.AssignedAdmissions()==nil||assigned.AssignedOutcomes()==nil||assigned.WorkStatusResults()==nil{panic("assigned ports unavailable")}
+ if _,err:=agents.NewCollaborationBridge(agents.CollaborationWorkOperation());err!=nil{panic(err)}
+ assignedInput<-agents.AssignedWork{ID:"requires-attachment",Goal:"shared work",Assignments:[]agents.WorkAssignment{{Participant:"builder",Responsibility:"implement"}}}
+ select{case admission:=<-assigned.AssignedAdmissions():if admission.Admitted||!errors.Is(admission.Err,agents.ErrCollaborationTools){panic("invalid aggregate admission")};case <-ctx.Done():panic(ctx.Err())}
+ var statusKey agents.WorkStatus=agents.WorkPending
+ _=map[agents.WorkStatus]bool{statusKey:true}
  _=agents.Task{"builder","positional compatibility"}
 }
 GO

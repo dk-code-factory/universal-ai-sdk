@@ -458,7 +458,7 @@ func (h *Collaboration) nativeChildEvent(c *controller, e Event) {
 		return
 	}
 	originalOwner := work.row.AgentID == c.id && work.row.Participant == e.Participant
-	if !originalOwner && !h.peerOwnsEventLocked(c, e) {
+	if !originalOwner && !h.assignedOwnsEventLocked(c, e, origin) && !h.peerOwnsEventLocked(c, e) {
 		return
 	}
 	e.Data = append([]byte(nil), e.Data...)

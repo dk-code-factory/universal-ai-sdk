@@ -433,6 +433,11 @@ func (h *Collaboration) projectCoordinatorRequestLocked(r CoordinatorRequest, a 
 	if r.Work.Outcome != nil {
 		r.Work.Outcome.Outcome.Err = r.Work.Outcome.participantErr
 	}
+	for i := range r.Work.Assignments {
+		if r.Work.Assignments[i].Outcome != nil {
+			r.Work.Assignments[i].Outcome.Err = r.Work.Assignments[i].participantErr
+		}
+	}
 	r.Redacted = !reflect.DeepEqual(original, r)
 	return r
 }
@@ -454,6 +459,15 @@ func safeParticipantError(err error) error {
 	}
 	return ErrParticipantPolicy
 }
+
+// projectParticipantError uses a pre-lock classification for arbitrary host
+// wrappers; immediate SDK errors need only the safe equality projection.
+func projectParticipantError(err, classified error) error {
+	if classified != nil {
+		return classified
+	}
+	return safeParticipantError(err)
+}
 func (h *Collaboration) projectCoordinatorResultLocked(r CoordinatorResult, a participantAudience) CoordinatorResult {
 	r = copyCoordinatorResult(r)
 	if h.participantPolicyLocked() == nil {
@@ -467,11 +481,7 @@ func (h *Collaboration) projectCoordinatorResultLocked(r CoordinatorResult, a pa
 			r.Decision.Recipients = nil
 		}
 	}
-	if r.participantErr != nil {
-		r.Err = r.participantErr
-	} else {
-		r.Err = safeParticipantError(r.Err)
-	}
+	r.Err = projectParticipantError(r.Err, r.participantErr)
 	return r
 }
 func (h *Collaboration) participantViewLocked(a participantAudience) (ParticipantView, error) {
@@ -744,5 +754,6 @@ func participantErrorSentinels() []error {
 		ErrAgentLeased, ErrAgentBusy, ErrCollaborationOverflow, ErrWorkLimit,
 		ErrPeerDecision, ErrPeerConflict, ErrPeerPolicyClosed,
 		ErrCoordinatorDecision, ErrCoordinatorClosed, ErrCoordinatorRepair, ErrCoordinatorGrant,
-		ErrCollaborationTools, ErrCollaborationOrigin, ErrParticipantPolicy, ErrHostAccess, ErrReplacementRequired}
+		ErrCollaborationTools, ErrCollaborationOrigin, ErrParticipantPolicy, ErrHostAccess, ErrReplacementRequired,
+		ErrWorkStatusPolicy, ErrWorkStatusStale, ErrWorkReportConflict}
 }

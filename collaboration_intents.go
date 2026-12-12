@@ -13,6 +13,7 @@ import (
 // delivery claim, scheduler, or guessed native completion.
 type collaborationNativeIntent struct {
 	kind        string
+	assignment  *assignedAssignment
 	lease       *collaborationLease
 	correlation Correlation
 	prompt      string
@@ -26,6 +27,20 @@ func (h *Collaboration) runNativeIntent(ctx context.Context, intent collaboratio
 	w := h.byID[intent.correlation.WorkID]
 	if w != nil {
 		w.nativeActive++
+	}
+	// Bind reports to the exact SDK assignment in each actual Run context,
+	// including same-assignee peer/repair turns, never a model-provided label.
+	assignment := intent.assignment
+	if assignment == nil && w != nil && w.assigned != nil {
+		for _, a := range w.assigned.assignments {
+			if a.lease == intent.lease {
+				assignment = a
+				break
+			}
+		}
+	}
+	if assignment != nil {
+		ctx = context.WithValue(ctx, assignmentContextKey{}, assignment)
 	}
 	h.mu.Unlock()
 	defer func() {
@@ -47,6 +62,12 @@ func (h *Collaboration) runNativeIntent(ctx context.Context, intent collaboratio
 		close(w.ready)
 		h.mu.Unlock()
 	}
+	if intent.kind == "assignment" && assignment != nil {
+		h.mu.Lock()
+		assignment.task = task
+		close(assignment.ready)
+		h.mu.Unlock()
+	}
 	if err != nil {
 		return Result{}, err
 	}
@@ -61,9 +82,12 @@ func (h *Collaboration) runNativeIntent(ctx context.Context, intent collaboratio
 	return task.Wait(context.Background())
 }
 
-// workSettledLocked concerns physical execution/routing/policy settlement only;
-// a future host aggregate-status policy must add its own authoritative predicate.
+// workSettledLocked includes physical execution/routing/policy settlement.
+// Assigned work also requires its committed aggregate status and settlement.
 func (h *Collaboration) workSettledLocked(w *collaborationWork) bool {
+	if w.assigned != nil {
+		return w.assigned.row.Settled
+	}
 	if w.row.Outcome == nil || w.peerActive != 0 || w.nativeActive != 0 {
 		return false
 	}

@@ -309,7 +309,10 @@ func (h *Collaboration) SetPeerGroup(name string, members ...string) error {
 // direct C1 SetToolGrants cannot accidentally leave old routing permits valid.
 func (h *Collaboration) peerRevisionLocked() PeerRevision {
 	p := h.peers
-	revision := PeerRevision{Membership: h.membershipRevision, Groups: p.groupRevision}
+	revision := PeerRevision{Membership: h.membershipRevision}
+	if p != nil {
+		revision.Groups = p.groupRevision
+	}
 	aliases := make([]string, 0, len(h.leases))
 	for alias := range h.leases {
 		aliases = append(aliases, alias)
