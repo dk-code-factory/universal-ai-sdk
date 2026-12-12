@@ -108,7 +108,9 @@ func ReviewedCapabilities(p Provider) (CapabilitySnapshot, error) {
 			supported = p != Antigravity
 		case FeatureInterrupt:
 			supported = p == Codex
-		case FeatureFork, FeatureResume, FeatureWorkspaceIsolation:
+		case FeatureFork:
+			supported = p != Antigravity
+		case FeatureResume, FeatureWorkspaceIsolation:
 			supported = false
 		}
 		support := SupportSupported
@@ -116,6 +118,9 @@ func ReviewedCapabilities(p Provider) (CapabilitySnapshot, error) {
 			support = SupportUnsupported
 		}
 		evidence := "shared adapter; contracts/" + string(p) + "/" + b.Version
+		if f == FeatureFork {
+			evidence = "contracts/" + string(p) + "/" + b.Version + "/fork-contract.json"
+		}
 		if f == FeatureWorkspaceIsolation {
 			evidence = "shared adapter; contracts/workspace-isolation.json"
 		}

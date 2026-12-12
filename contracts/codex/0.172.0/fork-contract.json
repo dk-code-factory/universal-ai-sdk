@@ -1,0 +1,44 @@
+{
+  "provider": "codex",
+  "version": "0.172.0",
+  "feature": "fork",
+  "sharedSupport": "supported",
+  "guarantee": "native_persisted_history",
+  "limits": [
+    "No full live-process, running-tool/subagent, undo, filesystem or credential copy guarantee",
+    "No cross-provider fork or text/model/tool replay",
+    "Exact idle unleased SDK source and explicit host authorization required",
+    "New owned child process and authenticated tool endpoint; native identifiers remain private",
+    "First inherited cumulative accounting remains unknown absent exact acknowledged baseline; subsequent child observations establish independent deltas",
+    "Failure closes child runtime resources; persisted native fork history may remain"
+  ],
+  "source": "Exact official rust-v0.172.0 app-server generate-json-schema, matching bindings/manifest.json checksum-pinned release",
+  "request": {
+    "method": "thread/fork",
+    "required": [
+      "threadId"
+    ],
+    "sharedFields": [
+      "threadId",
+      "excludeTurns",
+      "model",
+      "cwd",
+      "developerInstructions",
+      "approvalPolicy",
+      "approvalsReviewer",
+      "sandbox",
+      "serviceTier",
+      "config"
+    ],
+    "excludeTurns": true
+  },
+  "acknowledgement": {
+    "required": "Distinct nonempty thread.id and thread.status.type=idle; forkedFromId, when supplied, matches source",
+    "model": "response.model"
+  },
+  "sourceSemantics": "Native contract loads source thread from disk by threadId and forks into a new thread; no replay of client user input",
+  "schemas": {
+    "ThreadForkParams.json": "60540b97d453ddbc5e12bfaa007a3718f31847d18dec0da59a5e4b89be4717ad",
+    "ThreadForkResponse.json": "1fc8caab83ef26fd8fbb3881761ed21baa57f73f3c31c71073bf00cec072b30c"
+  }
+}

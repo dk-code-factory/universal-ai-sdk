@@ -235,6 +235,9 @@ func (h *Collaboration) Attach(participant string, agent *Agent) error {
 	if c.closed {
 		return ErrClosed
 	}
+	if c.forkReserved {
+		return ErrAgentBusy
+	}
 	if c.lease != nil {
 		return ErrAgentLeased
 	}

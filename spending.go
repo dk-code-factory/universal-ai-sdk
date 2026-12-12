@@ -384,6 +384,7 @@ func (l *Ledger) Summary(agent string) SpendingSummary {
 }
 
 type SpendingFilter struct {
+	ForkLineage
 	Correlation
 	AgentID  string
 	Agent    string
@@ -396,6 +397,9 @@ func (l *Ledger) SummaryFor(filter SpendingFilter) SpendingSummary {
 	for _, entry := range l.Entries() {
 		if (filter.Agent != "" && entry.Agent != filter.Agent) || (filter.RunID != "" && entry.RunID != filter.RunID) || (filter.Provider != "" && entry.Provider != filter.Provider) ||
 			(filter.AgentID != "" && entry.AgentID != filter.AgentID) ||
+			(filter.SourceAgentID != "" && entry.SourceAgentID != filter.SourceAgentID) ||
+			(filter.RootAgentID != "" && entry.RootAgentID != filter.RootAgentID) ||
+			(filter.Depth != 0 && entry.Depth != filter.Depth) ||
 			(filter.CollaborationID != "" && entry.CollaborationID != filter.CollaborationID) ||
 			(filter.WorkID != "" && entry.WorkID != filter.WorkID) ||
 			(filter.Participant != "" && entry.Participant != filter.Participant) {

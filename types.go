@@ -126,6 +126,7 @@ type Backend interface {
 }
 
 type Event struct {
+	ForkLineage
 	Correlation
 	AgentID  string          `json:"agentId,omitempty"`
 	Type     string          `json:"type"`
@@ -148,6 +149,7 @@ type ContentTask struct {
 }
 
 type Result struct {
+	ForkLineage
 	Correlation
 	AgentID  string   `json:"agentId,omitempty"`
 	TaskID   string   `json:"taskId"`
@@ -192,6 +194,7 @@ type Options struct {
 }
 
 type Spending struct {
+	ForkLineage
 	Correlation
 	AgentID    string      `json:"agentId,omitempty"`
 	TaskID     string      `json:"taskId"`

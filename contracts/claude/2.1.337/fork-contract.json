@@ -1,0 +1,42 @@
+{
+  "provider": "claude",
+  "version": "2.1.337",
+  "feature": "fork",
+  "sharedSupport": "supported",
+  "guarantee": "native_persisted_history",
+  "limits": [
+    "No full live-process, running-tool/subagent, undo, filesystem or credential copy guarantee",
+    "No cross-provider fork or text/model/tool replay",
+    "Exact idle unleased SDK source and explicit host authorization required",
+    "New owned child process and authenticated tool endpoint; native identifiers remain private",
+    "First inherited cumulative accounting remains unknown absent exact acknowledged baseline; subsequent child observations establish independent deltas",
+    "Failure closes child runtime resources; persisted native fork history may remain"
+  ],
+  "source": {
+    "binarySha256": "e102f5752019657477a0f39f9c8eed2bab7bf99e6adbbe4be10f939a8990e282",
+    "matchingAgentSDK": "0.3.337",
+    "evidence": [
+      "Exact pinned binary --help --fork-session/--resume/--session-id",
+      "Embedded headless loader awaits native resume/fork and fork persistence before initialize request loop",
+      "SDK Options.forkSession, Options.sessionId, SDKResultSuccess.total_cost_usd/modelUsage"
+    ]
+  },
+  "request": {
+    "argv": [
+      "--resume <private source session>",
+      "--fork-session",
+      "--session-id <fresh private UUID>"
+    ],
+    "control": "initialize with existing Claude Code preset mapping"
+  },
+  "acknowledgement": {
+    "required": "Successful initialize control response with session_state=idle after native boot fork",
+    "sourceRequirement": "Known native session from successful source main-conversation result"
+  },
+  "accounting": "Both total_cost_usd and modelUsage may carry source transcript totals on resumed/forked sessions; no exact initial baseline supplied",
+  "excluded": [
+    "SDK JavaScript forkSession filesystem mutation API",
+    "resumeSessionAt and rewind/truncation",
+    "background or cloud-session forks"
+  ]
+}

@@ -5,7 +5,8 @@ import (
 	"encoding/json"
 )
 
-func (n *nativeAgent) initClaude(ctx context.Context) error {
+func (n *nativeAgent) initClaude(ctx context.Context) error { return n.initializeClaude(ctx, false) }
+func (n *nativeAgent) initializeClaude(ctx context.Context, fork bool) error {
 	// This is the SDK's {type:"preset", preset:"claude_code", append:...}
 	// mapping: omit systemPrompt, which selects the coding preset. Sending an
 	// empty systemPrompt would instead select the SDK's minimal prompt.
@@ -13,7 +14,16 @@ func (n *nativeAgent) initClaude(ctx context.Context) error {
 	if n.config.Instructions != "" {
 		params["appendSystemPrompt"] = n.config.Instructions
 	}
-	return n.conn.call(ctx, "initialize", params, nil)
+	var result struct {
+		State string `json:"session_state"`
+	}
+	if err := n.conn.call(ctx, "initialize", params, &result); err != nil {
+		return err
+	}
+	if fork && result.State != "idle" {
+		return typed(ErrProtocolFailure, "native fork initialization did not confirm an idle session")
+	}
+	return nil
 }
 func (n *nativeAgent) runClaude(ctx context.Context, input any, emit func(Event), turnScope *nativeTurnScope) (response Response, err error) {
 	output := newClaudeOutput(emit)

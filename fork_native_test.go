@@ -1,0 +1,389 @@
+package agents
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+)
+
+// forkNativeFixture speaks only pinned model-free startup/fork plus minimal
+// deterministic turns. A turn in fork initialization is logged and fails tests.
+func forkNativeFixture(p Provider, args []string) {
+	decoder := json.NewDecoder(os.Stdin)
+	encoder := json.NewEncoder(os.Stdout)
+	send := func(v any) {
+		if encoder.Encode(v) != nil {
+			os.Exit(2)
+		}
+	}
+	arg := func(key string) string {
+		for i, v := range args {
+			if v == key && i+1 < len(args) {
+				return args[i+1]
+			}
+		}
+		return ""
+	}
+	log := func(value string) {
+		if path := os.Getenv("FIXTURE_FORK_LOG"); path != "" {
+			f, e := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
+			if e != nil {
+				os.Exit(3)
+			}
+			_, e = f.WriteString(value + "\n")
+			_ = f.Close()
+			if e != nil {
+				os.Exit(3)
+			}
+		}
+	}
+	session := fmt.Sprintf("00000000-0000-4000-a000-%012d", os.Getpid())
+	forked := arg("--resume") != ""
+	if forked {
+		if !contains(args, "--fork-session") || arg("--session-id") == "" || arg("--session-id") == arg("--resume") {
+			os.Exit(4)
+		}
+		session = arg("--session-id")
+	}
+	mode := os.Getenv("FIXTURE_FORK_MODE")
+	turns := 0
+	for {
+		var f map[string]json.RawMessage
+		if decoder.Decode(&f) != nil {
+			return
+		}
+		str := func(k string) string { var s string; _ = json.Unmarshal(f[k], &s); return s }
+		method := str("method")
+		params := object(f["params"])
+		reply := func(v any) { send(map[string]any{"jsonrpc": "2.0", "id": f["id"], "result": v}) }
+		isFork := method == "thread/fork" || (p == Claude && str("type") == "control_request" && forked)
+		if os.Getenv("FIXTURE_FORK_START_HANG") == "1" && (method == "initialize" || (p == Claude && str("type") == "control_request")) {
+			if ready := os.Getenv("FIXTURE_FORK_READY"); ready != "" {
+				_ = os.WriteFile(ready, nil, 0600)
+			}
+			for {
+				var unused any
+				if decoder.Decode(&unused) != nil {
+					return
+				}
+			}
+		}
+		if isFork {
+			log("fork")
+			if ready := os.Getenv("FIXTURE_FORK_READY"); ready != "" {
+				_ = os.WriteFile(ready, nil, 0600)
+			}
+			if mode == "hang" {
+				for {
+					var unused any
+					if decoder.Decode(&unused) != nil {
+						return
+					}
+				}
+			}
+			if mode == "rpc_error" {
+				if p == Codex {
+					send(map[string]any{"jsonrpc": "2.0", "id": f["id"], "error": map[string]any{"code": -32603, "message": "secret-native-fork"}})
+				} else {
+					send(map[string]any{"type": "control_response", "response": map[string]any{"subtype": "error", "request_id": str("request_id"), "error": "secret-native-fork"}})
+				}
+				continue
+			}
+			if p == Codex {
+				var source string
+				_ = json.Unmarshal(params["threadId"], &source)
+				if source == "" || string(params["excludeTurns"]) != "true" {
+					os.Exit(5)
+				}
+				session = "fork-" + session
+				if mode == "sameid" {
+					session = source
+				}
+				if mode == "partial" {
+					reply(map[string]any{"thread": map[string]any{}})
+					continue
+				}
+				parent := source
+				if mode == "malformed" {
+					parent = "other-secret-id"
+				}
+				reply(map[string]any{"thread": map[string]any{"id": session, "forkedFromId": parent, "status": map[string]any{"type": "idle"}}, "model": "test"})
+				continue
+			}
+		}
+		if p == Claude {
+			if str("type") == "control_request" {
+				state := "idle"
+				if forked && mode == "malformed" {
+					state = ""
+				}
+				if forked && mode == "nonidle" {
+					state = "running"
+				}
+				send(map[string]any{"type": "control_response", "response": map[string]any{"subtype": "success", "request_id": str("request_id"), "response": map[string]any{"session_state": state}}})
+				continue
+			}
+			if str("type") != "user" {
+				os.Exit(6)
+			}
+			log("turn")
+			turns++
+			send(map[string]any{"type": "system", "subtype": "init", "session_id": session})
+			send(map[string]any{"type": "result", "subtype": "success", "is_error": false, "parent_tool_use_id": nil, "session_id": session, "result": "native answer", "total_cost_usd": float64(100 + turns), "modelUsage": map[string]any{"test": map[string]any{"inputTokens": 100 + turns*10, "outputTokens": 10 + turns, "cacheReadInputTokens": 0, "cacheCreationInputTokens": 0, "webSearchRequests": 0}}})
+			continue
+		}
+		switch method {
+		case "initialize":
+			reply(map[string]any{})
+		case "initialized":
+		case "account/read":
+			reply(map[string]any{"account": map[string]any{"type": "chatgpt"}})
+		case "thread/start":
+			log("start")
+			reply(map[string]any{"thread": map[string]any{"id": session}, "model": "test"})
+		case "turn/start":
+			log("turn")
+			turns++
+			turn := fmt.Sprintf("turn-%d", turns)
+			reply(map[string]any{"turn": map[string]any{"id": turn}})
+			notify := func(method string, params map[string]any) {
+				send(map[string]any{"jsonrpc": "2.0", "method": method, "params": params})
+			}
+			notify("item/completed", map[string]any{"threadId": session, "turnId": turn, "item": map[string]any{"id": fmt.Sprintf("answer-%d", turns), "type": "agentMessage", "phase": "final_answer", "text": "native answer"}})
+			notify("thread/tokenUsage/updated", map[string]any{"threadId": session, "turnId": turn, "tokenUsage": map[string]any{"total": map[string]any{"inputTokens": 100 + turns*10, "cachedInputTokens": 0, "cacheWriteInputTokens": 0, "outputTokens": 10 + turns}}})
+			notify("turn/completed", map[string]any{"threadId": session, "turn": map[string]any{"id": turn, "status": "completed"}})
+		default:
+			os.Exit(7)
+		}
+	}
+}
+
+func nativeForkTeam(t *testing.T, p Provider, mode string) (*Orchestrator, *Agent, *SDKRuntime, context.Context, string) {
+	t.Helper()
+	log := filepath.Join(t.TempDir(), "fork.log")
+	ready := log + ".ready"
+	b := fixtureRuntime(t, p, "FIXTURE_FORK=1", "FIXTURE_FORK_LOG="+log, "FIXTURE_FORK_READY="+ready, "FIXTURE_FORK_MODE="+mode)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	prices := testPrices()
+	prices[Claude] = prices[Codex]
+	o, e := New(Options{Backend: b, Concurrency: 1, Prices: prices, Agents: map[string]AgentConfig{"same": {Provider: p, Tools: []Tool{{Name: "plain", InputSchema: map[string]any{"type": "object"}, Execute: func(context.Context, json.RawMessage) (any, error) { return "ok", nil }}}}}})
+	if e != nil {
+		cancel()
+		t.Fatal(e)
+	}
+	t.Cleanup(func() {
+		cancel()
+		done := make(chan error, 1)
+		go func() { done <- o.Close() }()
+		select {
+		case <-done:
+		case <-time.After(4 * time.Second):
+			t.Error("native fork cleanup timed out")
+		}
+	})
+	a, e := o.Start(ctx, "same")
+	if e != nil {
+		t.Fatal(e)
+	}
+	t.Cleanup(func() { runtime.KeepAlive(a) })
+	return o, a, b, ctx, log
+}
+
+func TestOfflineNativeForkPinnedSuccess(t *testing.T) {
+	for _, p := range []Provider{Codex, Claude} {
+		t.Run(string(p), func(t *testing.T) {
+			o, a, b, ctx, log := nativeForkTeam(t, p, "success")
+			if p == Claude {
+				if s, e := a.Capabilities(); e != nil || s.Lookup(FeatureFork).Availability != AvailabilityUnknown {
+					t.Fatal(s, e)
+				}
+				if _, _, e := o.Fork(ctx, a, allowFork(a)); !errors.Is(e, ErrUnavailable) {
+					t.Fatal(e)
+				}
+			}
+			forkTurn(t, ctx, a)
+			child, receipt, e := o.Fork(ctx, a, allowFork(a))
+			if e != nil {
+				t.Fatal(e)
+			}
+			defer runtime.KeepAlive(child)
+			data, e := os.ReadFile(log)
+			if e != nil {
+				t.Fatal(e)
+			}
+			if strings.Count(string(data), "fork\n") != 1 || strings.Count(string(data), "turn\n") != 1 {
+				t.Fatalf("fork replayed work: %s", data)
+			}
+			b.mu.Lock()
+			parent := b.agents[a.Status().AgentID]
+			nativeChild := b.agents[child.Status().AgentID]
+			b.mu.Unlock()
+			if parent.conversation == nativeChild.conversation || nativeChild.tools.url == parent.tools.url || nativeChild.tools.token == parent.tools.token {
+				t.Fatal("native identity/endpoint ownership copied")
+			}
+			encoded, _ := json.Marshal(receipt)
+			if strings.Contains(string(encoded), parent.conversation) || strings.Contains(string(encoded), nativeChild.conversation) {
+				t.Fatal("native ID leaked")
+			}
+			first := forkTurn(t, ctx, child)
+			if first.Cost.EstimatedUSD != nil || first.Cost.ReportedUSD != nil {
+				t.Fatal("inherited spending charged")
+			}
+			second := forkTurn(t, ctx, child)
+			if second.Cost.EstimatedUSD == nil {
+				t.Fatal("child cumulative delta unavailable")
+			}
+			if e := child.Close(); e != nil {
+				t.Fatal(e)
+			}
+			forkTurn(t, ctx, a)
+			b.mu.Lock()
+			remaining := len(b.agents)
+			pending := len(b.initializing)
+			b.mu.Unlock()
+			if remaining != 1 || pending != 0 {
+				t.Fatal("child resource ownership")
+			}
+		})
+	}
+}
+
+func TestOfflineNativeForkFailureAndCancellation(t *testing.T) {
+	for _, p := range []Provider{Codex, Claude} {
+		for _, mode := range []string{"malformed", "rpc_error", "hang", "partial", "sameid", "nonidle"} {
+			if (p == Codex && mode == "nonidle") || (p == Claude && (mode == "partial" || mode == "sameid")) {
+				continue
+			}
+			t.Run(string(p)+"/"+mode, func(t *testing.T) {
+				o, a, b, ctx, log := nativeForkTeam(t, p, mode)
+				forkTurn(t, ctx, a)
+				forkCtx, cancel := context.WithCancel(ctx)
+				defer cancel()
+				done := make(chan error, 1)
+				go func() {
+					child, receipt, e := o.Fork(forkCtx, a, allowFork(a))
+					if e == nil || child != nil || receipt.State != ForkUncertain {
+						done <- fmt.Errorf("invalid failed receipt: %+v %v", receipt, e)
+						return
+					}
+					if strings.Contains(e.Error(), "secret-native") {
+						done <- fmt.Errorf("error leaked native payload")
+						return
+					}
+					if mode == "hang" && !errors.Is(e, context.Canceled) {
+						done <- fmt.Errorf("cancellation lost: %v", e)
+						return
+					}
+					done <- nil
+				}()
+				if mode == "hang" {
+					collabEventually(t, func() bool { _, e := os.Stat(log + ".ready"); return e == nil })
+					cancel()
+				}
+				if e := collabReceive(t, done); e != nil {
+					t.Fatal(e)
+				}
+				forkTurn(t, ctx, a)
+				b.mu.Lock()
+				remaining, pending := len(b.agents), len(b.initializing)
+				b.mu.Unlock()
+				if remaining != 1 || pending != 0 {
+					t.Fatalf("partial child leaked: agents=%d pending=%d", remaining, pending)
+				}
+			})
+		}
+	}
+}
+
+func TestNativeForkRuntimePendingStartClose(t *testing.T) {
+	for _, p := range []Provider{Codex, Claude} {
+		t.Run(string(p), func(t *testing.T) {
+			ready := filepath.Join(t.TempDir(), "ready")
+			b := fixtureRuntime(t, p, "FIXTURE_FORK=1", "FIXTURE_FORK_START_HANG=1", "FIXTURE_FORK_READY="+ready)
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			t.Cleanup(func() {
+				cancel()
+				cleanup, stop := context.WithTimeout(context.Background(), time.Second)
+				defer stop()
+				_ = b.CloseAgent(cleanup, "pending")
+			})
+			started := make(chan error, 1)
+			go func() { started <- b.Start(ctx, Request{AgentID: "pending", Agent: AgentConfig{Provider: p}}) }()
+			collabEventually(t, func() bool { _, e := os.Stat(ready); return e == nil })
+			if e := b.Start(ctx, Request{AgentID: "pending", Agent: AgentConfig{Provider: p}}); !errors.Is(e, ErrOwnershipConflict) {
+				t.Fatal(e)
+			}
+			closeCtx, stop := context.WithTimeout(ctx, 2*time.Second)
+			defer stop()
+			if e := b.CloseAgent(closeCtx, "pending"); e != nil {
+				t.Fatal(e)
+			}
+			if e := collabReceive(t, started); !errors.Is(e, context.Canceled) {
+				t.Fatal(e)
+			}
+			b.mu.Lock()
+			left, pending := len(b.agents), len(b.initializing)
+			b.mu.Unlock()
+			if left != 0 || pending != 0 {
+				t.Fatal("startup resources leaked")
+			}
+			// The rejected/closed startup does not retain the instance identity.
+			b.Env = append(b.Env, "FIXTURE_FORK_START_HANG=0")
+			if e := b.Start(ctx, Request{AgentID: "pending", Agent: AgentConfig{Provider: p}}); e != nil {
+				t.Fatal(e)
+			}
+			if e := b.CloseAgent(closeCtx, "pending"); e != nil {
+				t.Fatal(e)
+			}
+		})
+	}
+}
+
+func TestNativeForkRuntimeIdentityAndBusyGuards(t *testing.T) {
+	o, a, b, ctx, log := nativeForkTeam(t, Codex, "success")
+	_ = o
+	id := a.Status().AgentID
+	for _, tc := range []struct {
+		name string
+		r    NativeForkRequest
+		kind error
+	}{
+		{"authorization", NativeForkRequest{SourceAgentID: id, AgentID: newID(), Agent: AgentConfig{Provider: Codex}}, ErrOwnershipConflict},
+		{"same_instance", NativeForkRequest{SourceAgentID: id, AgentID: id, Agent: AgentConfig{Provider: Codex}, Authorized: true}, ErrOwnershipConflict},
+		{"stale_source", NativeForkRequest{SourceAgentID: "stale", AgentID: newID(), Agent: AgentConfig{Provider: Codex}, Authorized: true}, ErrUnavailable},
+		{"cross_provider", NativeForkRequest{SourceAgentID: id, AgentID: newID(), Agent: AgentConfig{Provider: Claude}, Authorized: true}, ErrUnsupportedFeature},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, e := b.ForkAgent(ctx, tc.r); !errors.Is(e, tc.kind) {
+				t.Fatal(e)
+			}
+		})
+	}
+	b.mu.Lock()
+	source := b.agents[id]
+	b.mu.Unlock()
+	func() {
+		source.gate.Lock()
+		defer source.gate.Unlock()
+		if _, e := b.ForkAgent(ctx, NativeForkRequest{SourceAgentID: id, AgentID: newID(), Agent: AgentConfig{Provider: Codex}, Authorized: true}); !errors.Is(e, ErrAgentBusy) {
+			t.Fatal(e)
+		}
+	}()
+	if data, e := os.ReadFile(log); e != nil || strings.Contains(string(data), "fork\n") {
+		t.Fatalf("guard invoked fork: %s %v", data, e)
+	}
+	if e := a.Close(); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := b.ForkAgent(ctx, NativeForkRequest{SourceAgentID: id, AgentID: newID(), Agent: AgentConfig{Provider: Codex}, Authorized: true}); !errors.Is(e, ErrUnavailable) {
+		t.Fatal(e)
+	}
+}

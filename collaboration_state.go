@@ -169,7 +169,7 @@ func (h *Collaboration) coordinatorCommitLocked(r *coordinatorRecord, d Coordina
 			controller = h.leases[m.Participant].agent
 		}
 		target := controller.c
-		if target.unfinishedLocked() {
+		if target.forkReserved || target.unfinishedLocked() {
 			return ErrAgentBusy
 		}
 		if !m.Detach && (target.closed || target.lease != nil || !h.toolsReadyLocked(target, m.Participant) || target.collaborationTools.grantRevision == math.MaxUint64) {

@@ -324,7 +324,7 @@ func (c *controller) acceptChildEvent(v NativeChildEvent) {
 		return
 	}
 	data, _ := json.Marshal(v)
-	e := Event{Type: EventNativeChild, AgentID: c.id, Agent: c.name, Provider: c.config.Provider, Data: data}
+	e := Event{ForkLineage: c.lineage, Type: EventNativeChild, AgentID: c.id, Agent: c.name, Provider: c.config.Provider, Data: data}
 	if v.Tool != nil {
 		e.Type = v.Kind
 		e.Data, _ = json.Marshal(v.Tool)
@@ -495,6 +495,7 @@ func instanceNativeToolEvent(e Event) bool {
 
 func (c *controller) emitNativeTool(e Event) {
 	e.TaskID, e.Correlation = "", Correlation{}
+	e.ForkLineage = c.lineage
 	e.AgentID, e.Agent, e.Provider = c.id, c.name, c.config.Provider
 	if c.team.onEvent != nil {
 		c.team.onEvent(e)

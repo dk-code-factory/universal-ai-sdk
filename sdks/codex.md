@@ -36,3 +36,5 @@ Private `CODEX_HOME` retains native credentials; app-server itself performs refr
 Subscription support is for users running their own workflow binaries with their own accounts. App-server authentication is not permitted for commercial or hosted services; those need the applicable supported authentication arrangement. Consult [the current auth endpoint conditions](https://learn.chatgpt.com/docs/app-server#auth-endpoints).
 
 See [native child observation](native-children.md) for cross-turn lifecycle support, unknown attribution, accounting ownership, and native concurrency/spending limits.
+
+See [native history forks](forks.md) for the optional native fork capability, exact source/authorization checks, fresh child ownership and inherited-accounting limits.
