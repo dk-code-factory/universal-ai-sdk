@@ -478,6 +478,71 @@ work. Native cancellation or failure can leave a conversation lost; detachment
 does not repair it or replay work. Retain and explicitly close caller-owned
 agents after use.
 
+### FIFO and overlapping delivery
+
+Set `Delivery` to select work activation and fair native delivery for both
+`Work` and `AssignedWork`. A nil `Delivery` preserves immediate controller
+queuing, including original queued-task interruption and accounting. A nonnil
+zero value selects overlap with `MaxActive=MaxPending`.
+
+```go
+options.Delivery = &agents.WorkDeliveryOptions{
+    Mode: agents.WorkDeliveryFIFO, // one active work lifetime
+}
+// Or allow independent work to overlap:
+options.Delivery = &agents.WorkDeliveryOptions{
+    Mode: agents.WorkDeliveryOverlap, MaxActive: 4,
+}
+```
+
+Submission, host admission, activation, announcement and native execution are
+separate boundaries. `Snapshot().Delivery` retains an SDK admission sequence for
+every admitted work, its activation sequence and phase, and original announcements
+with exact participant/instance/assignment identity and content. Across concurrent
+producers or work channels, committed SDK admission order defines FIFO. A successful
+channel send does not establish admission. Announcement means acceptance of the
+correlated initial task (`task.queued`), with its actual `TaskID` recorded before
+user event callbacks; provider admission and `Backend.Run` may follow later.
+
+FIFO activates one work at a time in admission order. It advances only after
+host-authoritative terminal status **and** actual task accounting, routing,
+submission and policy callbacks settle. Native answers, completion reports and
+coordinator stop-discussion cannot release aggregate work. Legacy work retains
+its native outcome, while its approved routing must also settle before the next
+activation. A policy that keeps work pending intentionally holds its FIFO token
+until cancellation or the original finite work deadline.
+
+Overlap holds at most `MaxActive` active lifetimes under that same settlement
+boundary; completed native answers can still hold tokens while policy or routing
+remains pending. With configured delivery, `MaxPending` separately bounds admitted
+work waiting for activation, and `MaxWork` bounds retained history. `MaxActive`
+cannot exceed `MaxPending`; FIFO accepts only zero or one. Snapshots expose active,
+pending and outstanding intent counts. Nil delivery retains the existing
+`MaxPending` unfinished-work bound.
+
+Configured delivery rotates ready WorkIDs for each exact SDK instance, retaining
+FIFO order within each work. At most one submitting or accepted unsettled native
+task reaches that instance's controller. An available, continuously ready work
+gets a selection within one rotation of other ready work after the preceding task
+settles. This is a selection bound, without a wall-clock guarantee for a blocked
+backend or callback. Instances dispatch independently through existing global and
+provider admission. Policy/routing waits hold no execution permit; peer tools
+return receipts without awaiting a recipient, including at global concurrency one.
+Same-work inbox delivery keeps its existing exclusive claim; fallback and repair
+turns use this common dispatcher with their original correlation and deadlines.
+
+`MaxIntents` and `MaxIntentBytes` bound configured outstanding native intents and
+their content (defaults 4096 and 16 MiB). Exhaustion fails with `ErrWorkLimit`,
+stops intake, cancels obligations and retains terminal recovery records. Original
+admission deadlines include FIFO and ready-queue waits. Cancellation before native
+acceptance creates no task or ledger entry; accepted tasks preserve the existing
+once-only accounting, including known no-model spending under a spending policy
+and unknown incurred usage. Cancellation invalidates ready intents but holds an
+active token until real accepted work settles. Input closure drains pending work;
+Close, overflow and external instance closure cancel it. Borrowed agents remain
+caller-owned, and SDK shutdown never waits for output consumers. Native privileged
+collaboration calls retain the documented provider-origin restrictions.
+
 ### Prepare and bind collaboration tools
 
 Both construction orders use the same operation validation and authority checks

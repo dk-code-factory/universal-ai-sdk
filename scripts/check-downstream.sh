@@ -110,6 +110,13 @@ func main(){
  scoped,err:=agents.ScopedCollaborationOperation(agents.CollaborationOperation{Name:"read",InputSchema:map[string]any{"type":"object"},Execute:func(context.Context,agents.CollaborationInvocation,json.RawMessage)(any,error){return "read",nil}},agents.HostAccessScope{Resource:"document:one",Action:"read"})
  if err!=nil{panic(err)}
  if _,err:=agents.NewCollaborationBridge(scoped);err!=nil{panic(err)}
+ deliveryCtx,deliveryCancel:=context.WithCancel(context.Background())
+ delivery,err:=agents.NewCollaboration(deliveryCtx,agents.CollaborationOptions{Delivery:&agents.WorkDeliveryOptions{Mode:agents.WorkDeliveryFIFO}})
+ if err!=nil{panic(err)}
+ defer closeWithin(deliveryCancel,func()error{err:=delivery.Close();if errors.Is(err,context.Canceled){return nil};return err})
+ if s:=delivery.Snapshot().Delivery;!s.Configured||s.Mode!=agents.WorkDeliveryFIFO||s.MaxActive!=1||s.Pending!=0||s.Active!=0{panic("delivery recovery unavailable")}
+ _=agents.WorkDeliveryOptions{Mode:agents.WorkDeliveryOverlap,MaxActive:2,MaxIntents:8,MaxIntentBytes:4096}
+ _=agents.WorkDeliveryRecord{WorkID:"work",AdmissionSequence:1,Announcements:[]agents.WorkAnnouncement{{Content:"goal",Accepted:true,TaskID:"task"}}}
  assignedCtx,assignedCancel:=context.WithCancel(context.Background())
  assignedInput:=make(chan agents.AssignedWork,1)
  assigned,err:=agents.NewCollaboration(assignedCtx,agents.CollaborationOptions{AssignedWork:&agents.AssignedWorkOptions{Work:assignedInput,StatusPolicy:func(ctx context.Context,r agents.WorkReport,s agents.AssignedWorkSnapshot)(agents.WorkStatusDecision,error){return agents.WorkStatusDecision{Revision:s.Revision},ctx.Err()}}})
