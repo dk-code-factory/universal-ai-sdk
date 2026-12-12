@@ -216,7 +216,7 @@ func (h *Collaboration) SetParticipantPolicy(o ParticipantOptions) error {
 		return ErrParticipantPolicy
 	}
 	// New limits cannot erase existing recovery history or overcommit future events.
-	if v.MaxGrants < len(p.grants)+len(p.permits) || v.MaxHistory < len(p.history)+len(p.grants)+len(p.permits) {
+	if v.MaxGrants < len(p.grants)+len(p.permits) || v.MaxHistory < len(p.history)+participantTerminalReservations(p) {
 		return ErrWorkLimit
 	}
 	p.options = v
@@ -466,7 +466,11 @@ func (h *Collaboration) projectCoordinatorResultLocked(r CoordinatorResult, a pa
 			r.Decision.Recipients = nil
 		}
 	}
-	r.Err = safeParticipantError(r.Err)
+	if r.participantErr != nil {
+		r.Err = r.participantErr
+	} else {
+		r.Err = safeParticipantError(r.Err)
+	}
 	return r
 }
 func (h *Collaboration) participantViewLocked(a participantAudience) (ParticipantView, error) {
@@ -604,7 +608,11 @@ func CollaborationParticipantOperation() CollaborationOperation {
 					return nil, ErrPeerConflict
 				}
 			}
-			return PeerToolResult{Receipt: &PeerReceipt{ProposalID: old.row.Proposal.ProposalID, WorkID: inv.WorkID, State: old.row.State}}, nil
+			receipt := PeerReceipt{ProposalID: old.row.Proposal.ProposalID, WorkID: inv.WorkID, State: "proposed"}
+			if record := h.coordinator.byProposal[old.row.Proposal.ProposalID]; record != nil && record.participantReceipt != nil {
+				receipt = *record.participantReceipt
+			}
+			return PeerToolResult{Receipt: &receipt}, nil
 		}
 		if args.Revision != h.coordinatorRevisionLocked() {
 			return nil, ErrParticipantPolicy
@@ -615,7 +623,11 @@ func CollaborationParticipantOperation() CollaborationOperation {
 		if args.Action != "propose" || args.Permit != "" {
 			return nil, ErrParticipantPolicy
 		}
-		return h.coordinatorStateProposalLocked(inv, stamp, key, args.Effects)
+		out, err := h.coordinatorStateProposalLocked(inv, stamp, key, args.Effects)
+		if result, ok := out.(PeerToolResult); ok {
+			h.participantRememberReceiptLocked(result)
+		}
+		return out, err
 	}}
 }
 
@@ -672,4 +684,32 @@ func strictParticipantJSON(raw []byte) bool {
 	}
 	_, err := d.Token()
 	return err == io.EOF
+}
+
+// Validator errors are arbitrary host objects. Classify wrapped contexts once,
+// outside SDK locks, then retain only SDK-owned errors for public projections.
+func classifyParticipantError(err error) error {
+	if err == nil {
+		return nil
+	}
+	cancelled, expired := errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded)
+	if cancelled && expired {
+		return errors.Join(context.Canceled, context.DeadlineExceeded)
+	}
+	if cancelled {
+		return context.Canceled
+	}
+	if expired {
+		return context.DeadlineExceeded
+	}
+	return safeParticipantError(err)
+}
+func (h *Collaboration) participantRememberReceiptLocked(result PeerToolResult) {
+	if result.Receipt == nil {
+		return
+	}
+	if record := h.coordinator.byProposal[result.Receipt.ProposalID]; record != nil && record.participantReceipt == nil {
+		receipt := *result.Receipt
+		record.participantReceipt = &receipt
+	}
 }

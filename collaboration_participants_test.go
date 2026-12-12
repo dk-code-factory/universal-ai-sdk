@@ -220,21 +220,18 @@ func TestParticipantVisibilityAndAtomicConcurrentPatches(t *testing.T) {
 			}
 			// Both requests use the same explicit revision; one commit makes the other stale.
 			rev := f.h.Snapshot().Coordinator.Revision
-			var wg sync.WaitGroup
 			errs := make(chan error, 2)
 			for i := 0; i < 2; i++ {
-				wg.Add(1)
 				go func(i int) {
-					defer wg.Done()
 					_, err := participantExecute(a, map[string]any{"action": "propose", "key": fmt.Sprint("concurrent", i), "revision": rev, "effects": CoordinatorEffects{Patches: []ParticipantPatch{{Participant: "a", Set: map[string]string{"public": fmt.Sprint(i)}}}}})
 					errs <- err
 				}(i)
 			}
-			wg.Wait()
-			for i := 0; i < 2; i++ {
-				if err := <-errs; err != nil {
-					t.Fatal(err)
-				}
+			joinCtx, joinCancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer joinCancel()
+			if err := participantProducerJoin(joinCtx, errs, 2); err != nil {
+				f.cancel() // Reach bounded cleanup even if a producer is stuck in SDK code.
+				t.Fatal(err)
 			}
 			v1 := collabReceive(t, f.h.CoordinatorRequests())
 			v2 := collabReceive(t, f.h.CoordinatorRequests())
@@ -293,12 +290,17 @@ func TestParticipantRestrictedSelfUpdateBoundaries(t *testing.T) {
 	if len(f.h.Snapshot().Coordinator.Metadata) != 0 {
 		t.Fatal("unauthorized mixed update partially applied")
 	}
-	if _, err := call("first", permit.ID, patch); err != nil {
+	first, err := call("first", permit.ID, patch)
+	if err != nil {
 		t.Fatal(err)
 	}
-	// Exact retry after revision change has no repeated effect or permit use.
-	if _, err := call("first", permit.ID, patch); err != nil {
+	// Exact retry after revision change retains the receipt and consumes no permit use.
+	retry, err := call("first", permit.ID, patch)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(first.(PeerToolResult).Receipt, retry.(PeerToolResult).Receipt) || first.(PeerToolResult).Receipt.State != "updated" {
+		t.Fatal("self-update retry receipt changed", first, retry)
 	}
 	if _, err := call("first", "different-permit", patch); !errors.Is(err, ErrPeerConflict) {
 		t.Fatal("changed permit retry did not conflict", err)
@@ -348,7 +350,7 @@ func TestParticipantScopedHostEnforcementAndRevocation(t *testing.T) {
 				}
 			}, op)
 			a := f.start(t, "scope", "a")
-			schemaBefore := clone(a.request.Agent.Tools[0].InputSchema)
+			schemaBefore := participantRelevantSchemas(t, a.request.Agent.Tools, prebound)
 			if _, err := executeRead(a); !errors.Is(err, ErrHostAccess) {
 				t.Fatal("ungranted operation executed", err)
 			}
@@ -370,8 +372,17 @@ func TestParticipantScopedHostEnforcementAndRevocation(t *testing.T) {
 			if _, err := executeRead(a); !errors.Is(err, ErrHostAccess) || calls.Load() != 1 {
 				t.Fatal("revoked grant used", err)
 			}
-			if !reflect.DeepEqual(schemaBefore, a.request.Agent.Tools[0].InputSchema) {
-				t.Fatal("schema changed")
+			if err := participantSchemaChange(schemaBefore, currentParticipantSchemas(t, f.agents[0], prebound)); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.h.SetParticipantPolicy(ParticipantOptions{MetadataVisibility: map[string]ParticipantVisibility{"status": {Participants: true}}}); err != nil {
+				t.Fatal(err)
+			}
+			finishPeerSession(a)
+			collabReceive(t, f.h.Outcomes())
+			next := f.start(t, "scope-after-policy", "a")
+			if err := participantSchemaChange(schemaBefore, participantRelevantSchemas(t, next.request.Agent.Tools, prebound)); err != nil {
+				t.Fatal(err)
 			}
 			if err := CheckCollaborationAccess(context.Background()); !errors.Is(err, ErrHostAccess) {
 				t.Fatal("forged context", err)
@@ -630,7 +641,8 @@ func TestParticipantApprovedGroupRoutingAndHiddenHistory(t *testing.T) {
 	if result := coordinatorResultFor(t, f.h, "stale-route"); result.Applied || len(result.Decision.Recipients) != 0 {
 		t.Fatal("stale or hidden route exposed", result)
 	}
-	// Host/coordinator cannot retrieve hidden group members from a decision record.
+	// Participant discovery omits hidden group members from decision history.
+	// Privileged host Snapshot intentionally retains the original full record.
 	own := participantDiscover(t, a)
 	for _, r := range own.Records {
 		for _, d := range r.Decisions {
@@ -712,4 +724,103 @@ func TestParticipantScopedGrantAndRoutingCommitTogether(t *testing.T) {
 	}
 	finishPeerSession(b)
 	finishPeerSession(a)
+}
+
+func participantProducerJoin(ctx context.Context, results <-chan error, count int) error {
+	for i := 0; i < count; i++ {
+		select {
+		case err := <-results:
+			if err != nil {
+				return err
+			}
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
+}
+func participantRelevantSchemas(t *testing.T, tools []Tool, prebound bool) map[string]map[string]any {
+	t.Helper()
+	names := []string{"collaboration"}
+	if prebound {
+		names = []string{"collaboration_participant", "collaboration_read"}
+	}
+	out := make(map[string]map[string]any)
+	for _, name := range names {
+		for _, tool := range tools {
+			if tool.Name == name {
+				out[name] = clone(tool.InputSchema)
+			}
+		}
+		if out[name] == nil {
+			t.Fatalf("relevant advertised schema %s missing", name)
+		}
+	}
+	return out
+}
+func currentParticipantSchemas(t *testing.T, agent *Agent, prebound bool) map[string]map[string]any {
+	t.Helper()
+	agent.c.mu.Lock()
+	config := copyConfig(agent.c.config)
+	agent.c.mu.Unlock()
+	return participantRelevantSchemas(t, config.Tools, prebound)
+}
+func participantSchemaChange(before, after map[string]map[string]any) error {
+	if !reflect.DeepEqual(before, after) {
+		return errors.New("current relevant advertised schemas changed")
+	}
+	return nil
+}
+func TestParticipantSchemaAssertionDetectsCurrentMutation(t *testing.T) {
+	for _, prebound := range []bool{false, true} {
+		t.Run(fmt.Sprint(prebound), func(t *testing.T) {
+			op := scopedTestOperation(t, func(context.Context, CollaborationInvocation, json.RawMessage) (any, error) { return nil, nil })
+			f := newParticipantFixture(t, prebound, ParticipantOptions{}, nil, op)
+			old := f.start(t, "schema-before", "a")
+			before := participantRelevantSchemas(t, old.request.Agent.Tools, prebound)
+			finishPeerSession(old)
+			collabReceive(t, f.h.Outcomes())
+			name := "collaboration"
+			if prebound {
+				name = "collaboration_participant"
+			}
+			c := f.agents[0].c
+			index := -1
+			var original map[string]any
+			c.mu.Lock()
+			for i, tool := range c.config.Tools {
+				if tool.Name == name {
+					index = i
+					original = clone(tool.InputSchema)
+					c.config.Tools[i].InputSchema["description"] = "controlled current-schema mutation"
+					break
+				}
+			}
+			c.mu.Unlock()
+			if index < 0 {
+				t.Fatal("relevant current tool missing")
+			}
+			t.Cleanup(func() { c.mu.Lock(); c.config.Tools[index].InputSchema = original; c.mu.Unlock() })
+			next := f.start(t, "schema-after", "a")
+			// The detached old request deliberately remains unchanged: it cannot
+			// detect the mutation. Current state and a later advertised request can.
+			if err := participantSchemaChange(before, participantRelevantSchemas(t, old.request.Agent.Tools, prebound)); err != nil {
+				t.Fatal("old request unexpectedly aliases controller", err)
+			}
+			if err := participantSchemaChange(before, currentParticipantSchemas(t, f.agents[0], prebound)); err == nil {
+				t.Fatal("current schema assertion missed controlled mutation")
+			}
+			if err := participantSchemaChange(before, participantRelevantSchemas(t, next.request.Agent.Tools, prebound)); err == nil {
+				t.Fatal("new task schema assertion missed controlled mutation")
+			}
+		})
+	}
+}
+func TestParticipantProducerJoinIsBounded(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	results := make(chan error, 2)
+	if err := participantProducerJoin(ctx, results, 2); !errors.Is(err, context.Canceled) {
+		t.Fatal("missing bounded cancellation", err)
+	}
 }

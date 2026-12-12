@@ -111,9 +111,10 @@ func (h *Collaboration) participantPrepareLocked(r *coordinatorRecord, d Coordin
 		return plan, ErrCollaborationOverflow
 	}
 	now := h.coordinator.options.Clock.Now()
-	seen := map[string]bool{}
+	type effectIdentity struct{ kind, participant, operation string }
+	seen := map[effectIdentity]bool{}
 	for _, request := range d.Effects.Access {
-		key := request.Participant + "\x00" + request.Operation
+		key := effectIdentity{kind: "access", participant: request.Participant, operation: request.Operation}
 		if seen[key] || members[request.Participant] == nil || h.leases[request.Participant] == nil {
 			return plan, ErrHostAccess
 		}
@@ -147,7 +148,7 @@ func (h *Collaboration) participantPrepareLocked(r *coordinatorRecord, d Coordin
 		plan.grants = append(plan.grants, &participantAccessGrant{row: HostAccessGrant{ID: newID(), RequestID: r.row.Request.ID, Participant: request.Participant, AgentID: target.id, WorkID: d.WorkID, Operation: request.Operation, Resource: request.Resource, Actions: append([]string(nil), request.Actions...), ExpiresAt: request.ExpiresAt, State: "active"}, lease: lease, work: r.route.work, policy: p.revision, grantRevision: epoch})
 	}
 	for _, auth := range d.Effects.SelfUpdates {
-		key := "self\x00" + auth.Participant
+		key := effectIdentity{kind: "self_update", participant: auth.Participant}
 		lease := h.leases[auth.Participant]
 		envelope, ok := p.options.SelfUpdates[auth.Participant]
 		if seen[key] || !ok || lease == nil || members[auth.Participant] != lease.agent || auth.MaxUses <= 0 || auth.MaxUses > envelope.MaxUses || auth.AllowDelete && !envelope.AllowDelete {
@@ -176,6 +177,12 @@ func containsParticipantString(values []string, v string) bool {
 }
 func (h *Collaboration) participantHistoryCapacityLocked(extra int) bool {
 	p := h.participantPolicyLocked()
+	return len(p.history)+participantTerminalReservations(p)+extra <= p.options.MaxHistory
+}
+
+// Only active capabilities can append another terminal event. Retained terminal
+// records still count toward history and capability limits, never twice as live.
+func participantTerminalReservations(p *collaborationParticipantPolicy) int {
 	reserved := 0
 	for _, g := range p.grants {
 		if g.row.State == "active" {
@@ -187,7 +194,7 @@ func (h *Collaboration) participantHistoryCapacityLocked(extra int) bool {
 			reserved++
 		}
 	}
-	return len(p.history)+reserved+extra <= p.options.MaxHistory
+	return reserved
 }
 func (h *Collaboration) participantEventLocked(id, kind, state, request, alias, instance, work string) {
 	p := h.participantPolicyLocked()
@@ -430,6 +437,7 @@ func (h *Collaboration) participantSelfUpdateLocked(inv CollaborationInvocation,
 		}
 		result.Receipt.State = "updated"
 	}
+	h.participantRememberReceiptLocked(result)
 	return result, err
 }
 

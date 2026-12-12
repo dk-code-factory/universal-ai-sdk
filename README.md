@@ -815,8 +815,11 @@ for a restricted delegation. For example:
 ```
 
 The key is scoped to action, source work, participant and exact instance. Exact
-retries retain the original receipt; changed payloads conflict. A receipt means
-admission only. Host code submits an explicit `update` decision with approved
+retries retain the original receipt, including its state; changed payloads conflict.
+A proposal's receipt stays `proposed` after approval, rejection or expiry; read
+fresh discovery records or result ports for current status. A successful restricted
+self-update retains its `updated` receipt without consuming another permit use.
+A proposal receipt means admission only. Host code submits an explicit `update` decision with approved
 `Effects`; the existing all-or-none coordinator transaction applies them. A
 concurrent patch, group change or policy update makes delayed revisions stale.
 The SDK never merges a stale patch automatically. A key in both `set` and `delete`

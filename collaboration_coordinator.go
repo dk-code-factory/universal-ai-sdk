@@ -150,6 +150,8 @@ type CoordinatorResult struct {
 	RequestID, ProposalID, State string
 	Applied                      bool
 	Err                          error
+	// participantErr is classified outside locks; Err retains privileged host evidence.
+	participantErr error
 }
 type CoordinatorRecord struct {
 	Request   CoordinatorRequest
@@ -166,16 +168,17 @@ type CoordinatorSnapshot struct {
 }
 
 type coordinatorRecord struct {
-	row        CoordinatorRecord
-	route      *peerRoute
-	root       *coordinatorRecord
-	parent     *coordinatorRecord
-	repairs    int
-	done       chan struct{}
-	timer      CollaborationTimer
-	validating bool
-	selfPermit *participantSelfPermit
-	deadline   time.Time
+	row                CoordinatorRecord
+	route              *peerRoute
+	root               *coordinatorRecord
+	parent             *coordinatorRecord
+	repairs            int
+	done               chan struct{}
+	timer              CollaborationTimer
+	validating         bool
+	selfPermit         *participantSelfPermit
+	participantReceipt *PeerReceipt
+	deadline           time.Time
 }
 type collaborationCoordinator struct {
 	options      CoordinatorOptions
@@ -412,7 +415,7 @@ func (h *Collaboration) coordinatorClosedLocked() {
 		}
 	}
 }
-func (h *Collaboration) coordinatorRecordDecisionLocked(r *coordinatorRecord, d CoordinatorDecision, err error) {
+func (h *Collaboration) coordinatorRecordDecisionLocked(r *coordinatorRecord, d CoordinatorDecision, err error, participantErr ...error) {
 	c := h.coordinator
 	// In-flight validators reserve their eventual terminal history slots.
 	if len(c.decisions)+c.workers >= c.options.MaxDecisions {
@@ -420,6 +423,9 @@ func (h *Collaboration) coordinatorRecordDecisionLocked(r *coordinatorRecord, d 
 		return
 	}
 	result := CoordinatorResult{Decision: copyCoordinatorDecision(d), RequestID: d.RequestID, ProposalID: d.ProposalID, State: "decision_rejected", Applied: err == nil, Err: err}
+	if len(participantErr) > 0 {
+		result.participantErr = participantErr[0]
+	}
 	if err == nil {
 		result.State = d.Kind
 	}
@@ -510,6 +516,7 @@ func (h *Collaboration) coordinatorDecision(input CoordinatorDecision) {
 		err := validator(callbackCtx, req, copyCoordinatorDecision(d))
 		// User-defined error Is methods are callbacks too; classify outside locks.
 		overflow := errors.Is(err, ErrCollaborationOverflow)
+		projectedErr := classifyParticipantError(err)
 		cancel()
 		stop()
 		h.mu.Lock()
@@ -524,7 +531,7 @@ func (h *Collaboration) coordinatorDecision(input CoordinatorDecision) {
 		if overflow {
 			h.stopLocked(err)
 		}
-		h.coordinatorRecordDecisionLocked(r, d, err)
+		h.coordinatorRecordDecisionLocked(r, d, err, projectedErr)
 		h.signal()
 	}()
 }
