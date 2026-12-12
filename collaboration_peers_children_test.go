@@ -18,6 +18,58 @@ func (b *peerChildBackend) Run(ctx context.Context, r Request, emit func(Event))
 	return toolSessionBackend(b.sessions).Run(ctx, r, emit)
 }
 
+// The separate context check bounds even a continuously ready input; closed
+// output returns its buffered child events and then stops at the first !ok.
+func drainPeerChildEvents(ctx context.Context, input <-chan Event) ([]Event, error) {
+	var events []Event
+	for {
+		if err := ctx.Err(); err != nil {
+			return events, err
+		}
+		select {
+		case event, ok := <-input:
+			if !ok {
+				return events, nil
+			}
+			if event.Type == EventNativeChild {
+				events = append(events, event)
+			}
+		default:
+			return events, nil
+		}
+	}
+}
+
+func TestPeerChildDrainHandlesClosedOutputWithinDeadline(t *testing.T) {
+	h := newCollaborationTest(t, CollaborationOptions{})
+	h.emit(Event{Type: "task.queued"})
+	h.emit(Event{Type: EventNativeChild, TaskID: "buffered-child"})
+	if err := collabClose(t, h); err != nil {
+		t.Fatal(err)
+	}
+
+	// Use the SDK's actually closed output, retaining a child event buffered
+	// before closure. The helper's context guard makes an omitted !ok check a
+	// bounded test failure instead of stranding this test and its cleanup.
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	events, err := drainPeerChildEvents(ctx, h.Events())
+	if err != nil || len(events) != 1 || events[0].TaskID != "buffered-child" {
+		t.Fatalf("closed buffered drain: events=%+v err=%v", events, err)
+	}
+	events, err = drainPeerChildEvents(ctx, h.Events())
+	if err != nil || len(events) != 0 {
+		t.Fatalf("closed empty drain: events=%+v err=%v", events, err)
+	}
+
+	// A ready input must not override an already ended drain lifetime.
+	cancelled, stop := context.WithCancel(context.Background())
+	stop()
+	if _, err := drainPeerChildEvents(cancelled, h.Events()); err != context.Canceled {
+		t.Fatalf("drain ignored cancellation: %v", err)
+	}
+}
+
 func TestPeerRecipientNativeChildEventsKeepExactOrigin(t *testing.T) {
 	b := &peerChildBackend{childBackend: newChildBackend()}
 	f := newPeerFixture(t, 3, nil, false, func(sessions chan<- collaborationToolSession) Backend { b.sessions = sessions; return b })
@@ -48,24 +100,16 @@ func TestPeerRecipientNativeChildEventsKeepExactOrigin(t *testing.T) {
 			}
 		}
 	}
-	drain := func() []Event {
-		var events []Event
-		for {
-			select {
-			case e := <-f.h.Events():
-				if e.Type == EventNativeChild {
-					events = append(events, e)
-				}
-			default:
-				return events
-			}
-		}
-	}
 	push := func(owner string, c NativeChild, want bool) {
 		t.Helper()
 		b.push(owner, c)
 		waitProcessed(c.ChildID)
-		events := drain()
+		drainCtx, cancelDrain := context.WithTimeout(context.Background(), time.Second)
+		events, err := drainPeerChildEvents(drainCtx, f.h.Events())
+		cancelDrain()
+		if err != nil {
+			t.Fatal("child event drain deadline", err)
+		}
 		if !want {
 			if len(events) != 0 {
 				t.Fatalf("rejected child reached collaboration: %+v", events)
