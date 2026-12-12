@@ -43,6 +43,7 @@ type WorkloadStatus struct {
 // AgentDetails adds accepted-task identities to the comparable AgentStatus.
 // Tasks are independent copies, sorted by TaskID, and exclude completed work.
 type AgentDetails struct {
+	ForkLineage
 	AgentStatus
 	Tasks []TaskStatus `json:"tasks,omitempty"`
 }
@@ -57,8 +58,9 @@ type WorkloadDetails struct {
 }
 
 type agentWork struct {
-	status AgentStatus
-	tasks  map[string]TaskStatus
+	lineage ForkLineage
+	status  AgentStatus
+	tasks   map[string]TaskStatus
 }
 
 // TaskStatus identifies one accepted, unfinished message. State is queued,
@@ -70,7 +72,7 @@ type TaskStatus struct {
 }
 
 func (a *agentWork) snapshot() AgentDetails {
-	row := AgentDetails{AgentStatus: a.status}
+	row := AgentDetails{AgentStatus: a.status, ForkLineage: a.lineage}
 	for _, task := range a.tasks {
 		row.Tasks = append(row.Tasks, task)
 	}
@@ -117,10 +119,13 @@ func newWorkload(capacity, concurrency int, providers map[Provider]int) *workloa
 		providerLimits: limits, byProvider: make(map[Provider]int), agents: make(map[string]*agentWork)}
 }
 
-func (w *workload) register(id, name string, provider Provider) *agentWork {
+func (w *workload) register(id, name string, provider Provider, lineage ...ForkLineage) *agentWork {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	a := &agentWork{status: AgentStatus{AgentID: id, Agent: name, Provider: provider}, tasks: make(map[string]TaskStatus)}
+	if len(lineage) > 0 {
+		a.lineage = lineage[0]
+	}
 	w.agents[id] = a
 	return a
 }

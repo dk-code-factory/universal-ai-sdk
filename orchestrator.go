@@ -89,6 +89,8 @@ type controller struct {
 	retiring           sync.WaitGroup
 	interruptLost      bool
 	children           controllerChildren
+	forkReserved       bool
+	lineage            ForkLineage
 }
 
 func New(options Options) (*Orchestrator, error) {
@@ -228,6 +230,15 @@ func (o *Orchestrator) Start(ctx context.Context, name string) (*Agent, error) {
 }
 
 func (o *Orchestrator) start(ctx context.Context, name string) (*controller, error) {
+	return o.startInstance(ctx, name, newID(), ForkLineage{}, func(ctx context.Context, r Request) error {
+		if b, ok := o.backend.(BackendStarter); ok {
+			return b.Start(ctx, r)
+		}
+		return nil
+	})
+}
+
+func (o *Orchestrator) startInstance(ctx context.Context, name, id string, lineage ForkLineage, initialize func(context.Context, Request) error) (*controller, error) {
 	config, ok := o.configs[name]
 	if !ok {
 		return nil, fmt.Errorf("unknown agent %q", name)
@@ -242,8 +253,8 @@ func (o *Orchestrator) start(ctx context.Context, name string) (*controller, err
 	}
 	o.starting.Add(1)
 	life, cancel := context.WithCancel(context.Background())
-	c := &controller{team: o, config: copyConfig(config), name: name, id: newID(), ctx: life, cancel: cancel, wake: make(chan struct{}, 1), done: make(chan struct{})}
-	c.work = o.work.register(c.id, name, config.Provider)
+	c := &controller{team: o, config: copyConfig(config), name: name, id: id, lineage: lineage, ran: lineage.Depth > 0, ctx: life, cancel: cancel, wake: make(chan struct{}, 1), done: make(chan struct{})}
+	c.work = o.work.register(c.id, name, config.Provider, lineage)
 	o.controllers[c.id] = c
 	o.mu.Unlock()
 	defer o.starting.Done()
@@ -251,8 +262,8 @@ func (o *Orchestrator) start(ctx context.Context, name string) (*controller, err
 	stop := context.AfterFunc(life, initCancel)
 	var err error
 	err = c.prepareCollaborationTools()
-	if b, ok := o.backend.(BackendStarter); ok && err == nil {
-		err = b.Start(initCtx, Request{AgentID: c.id, Agent: copyConfig(c.config)})
+	if err == nil {
+		err = initialize(initCtx, Request{AgentID: c.id, Agent: copyConfig(c.config)})
 	}
 	if err == nil {
 		err = c.beginChildObservation()
@@ -309,6 +320,8 @@ func (c *controller) submitOwned(ctx context.Context, prompt string, blocks []Co
 	var ownershipErr error
 	if c.closed {
 		ownershipErr = ErrClosed
+	} else if c.forkReserved {
+		ownershipErr = ErrAgentBusy
 	} else if c.lease != owner {
 		ownershipErr = ErrAgentLeased
 	}
@@ -339,6 +352,10 @@ func (c *controller) submitOwned(ctx context.Context, prompt string, blocks []Co
 	if c.closed {
 		c.mu.Unlock()
 		return nil, ErrClosed
+	}
+	if c.forkReserved {
+		c.mu.Unlock()
+		return nil, ErrAgentBusy
 	}
 	if c.lease != owner {
 		c.mu.Unlock()
@@ -537,6 +554,7 @@ func (c *controller) cancelQueued(task *TaskHandle) bool {
 }
 
 func (c *controller) emit(m *message, e Event) {
+	e.ForkLineage = c.lineage
 	e.TaskID, e.AgentID, e.Agent, e.Provider = m.id, c.id, c.name, c.config.Provider
 	e.Correlation = m.correlation
 	if m.event != nil {
@@ -603,8 +621,8 @@ func (c *controller) execute(m *message) {
 			invoked = true
 			response, runErr = c.team.backend.Run(m.ctx, Request{Correlation: m.correlation, TaskID: m.id, AgentID: c.id, Agent: copyConfig(c.config), Prompt: m.prompt, Content: copyContent(m.content)}, emit)
 			c.backendReturned(m, runErr)
-			cost = estimate(response.Accounting, c.baseline, c.ran, c.config, c.team.prices)
-			c.baseline = clone(response.Accounting)
+			cost = estimateWithHistory(response.Accounting, c.baseline, c.ran, c.config, c.team.prices, c.lineage.Depth > 0)
+			c.baseline = nextAccountingBaseline(response.Accounting, c.baseline, c.lineage.Depth > 0)
 			c.ran = true
 			if output := c.team.outputs[c.name]; output != nil {
 				if runErr == nil || len(response.Structured) > 0 {
@@ -643,10 +661,11 @@ func (c *controller) execute(m *message) {
 	if m.ctx.Err() != nil || errors.Is(runErr, ErrInterrupted) {
 		status = "cancelled"
 	}
+	cost.ForkLineage = c.lineage
 	cost.Correlation, cost.AgentID = m.correlation, c.id
 	cost.TaskID, cost.RunID, cost.Agent, cost.Provider, cost.Billing = m.id, c.team.runID, c.name, c.config.Provider, c.config.Billing
 	cost.StartedAt, cost.FinishedAt, cost.Status = m.accepted, time.Now().UTC(), status
-	result := Result{Correlation: m.correlation, AgentID: c.id, TaskID: m.id, Agent: c.name, Provider: c.config.Provider, Text: response.Text, Structured: response.Structured, Cost: cost}
+	result := Result{ForkLineage: c.lineage, Correlation: m.correlation, AgentID: c.id, TaskID: m.id, Agent: c.name, Provider: c.config.Provider, Text: response.Text, Structured: response.Structured, Cost: cost}
 	if err := c.team.ledger.Record(cost); err != nil {
 		runErr = errors.Join(runErr, fmt.Errorf("persist spending: %w", err))
 	}

@@ -24,6 +24,7 @@ type SDKRuntime struct {
 	MaxEventBytes int
 	mu            sync.Mutex
 	agents        map[string]*nativeAgent
+	initializing  map[string]*nativeStartup
 }
 
 type nativeAgent struct {
@@ -146,7 +147,16 @@ func (r *SDKRuntime) executable(ctx context.Context, p Provider, env []string) (
 	return path, nil
 }
 
-func (r *SDKRuntime) Start(ctx context.Context, request Request) (err error) {
+type nativeStartup struct {
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
+func (r *SDKRuntime) Start(ctx context.Context, request Request) error {
+	return r.startAgent(ctx, request, "")
+}
+
+func (r *SDKRuntime) startAgent(ctx context.Context, request Request, source string) (err error) {
 	defer func() { err = nativeFailure(request.Agent.Provider, "start", err) }()
 	if request.AgentID == "" {
 		return typed(ErrUnsupportedFeature, "logical AgentID is required")
@@ -161,15 +171,27 @@ func (r *SDKRuntime) Start(ctx context.Context, request Request) (err error) {
 	if err := validateNativeOptions(request.Agent); err != nil {
 		return err
 	}
-	// Initialization is serialized; model work across agents remains concurrent.
+	if ctx == nil {
+		return typed(ErrUnavailable, "initialization context is required")
+	}
+	startup, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	pending := &nativeStartup{cancel: cancel, done: make(chan struct{})}
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	if r.agents == nil {
 		r.agents = make(map[string]*nativeAgent)
 	}
-	if _, ok := r.agents[request.AgentID]; ok {
+	if r.initializing == nil {
+		r.initializing = make(map[string]*nativeStartup)
+	}
+	if r.agents[request.AgentID] != nil || r.initializing[request.AgentID] != nil {
+		r.mu.Unlock()
 		return typed(ErrOwnershipConflict, "agent already initialized")
 	}
+	r.initializing[request.AgentID] = pending
+	r.mu.Unlock()
+	defer func() { r.mu.Lock(); delete(r.initializing, request.AgentID); close(pending.done); r.mu.Unlock() }()
+	ctx = startup
 	billing := request.Agent.Billing
 	if billing == UnknownBilling || billing == "" {
 		billing = Subscription
@@ -196,9 +218,12 @@ func (r *SDKRuntime) Start(ctx context.Context, request Request) (err error) {
 	}
 	n := &nativeAgent{config: copyConfig(request.Agent), tools: endpoint, model: request.Agent.Model}
 	n.capabilities.snapshot, _ = ReviewedCapabilities(request.Agent.Provider)
-	startup, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
 	args := n.arguments(env)
+	if source != "" && request.Agent.Provider == Claude {
+		id := newID()
+		n.conversation = id[:8] + "-" + id[8:12] + "-4" + id[13:16] + "-a" + id[17:20] + "-" + id[20:]
+		args = append(args, "--resume", source, "--fork-session", "--session-id", n.conversation)
+	}
 	n.conn, err = openConnection(executable, args, env, request.Agent.Directory, request.Agent.Provider != Claude, r.MaxEventBytes, n.callback)
 	if err != nil {
 		endpoint.close()
@@ -211,9 +236,9 @@ func (r *SDKRuntime) Start(ctx context.Context, request Request) (err error) {
 	stop := context.AfterFunc(startup, n.conn.close)
 	switch request.Agent.Provider {
 	case Codex:
-		err = n.initCodex(startup, env, billing)
+		err = n.initializeCodex(startup, env, billing, source)
 	case Claude:
-		err = n.initClaude(startup)
+		err = n.initializeClaude(startup, source != "")
 	case Antigravity:
 		err = n.initAntigravity(startup, env, billing)
 	}
@@ -231,8 +256,20 @@ func (r *SDKRuntime) Start(ctx context.Context, request Request) (err error) {
 		available := true
 		n.observeCapability(FeatureInterrupt, &available, "initialized pinned Codex turn/interrupt and correlated turn/completed contract")
 	}
+	if source != "" || request.Agent.Provider == Codex {
+		available := true
+		n.observeCapability(FeatureFork, &available, "initialized pinned native history-fork contract")
+	}
 	n.capabilityState("initialized")
+	r.mu.Lock()
+	if startup.Err() != nil {
+		r.mu.Unlock()
+		n.conn.close()
+		endpoint.close()
+		return startup.Err()
+	}
 	r.agents[request.AgentID] = n
+	r.mu.Unlock()
 	return nil
 }
 func (r *SDKRuntime) Run(ctx context.Context, request Request, emit func(Event)) (Response, error) {
@@ -338,6 +375,10 @@ func (r *SDKRuntime) Run(ctx context.Context, request Request, emit func(Event))
 		n.capabilityState("lost")
 		n.conn.close()
 	}
+	if err == nil && n.conversation != "" && n.config.Provider == Claude {
+		available := true
+		n.observeCapability(FeatureFork, &available, "successful native result with persisted source session identity")
+	}
 	n.router.mu.Lock()
 	turnScope.reusable = (err == nil || reusableInterrupt) && ctx.Err() == nil && n.conn.ctx.Err() == nil
 	n.router.mu.Unlock()
@@ -354,8 +395,22 @@ func (r *SDKRuntime) CloseAgent(ctx context.Context, id string) error {
 func (r *SDKRuntime) CloseAgentWithNativeChildren(ctx context.Context, id string) (NativeChildSnapshot, error) {
 	r.mu.Lock()
 	n := r.agents[id]
-	delete(r.agents, id)
+	pending := r.initializing[id]
+	if pending != nil {
+		pending.cancel()
+	}
+	if pending == nil {
+		delete(r.agents, id)
+	}
 	r.mu.Unlock()
+	if pending != nil {
+		select {
+		case <-pending.done:
+		case <-ctx.Done():
+			return lostChildSnapshot(NativeChildSnapshot{}, ctx.Err()), ctx.Err()
+		}
+		return r.CloseAgentWithNativeChildren(ctx, id)
+	}
 	if n == nil {
 		return NativeChildSnapshot{}, nil
 	}

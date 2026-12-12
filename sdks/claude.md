@@ -40,3 +40,5 @@ For unattended execution, explicitly provision `CLAUDE_CODE_OAUTH_TOKEN`. Native
 Users must run their own workflows with their own accounts. Hosted/commercial integration and credential intermediation have separate authentication restrictions; this library does not authorize sharing subscription tokens. Review [authentication and credential-use conditions](https://code.claude.com/docs/en/legal-and-compliance#authentication-and-credential-use) for your deployment.
 
 See [native child observation](native-children.md) for cross-turn lifecycle support, unknown attribution, accounting ownership, and native concurrency/spending limits.
+
+See [native history forks](forks.md) for the optional native fork capability, exact source/authorization checks, fresh child ownership and inherited-accounting limits.

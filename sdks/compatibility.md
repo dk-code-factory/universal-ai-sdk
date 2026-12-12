@@ -35,3 +35,5 @@ Every typed response answers all questions once or cancels the entire request. N
 - Optional `BackendStarter.Start(ctx, Request)` initializes without model work. Optional `BackendCloser.CloseAgent(ctx, AgentID)` releases instance resources. Custom backends retain their own private state by AgentID.
 
 Never replay a crashed or interrupted operation automatically. Explicit [graceful interruption](interruption.md) permits reuse only after verified Codex settlement and original Run completion. Hard cancellation and uncertain interruption retain failure behavior. A failed native instance stays failed; explicitly starting another agent makes the loss of conversation visible. Accounting records accepted failures/cancellations once, and unknown values remain unknown. Provider estimates and subscription valuations are not charged amounts.
+
+See [native history forks](forks.md) for the optional native fork capability, exact source/authorization checks, fresh child ownership and inherited-accounting limits.

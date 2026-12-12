@@ -89,6 +89,10 @@ func TestNativeFixture(t *testing.T) {
 		fmt.Println(`{"loggedIn":true,"authMethod":"oauth_token"}`)
 		return
 	}
+	if os.Getenv("FIXTURE_FORK") == "1" {
+		forkNativeFixture(p, args)
+		return
+	}
 	if expected := os.Getenv("FIXTURE_EXPECT_PARTIAL"); expected != "" && p == Claude && contains(args, "--include-partial-messages") != (expected == "1") {
 		os.Exit(9)
 	}

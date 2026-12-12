@@ -18,6 +18,9 @@ import (
 type backend struct{}
 func(backend) Run(ctx context.Context,r agents.Request,emit func(agents.Event))(agents.Response,error){return agents.Response{Text:r.AgentID+":"+r.Prompt},ctx.Err()}
 func(backend) CloseAgent(context.Context,string)error{return nil}
+type forkBackend struct{backend}
+func(forkBackend) Capabilities(string)(agents.CapabilitySnapshot,error){return agents.CapabilitySnapshot{Provider:agents.Codex,Version:"fixture1",State:"initialized",Features:[]agents.Capability{{Feature:agents.FeatureFork,Support:agents.SupportSupported,Availability:agents.AvailabilityAvailable,Evidence:"downstream fake native fork"}}},nil}
+func(forkBackend) ForkAgent(ctx context.Context,r agents.NativeForkRequest)(agents.NativeForkResult,error){if !r.Authorized||r.SourceAgentID==r.AgentID{panic("invalid fork authorization")};return agents.NativeForkResult{State:agents.ForkCreated,Guarantee:agents.NativeHistory},ctx.Err()}
 type contentBackend struct{backend}
 func(contentBackend) ValidateContent(agents.Request)error{return nil}
 func(contentBackend) Run(ctx context.Context,r agents.Request,emit func(agents.Event))(agents.Response,error){return agents.Response{Text:r.Content[0].Text},ctx.Err()}
@@ -38,7 +41,7 @@ func main(){
  ctx,cancel:=context.WithTimeout(context.Background(),10*time.Second)
  defer cancel()
  reviewed,err:=agents.ReviewedCapabilities(agents.Codex);if err!=nil{panic(err)}
- if reviewed.Lookup(agents.FeatureImages).Support!=agents.SupportSupported||reviewed.Lookup(agents.FeatureFork).Support!=agents.SupportUnsupported{panic("invalid reviewed support")}
+ if reviewed.Lookup(agents.FeatureImages).Support!=agents.SupportSupported||reviewed.Lookup(agents.FeatureFork).Support!=agents.SupportSupported{panic("invalid reviewed support")}
  var typed *agents.Error
  rejected:=error(&agents.Error{Kind:agents.ErrOwnershipConflict})
  if !errors.Is(rejected,agents.ErrOwnershipConflict)||!errors.As(rejected,&typed){panic("typed errors unavailable")}
@@ -89,6 +92,11 @@ func main(){
  if _,err:=agents.NewCollaborationBridge(agents.CollaborationPeerOperation(),agents.CollaborationCoordinatorOperation());err!=nil{panic(err)}
  if err:=coordinator.InvalidateCoordinatorPolicy();err!=nil{panic(err)}
  _=agents.CoordinatorDecision{Kind:"update",Effects:agents.CoordinatorEffects{Metadata:[]agents.CoordinatorMetadata{{Participant:"builder",Values:map[string]string{"role":"reviewer"}}},Groups:[]agents.CoordinatorGroup{{Name:"reviewers",Participants:[]string{"builder"}}},Grants:[]agents.CoordinatorGrant{{Participant:"builder",Operations:[]string{"peer"}}},Membership:[]agents.CoordinatorMembership{{Participant:"builder",Detach:true}}}}
+ forks,err:=agents.New(agents.Options{Backend:forkBackend{},Agents:map[string]agents.AgentConfig{"builder":{Provider:agents.Codex}}});if err!=nil{panic(err)};defer closeWithin(cancel,forks.Close)
+ source,err:=forks.Start(ctx,"builder");if err!=nil{panic(err)};defer closeWithin(cancel,source.Close)
+ child,receipt,err:=forks.Fork(ctx,source,agents.NativeForkOptions{SourceAgentID:source.Status().AgentID,Authorize:func(context.Context,agents.NativeForkAuthorization)(bool,error){return true,nil}});if err!=nil{panic(err)};defer closeWithin(cancel,child.Close)
+ if receipt.State!=agents.ForkCreated||child.DetailedStatus().SourceAgentID!=source.Status().AgentID||child.Status().AgentID==source.Status().AgentID{panic("invalid fork identity")}
+ if _,err:=child.Message(ctx,"forked work");err!=nil{panic(err)};if err:=child.Wait(ctx);err!=nil{panic(err)}
  _=agents.Task{"builder","positional compatibility"}
 }
 GO

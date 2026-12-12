@@ -1,0 +1,17 @@
+{
+  "provider": "antigravity",
+  "version": "1.5.28",
+  "feature": "fork",
+  "sharedSupport": "unsupported",
+  "guarantee": "native_persisted_history",
+  "limits": [
+    "No full live-process, running-tool/subagent, undo, filesystem or credential copy guarantee",
+    "No cross-provider fork or text/model/tool replay",
+    "Exact idle unleased SDK source and explicit host authorization required",
+    "New owned child process and authenticated tool endpoint; native identifiers remain private",
+    "First inherited cumulative accounting remains unknown absent exact acknowledged baseline; subsequent child observations establish independent deltas",
+    "Failure closes child runtime resources; persisted native fork history may remain"
+  ],
+  "source": "initialize.response.json",
+  "reason": "sessionCapabilities.fork advertisement is not a verified pinned request/response, completion, ownership and accounting contract. No operation executes."
+}

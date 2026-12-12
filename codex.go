@@ -48,6 +48,9 @@ func (n *nativeAgent) codexAccount(ctx context.Context, env []string, billing Bi
 	return nil
 }
 func (n *nativeAgent) initCodex(ctx context.Context, env []string, billing BillingMode) error {
+	return n.initializeCodex(ctx, env, billing, "")
+}
+func (n *nativeAgent) initializeCodex(ctx context.Context, env []string, billing BillingMode, source string) error {
 	if err := n.codexAccount(ctx, env, billing); err != nil {
 		return err
 	}
@@ -77,15 +80,36 @@ func (n *nativeAgent) initCodex(ctx context.Context, env []string, billing Billi
 	}
 	var result struct {
 		Thread struct {
-			ID string `json:"id"`
+			ID           string  `json:"id"`
+			ForkedFromID *string `json:"forkedFromId"`
+			Status       struct {
+				Type string `json:"type"`
+			} `json:"status"`
 		} `json:"thread"`
 		Model string `json:"model"`
 	}
-	if err := n.conn.call(ctx, "thread/start", params, &result); err != nil {
+	method := "thread/start"
+	if source != "" {
+		method = "thread/fork"
+		params["threadId"] = source
+		params["excludeTurns"] = true
+	}
+	if err := n.conn.call(ctx, method, params, &result); err != nil {
 		return err
 	}
-	if result.Thread.ID == "" {
-		return typed(ErrProtocolFailure, "Codex thread response has no identifier")
+	if !privateNativeKey(result.Thread.ID) {
+		return typed(ErrProtocolFailure, "Codex thread response has no valid identifier")
+	}
+	if source != "" {
+		if result.Thread.ID == source {
+			return typed(ErrProtocolFailure, "Codex fork did not return an independent thread")
+		}
+		if result.Thread.Status.Type != "idle" {
+			return typed(ErrProtocolFailure, "Codex fork did not confirm an idle thread")
+		}
+		if result.Thread.ForkedFromID != nil && *result.Thread.ForkedFromID != source {
+			return typed(ErrProtocolFailure, "Codex fork did not confirm the requested parent")
+		}
 	}
 	n.conversation = result.Thread.ID
 	if result.Model != "" {

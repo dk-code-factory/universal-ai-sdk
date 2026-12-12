@@ -75,7 +75,7 @@ func subtract(value, previous *float64) *float64 {
 	return USD(*value - *previous)
 }
 
-func normalize(current, baseline *NativeAccounting, resumed bool, config AgentConfig) ([]ModelUsage, *float64, []string) {
+func normalize(current, baseline *NativeAccounting, resumed bool, config AgentConfig, inherited bool) ([]ModelUsage, *float64, []string) {
 	if current == nil {
 		return nil, nil, []string{"usage_not_reported"}
 	}
@@ -109,6 +109,13 @@ func normalize(current, baseline *NativeAccounting, resumed bool, config AgentCo
 		for key := range current.Models {
 			keys = append(keys, key)
 		}
+		if inherited && current.Cumulative && resumed {
+			for key := range baseline.Models {
+				if _, present := current.Models[key]; !present {
+					keys = append(keys, key) // Retain missing rows as unknown.
+				}
+			}
+		}
 		sort.Strings(keys)
 		for _, name := range keys {
 			values := object(current.Models[name])
@@ -119,6 +126,9 @@ func normalize(current, baseline *NativeAccounting, resumed bool, config AgentCo
 				}
 				previous := baseline.Models[name]
 				if previous == nil {
+					if inherited {
+						return nil // An omitted fork model has no proved zero baseline.
+					}
 					return value
 				} // A model first used in this turn.
 				return subtract(value, counter(object(previous), key))
@@ -174,7 +184,11 @@ func normalize(current, baseline *NativeAccounting, resumed bool, config AgentCo
 }
 
 func estimate(current, baseline *NativeAccounting, resumed bool, config AgentConfig, book PriceBook) Spending {
-	models, reported, notes := normalize(current, baseline, resumed, config)
+	return estimateWithHistory(current, baseline, resumed, config, book, false)
+}
+
+func estimateWithHistory(current, baseline *NativeAccounting, resumed bool, config AgentConfig, book PriceBook, inherited bool) Spending {
+	models, reported, notes := normalize(current, baseline, resumed, config, inherited)
 	cost := Spending{Models: models, ReportedUSD: reported, Notes: notes, AppliedRates: make(map[string]Rates)}
 	complete := len(models) > 0
 	for _, usage := range models {
@@ -384,6 +398,7 @@ func (l *Ledger) Summary(agent string) SpendingSummary {
 }
 
 type SpendingFilter struct {
+	ForkLineage
 	Correlation
 	AgentID  string
 	Agent    string
@@ -396,6 +411,9 @@ func (l *Ledger) SummaryFor(filter SpendingFilter) SpendingSummary {
 	for _, entry := range l.Entries() {
 		if (filter.Agent != "" && entry.Agent != filter.Agent) || (filter.RunID != "" && entry.RunID != filter.RunID) || (filter.Provider != "" && entry.Provider != filter.Provider) ||
 			(filter.AgentID != "" && entry.AgentID != filter.AgentID) ||
+			(filter.SourceAgentID != "" && entry.SourceAgentID != filter.SourceAgentID) ||
+			(filter.RootAgentID != "" && entry.RootAgentID != filter.RootAgentID) ||
+			(filter.Depth != 0 && entry.Depth != filter.Depth) ||
 			(filter.CollaborationID != "" && entry.CollaborationID != filter.CollaborationID) ||
 			(filter.WorkID != "" && entry.WorkID != filter.WorkID) ||
 			(filter.Participant != "" && entry.Participant != filter.Participant) {
@@ -434,4 +452,29 @@ func (l *Ledger) Close() error {
 		return l.file.Close()
 	}
 	return nil
+}
+
+// nextAccountingBaseline retains unknown model rows across partial or absent
+// fork reports. Missing counters are never carried forward as current observations.
+func nextAccountingBaseline(current, previous *NativeAccounting, inherited bool) *NativeAccounting {
+	next := clone(current)
+	if !inherited || previous == nil || previous.Provider != Claude || !previous.Cumulative {
+		return next
+	}
+	if next == nil {
+		// This carries identities only. No usage or cost counter was observed.
+		next = &NativeAccounting{Provider: Claude, Cumulative: true}
+	}
+	if next.Provider != Claude || !next.Cumulative {
+		return next
+	}
+	if next.Models == nil {
+		next.Models = make(map[string]json.RawMessage)
+	}
+	for model := range previous.Models {
+		if _, present := next.Models[model]; !present {
+			next.Models[model] = nil
+		}
+	}
+	return next
 }
