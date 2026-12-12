@@ -129,10 +129,11 @@ type AssignedWorkOutcome struct{ Work AssignedWorkSnapshot }
 
 type assignmentContextKey struct{}
 type assignedAssignment struct {
-	row   WorkAssignmentSnapshot
-	lease *collaborationLease
-	ready chan struct{}
-	task  *TaskHandle
+	row     WorkAssignmentSnapshot
+	lease   *collaborationLease
+	ready   chan struct{}
+	task    *TaskHandle
+	initial *collaborationIntentRequest
 }
 type assignedWorkRecord struct {
 	row             AssignedWorkSnapshot
@@ -299,7 +300,6 @@ func (h *Collaboration) assignedSettleLocked(w *collaborationWork) {
 		}
 	}
 	r.row.Settled = true
-	h.active--
 	outcome := AssignedWorkOutcome{Work: h.assignedSnapshotLocked(w)}
 	select {
 	case h.assigned.outcomes <- outcome:
@@ -340,7 +340,7 @@ func (h *Collaboration) admitAssigned(input AssignedWork) {
 		r := &assignedWorkRecord{row: AssignedWorkSnapshot{CollaborationID: h.id, WorkID: input.ID, Goal: input.Goal, Status: WorkPending, Revision: 1, Limits: WorkLimits{Timeout: timeout}, Deadline: deadline}, context: ctx, execution: execution, cancelExecution: cancelExecution, reports: make(map[string]*workReportRecord)}
 		// The internal row is not exposed as a partial Correlation. Native intents
 		// and coordinator projections always use the real source participant.
-		w := &collaborationWork{row: CollaborationWork{Correlation: Correlation{CollaborationID: h.id, WorkID: input.ID}, Goal: input.Goal}, cancel: cancel, routeContext: ctx, routeCancel: cancel, assigned: r}
+		w := &collaborationWork{row: CollaborationWork{Correlation: Correlation{CollaborationID: h.id, WorkID: input.ID}, Goal: input.Goal}, cancel: cancel, routeContext: ctx, routeCancel: cancel, assigned: r, context: ctx}
 		for _, v := range input.Assignments {
 			lease := h.leases[v.Participant]
 			r.assignments = append(r.assignments, &assignedAssignment{row: WorkAssignmentSnapshot{WorkAssignment: v, AssignmentID: newID(), AgentID: lease.agent.c.id, Epoch: 1}, lease: lease, ready: make(chan struct{})})
@@ -349,9 +349,7 @@ func (h *Collaboration) admitAssigned(input AssignedWork) {
 		h.byID[input.ID] = w
 		h.active++
 		receipt.Admitted = true
-		for _, a := range r.assignments {
-			go h.executeAssignment(w, a)
-		}
+		h.admitDeliveryLocked(w)
 		go func() {
 			<-ctx.Done()
 			h.mu.Lock()
@@ -381,7 +379,7 @@ func (h *Collaboration) validateAssignedLocked(w AssignedWork) error {
 	if h.byID[w.ID] != nil {
 		return typed(ErrOwnershipConflict, "duplicate work ID")
 	}
-	if len(h.work) >= h.options.MaxWork || h.active >= h.options.MaxPending {
+	if len(h.work) >= h.options.MaxWork || h.deliveryFullLocked() || h.deliverySequence == ^uint64(0) {
 		return ErrWorkLimit
 	}
 	if w.Limits.Timeout < 0 || w.Limits.Timeout > h.options.WorkTimeout {
@@ -422,8 +420,7 @@ func (h *Collaboration) validateAssignedLocked(w AssignedWork) error {
 	}
 	return nil
 }
-func (h *Collaboration) executeAssignment(w *collaborationWork, a *assignedAssignment) {
-	defer runtime.KeepAlive(a.lease.agent)
+func (h *Collaboration) assignmentIntent(w *collaborationWork, a *assignedAssignment) collaborationNativeIntent {
 	r := w.assigned
 	notice := struct {
 		WorkID, Goal, AssignmentID string
@@ -437,20 +434,19 @@ func (h *Collaboration) executeAssignment(w *collaborationWork, a *assignedAssig
 	}
 	encoded, _ := json.Marshal(notice)
 	correlation := Correlation{CollaborationID: h.id, WorkID: r.row.WorkID, Participant: a.row.Participant}
-	result, err := h.runNativeIntent(r.execution, collaborationNativeIntent{kind: "assignment", assignment: a, lease: a.lease, correlation: correlation, prompt: string(encoded), event: func(e Event) {
-		if e.Type == "task.queued" {
-			h.mu.Lock()
-			a.row.TaskID = e.TaskID
-			h.mu.Unlock()
-		}
-		h.emit(e)
-	}})
+	return collaborationNativeIntent{kind: "assignment", assignment: a, lease: a.lease, correlation: correlation, prompt: string(encoded), event: h.emit}
+}
+func (h *Collaboration) executeAssignment(w *collaborationWork, a *assignedAssignment) {
+	defer runtime.KeepAlive(a.lease.agent)
+	result, err := h.awaitNativeIntent(a.initial)
 	// Arbitrary backend errors can call host code through Is/Unwrap. Classify
 	// before taking collaboration/controller locks, retaining the raw evidence.
 	participantErr := classifyParticipantError(err)
 	h.mu.Lock()
 	a.row.participantErr = participantErr
-	a.row.TaskID = result.TaskID
+	if result.TaskID != "" {
+		a.row.TaskID = result.TaskID
+	}
 	a.row.Outcome = &Outcome{Result: result, Err: err}
 	h.assignedAdvanceLocked(w)
 	h.signal()
