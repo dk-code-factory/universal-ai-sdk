@@ -476,3 +476,89 @@ func TestInterruptControlWaitReleasesExecutionCapacity(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestCollaborationInterruptKeepsApprovedPeerTurnsDistinct(t *testing.T) {
+	b := newInterruptBackend()
+	f := newPeerFixture(t, 1, nil, false, func(chan<- collaborationToolSession) Backend { return b })
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	f.work <- Work{ID: "source", Goal: "source", Assignee: "a"}
+	if admission := collabReceive(t, f.h.Admissions()); !admission.Admitted {
+		t.Fatal(admission)
+	}
+	source := collabReceive(t, b.started)
+	// Self-delivery waits at this exact task boundary, then becomes an ordinary
+	// approved turn after the original work settles. It shares WorkID, not TaskID.
+	peerPropose(t, collaborationToolSession{ctx: source.ctx, request: source.request}, "after-source", "a")
+	proposal := collabReceive(t, f.h.PeerProposals())
+	f.decisions <- peerDecisionFor(proposal, "approve", "approve")
+	collabEventually(t, func() bool {
+		row := peerRouteSnapshot(t, f.h, proposal.ProposalID, false)
+		return len(row.Deliveries) == 1 && row.Deliveries[0].State == "waiting"
+	})
+	receipt, err := f.h.Interrupt(ctx, "source")
+	if err != nil || receipt.TaskID != source.request.TaskID || !receipt.Reusable {
+		t.Fatal(receipt, err)
+	}
+	request := collabReceive(t, b.requests)
+	if request.TaskID != source.request.TaskID {
+		t.Fatal("control targeted another task", request)
+	}
+	outcome := collabReceive(t, f.h.Outcomes())
+	if outcome.WorkID != "source" || outcome.State != "cancelled" || !errors.Is(outcome.Outcome.Err, ErrInterrupted) {
+		t.Fatal(outcome)
+	}
+	peer := collabReceive(t, b.started)
+	if peer.request.AgentID != source.request.AgentID || peer.request.TaskID == source.request.TaskID || peer.request.Correlation.WorkID != "source" {
+		t.Fatal("peer identity collapsed into original work", peer.request)
+	}
+	if _, err := f.h.Interrupt(ctx, "source"); !errors.Is(err, ErrUnavailable) {
+		t.Fatal("settled work control reached a peer turn", err)
+	}
+	if _, err := f.agents[0].Interrupt(ctx); !errors.Is(err, ErrAgentLeased) {
+		t.Fatal("direct control bypassed peer lease", err)
+	}
+	// Another work item queued behind the peer is canceled by its own handle.
+	f.work <- Work{ID: "queued", Goal: "queued", Assignee: "a"}
+	if admission := collabReceive(t, f.h.Admissions()); !admission.Admitted {
+		t.Fatal(admission)
+	}
+	queued, err := f.h.Interrupt(ctx, "queued")
+	if err != nil || queued.State != InterruptQueued || queued.TaskID == peer.request.TaskID {
+		t.Fatal(queued, err)
+	}
+	if outcome := collabReceive(t, f.h.Outcomes()); outcome.WorkID != "queued" || outcome.State != "cancelled" {
+		t.Fatal(outcome)
+	}
+	select {
+	case extra := <-b.requests:
+		t.Fatal("peer received unrelated control", extra)
+	default:
+	}
+	if err := peer.ctx.Err(); err != nil {
+		t.Fatal("peer was canceled", err)
+	}
+	if err := f.h.Detach("a"); !errors.Is(err, ErrAgentBusy) {
+		t.Fatal("active peer lease was released", err)
+	}
+	close(peer.finish)
+	route := peerRouteSnapshot(t, f.h, proposal.ProposalID, true)
+	if route.State != "completed" || len(route.Deliveries) != 1 || route.Deliveries[0].TaskID != peer.request.TaskID || route.Deliveries[0].Outcome.Err != nil || route.Deliveries[0].Outcome.Result.Cost.EstimatedUSD == nil {
+		t.Fatal(route)
+	}
+	if err := f.h.Detach("a"); err != nil {
+		t.Fatal(err)
+	}
+	task, err := f.agents[0].Message(ctx, "reuse after peer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	followup := collabReceive(t, b.started)
+	close(followup.finish)
+	if _, err := task.Wait(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if rows := f.agents[0].Results(); len(rows) != 4 {
+		t.Fatal("original, queued, peer and follow-up must each settle once", len(rows))
+	}
+}
