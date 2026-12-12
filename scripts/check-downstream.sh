@@ -80,6 +80,15 @@ func main(){
  if _,err:=limited.Run(ctx,"builder","unknown cost");err!=nil{panic(err)}
  eligibility,err=limited.SpendingEligibility("builder");if err!=nil||eligibility.Eligible||eligibility.Run.SpentUSD!=nil||eligibility.Run.UnknownTasks!=1{panic("unknown spending coerced")}
  if _,err:=limited.Run(ctx,"builder","denied");!errors.Is(err,agents.ErrBudgetUnknownCost)||!errors.As(err,&typed){panic("untyped spending denial")}
+ coordinatorInput:=make(chan agents.CoordinatorDecision,1)
+ coordinatorCtx,coordinatorCancel:=context.WithCancel(context.Background())
+ coordinator,err:=agents.NewCollaboration(coordinatorCtx,agents.CollaborationOptions{Peers:&agents.PeerOptions{},Coordinator:&agents.CoordinatorOptions{Decisions:coordinatorInput,ValidateGrants:func(context.Context,agents.CoordinatorRequest,agents.CoordinatorDecision)error{return agents.ErrCoordinatorGrant}}})
+ if err!=nil{panic(err)}
+ defer closeWithin(coordinatorCancel,func()error{err:=coordinator.Close();if errors.Is(err,context.Canceled){return nil};return err})
+ if coordinator.CoordinatorRequests()==nil||coordinator.CoordinatorResults()==nil||coordinator.PeerProposals()!=nil||coordinator.Snapshot().Coordinator==nil{panic("coordinator ports unavailable")}
+ if _,err:=agents.NewCollaborationBridge(agents.CollaborationPeerOperation(),agents.CollaborationCoordinatorOperation());err!=nil{panic(err)}
+ if err:=coordinator.InvalidateCoordinatorPolicy();err!=nil{panic(err)}
+ _=agents.CoordinatorDecision{Kind:"update",Effects:agents.CoordinatorEffects{Metadata:[]agents.CoordinatorMetadata{{Participant:"builder",Values:map[string]string{"role":"reviewer"}}},Groups:[]agents.CoordinatorGroup{{Name:"reviewers",Participants:[]string{"builder"}}},Grants:[]agents.CoordinatorGrant{{Participant:"builder",Operations:[]string{"peer"}}},Membership:[]agents.CoordinatorMembership{{Participant:"builder",Detach:true}}}}
  _=agents.Task{"builder","positional compatibility"}
 }
 GO

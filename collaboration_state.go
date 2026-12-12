@@ -1,0 +1,324 @@
+package agents
+
+import (
+	"context"
+	"math"
+	"sort"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
+
+func coordinatorNoEffects(e CoordinatorEffects) bool {
+	return len(e.Metadata)+len(e.Groups)+len(e.Grants)+len(e.Membership) == 0
+}
+
+// coordinatorCommitLocked stages every application effect before taking the
+// complete controller read set. h.mu is the one owner of revisions and routes;
+// controllers are acquired in AgentID order only for final validation/commit.
+func (h *Collaboration) coordinatorCommitLocked(r *coordinatorRecord, d CoordinatorDecision) error {
+	if err := h.coordinatorCheckLocked(r, d); err != nil {
+		return err
+	}
+	c := h.coordinator
+	if c.revision == math.MaxUint64 {
+		return ErrCoordinatorDecision
+	}
+	if err := h.coordinatorVariantLocked(r, d); err != nil {
+		return err
+	}
+	var plan peerCommitPlan
+	metadata := make(map[string]map[string]string, len(c.metadata))
+	for k, v := range c.metadata {
+		metadata[k] = v
+	}
+	groups := make(map[string][]string, len(h.peers.groups))
+	for k, v := range h.peers.groups {
+		groups[k] = v
+	}
+	members := make(map[string]*Agent, len(h.leases))
+	for k, v := range h.leases {
+		members[k] = v.agent
+	}
+	seen := make(map[string]bool)
+	mark := func(kind, name string) bool {
+		key := kind + ":" + name
+		if seen[key] {
+			return false
+		}
+		seen[key] = true
+		return true
+	}
+	for _, m := range d.Effects.Membership {
+		if !mark("member", m.Participant) {
+			return ErrCoordinatorDecision
+		}
+		if m.Detach {
+			if m.Agent != nil || members[m.Participant] == nil || h.peerBusyLocked(m.Participant) {
+				return ErrAgentBusy
+			}
+			for _, w := range h.work {
+				if w.row.Participant == m.Participant && w.row.Outcome == nil {
+					return ErrAgentBusy
+				}
+			}
+			delete(members, m.Participant)
+			delete(metadata, m.Participant)
+		} else {
+			if m.Agent == nil || m.Agent.c == nil || members[m.Participant] != nil {
+				return ErrCollaborationTools
+			}
+			members[m.Participant] = m.Agent
+		}
+	}
+	if len(members) > h.options.MaxParticipants || uint64(len(d.Effects.Membership)) > math.MaxUint64-h.membershipRevision {
+		return ErrWorkLimit
+	}
+	for _, m := range d.Effects.Metadata {
+		if !mark("metadata", m.Participant) || members[m.Participant] == nil {
+			return ErrCoordinatorDecision
+		}
+		if len(m.Values) == 0 {
+			delete(metadata, m.Participant)
+		} else {
+			metadata[m.Participant] = clone(m.Values)
+		}
+	}
+	for _, g := range d.Effects.Groups {
+		if !mark("group", g.Name) {
+			return ErrCoordinatorDecision
+		}
+		if len(g.Participants) == 0 {
+			delete(groups, g.Name)
+			continue
+		}
+		aliases, err := peerAliases(g.Participants, h.peers.options.MaxRecipients)
+		if err != nil {
+			return ErrCoordinatorDecision
+		}
+		groups[g.Name] = aliases
+	}
+	if len(groups) > h.options.MaxParticipants || len(d.Effects.Groups) > 0 && h.peers.groupRevision == math.MaxUint64 {
+		return ErrWorkLimit
+	}
+	for name, aliases := range groups {
+		if !seen["group:"+name] && len(d.Effects.Membership) == 0 {
+			continue
+		}
+		for _, alias := range aliases {
+			if members[alias] == nil {
+				return ErrCollaborationTools
+			}
+		}
+	}
+	// Routing into newly attached agents waits for a later explicit proposal. A
+	// transaction cannot remove its own source or an intended delivery recipient.
+	if d.Kind == "accept" || d.Kind == "redirect" {
+		kind := "approve"
+		if d.Kind == "redirect" {
+			kind = "redirect"
+		}
+		var err error
+		plan, err = h.peerPrepareLocked(r.route, PeerDecision{ID: d.ID, ProposalID: d.ProposalID, WorkID: d.WorkID, Kind: kind, Revision: d.Revision.Peer, Recipients: d.Recipients, Content: d.Content, Reason: d.Reason}, groups)
+		if err != nil {
+			return err
+		}
+		for i, alias := range plan.aliases {
+			if members[alias] != plan.leases[i].agent {
+				return ErrCollaborationTools
+			}
+		}
+	}
+	if d.Kind == "revise" {
+		if h.peers.deliveries >= h.peers.options.MaxDeliveries {
+			return ErrCollaborationOverflow
+		}
+		plan = peerCommitPlan{aliases: []string{r.row.Request.Proposal.Participant}, leases: []*collaborationLease{r.route.source}, content: d.Guidance}
+	}
+	controllers := make(map[string]*controller)
+	for _, lease := range h.leases {
+		controllers[lease.agent.c.id] = lease.agent.c
+	}
+	for _, m := range d.Effects.Membership {
+		if m.Agent != nil {
+			controllers[m.Agent.c.id] = m.Agent.c
+		}
+	}
+	ids := make([]string, 0, len(controllers))
+	for id := range controllers {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		controllers[id].mu.Lock()
+	}
+	defer func() {
+		for i := len(ids) - 1; i >= 0; i-- {
+			controllers[ids[i]].mu.Unlock()
+		}
+	}()
+	for _, lease := range h.leases {
+		controller := lease.agent.c
+		if controller.closed || controller.membership != lease || lease.context.Err() != nil || controller.collaborationTools == nil {
+			return ErrCollaborationTools
+		}
+	}
+	for _, m := range d.Effects.Membership {
+		controller := members[m.Participant]
+		if m.Detach {
+			controller = h.leases[m.Participant].agent
+		}
+		target := controller.c
+		if target.unfinishedLocked() {
+			return ErrAgentBusy
+		}
+		if !m.Detach && (target.closed || target.lease != nil || !h.toolsReadyLocked(target, m.Participant) || target.collaborationTools.grantRevision == math.MaxUint64) {
+			return ErrCollaborationTools
+		}
+	}
+	grantMaps := make(map[string]map[string]bool)
+	for _, g := range d.Effects.Grants {
+		if !mark("grant", g.Participant) || members[g.Participant] == nil {
+			return ErrCoordinatorDecision
+		}
+		target := members[g.Participant].c
+		state := target.collaborationTools
+		increments := uint64(1)
+		if h.leases[g.Participant] == nil {
+			increments++
+		}
+		if state == nil || state.grantRevision > math.MaxUint64-increments {
+			return ErrCollaborationTools
+		}
+		grants := make(map[string]bool, len(g.Operations))
+		for _, op := range g.Operations {
+			if _, ok := state.catalog.operations[op]; !ok || grants[op] {
+				return ErrCollaborationTools
+			}
+			grants[op] = true
+		}
+		grantMaps[g.Participant] = grants
+	}
+	if err := h.context.Err(); err != nil {
+		return err
+	}
+	if err := r.route.context.Err(); err != nil {
+		return err
+	}
+	if !c.options.Clock.Now().Before(r.row.Request.Deadline) {
+		return context.DeadlineExceeded
+	}
+	// All potential failures precede this point. No outside callback participates
+	// in the commit, and native intent goroutines cannot run until h.mu is released.
+	c.metadata = metadata
+	h.peers.groups = groups
+	if len(d.Effects.Groups) > 0 {
+		h.peers.groupRevision++
+	}
+	for _, m := range d.Effects.Membership {
+		h.membershipRevision++
+		if m.Detach {
+			lease := h.leases[m.Participant]
+			target := lease.agent.c
+			target.lease, target.membership = nil, nil
+			target.collaborationTools.grantCancel()
+			lease.cancel()
+			close(lease.stop)
+			delete(h.leases, m.Participant)
+		} else {
+			target := m.Agent.c
+			life, cancel := context.WithCancel(target.ctx)
+			lease := &collaborationLease{agent: m.Agent, stop: make(chan struct{}), handle: h, context: life, cancel: cancel, revision: h.membershipRevision}
+			target.lease, target.membership = h, lease
+			state := target.collaborationTools
+			state.grantRevision++
+			state.grantContext, state.grantCancel = context.WithCancel(life)
+			h.leases[m.Participant] = lease
+			go h.watchCollaborationLease(m.Participant, lease)
+		}
+	}
+	for alias, grants := range grantMaps {
+		lease := h.leases[alias]
+		state := lease.agent.c.collaborationTools
+		state.grantCancel()
+		state.grantRevision++
+		state.grants = grants
+		state.grantContext, state.grantCancel = context.WithCancel(lease.context)
+	}
+	c.revision++
+	r.row.State = d.Kind
+	switch d.Kind {
+	case "accept", "redirect":
+		h.coordinatorEndRequestLocked(r)
+		h.peerApplyLocked(r.route, plan)
+	case "update":
+		h.peerFinishLocked(r.route, "updated", nil)
+	case "reject":
+		h.peerFinishLocked(r.route, "rejected", nil)
+	case "revise":
+		r.row.State = "repair"
+		r.row.Guidance = d.Guidance
+		h.coordinatorArmLocked(r, minCoordinatorDeadline(c.options.Clock.Now().Add(c.options.Timeout), r.row.Request.RootDeadline))
+		// Guidance uses the same C2 delivery claim/normal native admission. It is not
+		// a second authoritative work admission. Settlement leaves the root waiting.
+		r.route.repairWaiting = true
+		h.peerApplyLocked(r.route, plan)
+		r.route.row.State = "repair"
+	case "stop":
+		c.stopped[d.WorkID] = true
+		for _, route := range h.peers.routes {
+			if route.row.Proposal.WorkID == d.WorkID && !route.terminal {
+				route.cancel()
+				if route.remaining == 0 {
+					h.peerFinishLocked(route, "stopped", nil)
+				}
+			}
+		}
+	}
+	return nil
+}
+func minCoordinatorDeadline(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
+}
+func (h *Collaboration) watchCollaborationLease(alias string, lease *collaborationLease) {
+	select {
+	case <-lease.agent.c.ctx.Done():
+		h.externalClose(alias, lease)
+	case <-lease.stop:
+	}
+}
+
+// Variant validation precedes host callbacks as well as final effect staging.
+func (h *Collaboration) coordinatorVariantLocked(r *coordinatorRecord, d CoordinatorDecision) error {
+	if !utf8.ValidString(d.Content) || !utf8.ValidString(d.Guidance) || !utf8.ValidString(d.Reason) {
+		return ErrCoordinatorDecision
+	}
+	peer := r.row.Request.Kind == "peer"
+	switch d.Kind {
+	case "accept", "redirect":
+		if !peer || d.Guidance != "" {
+			return ErrCoordinatorDecision
+		}
+	case "update":
+		if peer || d.Content != "" || len(d.Recipients) > 0 || d.Guidance != "" {
+			return ErrCoordinatorDecision
+		}
+	case "reject", "stop":
+		if !coordinatorNoEffects(d.Effects) || d.Content != "" || len(d.Recipients) > 0 || d.Guidance != "" {
+			return ErrCoordinatorDecision
+		}
+	case "revise":
+		if !peer || !coordinatorNoEffects(d.Effects) || d.Content != "" || len(d.Recipients) > 0 || strings.TrimSpace(d.Guidance) == "" {
+			return ErrCoordinatorDecision
+		}
+		if r.root.repairs >= h.coordinator.options.MaxRepairs {
+			return ErrCoordinatorRepair
+		}
+	default:
+		return ErrCoordinatorDecision
+	}
+	return nil
+}

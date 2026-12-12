@@ -58,6 +58,8 @@ type CollaborationOptions struct {
 	WorkTimeout       time.Duration
 	// Peers optionally enables host-reviewed peer routing.
 	Peers *PeerOptions
+	// Coordinator optionally replaces peer decisions with transactional code ports.
+	Coordinator *CoordinatorOptions
 }
 
 // WorkAdmission is the separate admission receipt. Rejected proposals have Err
@@ -103,6 +105,7 @@ type CollaborationSnapshot struct {
 	Participants []CollaborationParticipant
 	Work         []CollaborationWork
 	Peers        *PeerSnapshot
+	Coordinator  *CoordinatorSnapshot
 }
 
 type collaborationLease struct {
@@ -121,6 +124,7 @@ type collaborationWork struct {
 	peerActive   int
 	ready        chan struct{}
 	task         *TaskHandle // Protected by Collaboration.mu; ready closes after submission.
+	nativeActive int
 }
 
 // Collaboration borrows agents exclusively without closing them. All outputs
@@ -141,8 +145,10 @@ type Collaboration struct {
 	work               []*collaborationWork
 	byID               map[string]*collaborationWork
 	active             int
+	nativeActive       int
 	membershipRevision uint64
 	peers              *collaborationPeers
+	coordinator        *collaborationCoordinator
 	wake               chan struct{}
 	admissions         chan WorkAdmission
 	outcomes           chan WorkOutcome
@@ -182,7 +188,11 @@ func NewCollaboration(ctx context.Context, options CollaborationOptions) (*Colla
 	if err != nil {
 		return nil, err
 	}
-	h := &Collaboration{peers: peers, context: ctx, id: newID(), options: options, accepting: true, leases: make(map[string]*collaborationLease), byID: make(map[string]*collaborationWork), wake: make(chan struct{}, 1), admissions: make(chan WorkAdmission, options.AdmissionCapacity), outcomes: make(chan WorkOutcome, options.OutcomeCapacity), events: make(chan Event, options.EventCapacity), done: make(chan struct{})}
+	coordinator, err := newCollaborationCoordinator(options.Coordinator, peers)
+	if err != nil {
+		return nil, err
+	}
+	h := &Collaboration{coordinator: coordinator, peers: peers, context: ctx, id: newID(), options: options, accepting: true, leases: make(map[string]*collaborationLease), byID: make(map[string]*collaborationWork), wake: make(chan struct{}, 1), admissions: make(chan WorkAdmission, options.AdmissionCapacity), outcomes: make(chan WorkOutcome, options.OutcomeCapacity), events: make(chan Event, options.EventCapacity), done: make(chan struct{})}
 	go h.loop(ctx)
 	return h, nil
 }
@@ -238,6 +248,9 @@ func (h *Collaboration) Attach(participant string, agent *Agent) error {
 	if !h.toolsReadyLocked(c, participant) {
 		return ErrCollaborationTools
 	}
+	if h.membershipRevision == ^uint64(0) || c.collaborationTools.grantRevision == ^uint64(0) {
+		return ErrWorkLimit
+	}
 	h.membershipRevision++
 	life, cancel := context.WithCancel(c.ctx)
 	lease := &collaborationLease{agent: agent, stop: make(chan struct{}), handle: h, context: life, cancel: cancel, revision: h.membershipRevision}
@@ -267,11 +280,18 @@ func (h *Collaboration) Detach(participant string) error {
 		return fmt.Errorf("unknown participant %q", participant)
 	}
 	for _, w := range h.work {
-		if w.row.Participant == participant && w.row.Outcome == nil {
+		if w.row.Participant == participant && !h.workSettledLocked(w) {
 			return ErrAgentBusy
 		}
 	}
 	if h.peerBusyLocked(participant) {
+		return ErrAgentBusy
+	}
+	c := h.leases[participant].agent.c
+	c.mu.Lock()
+	busy := c.unfinishedLocked()
+	c.mu.Unlock()
+	if busy {
 		return ErrAgentBusy
 	}
 	h.releaseLocked(participant)
@@ -292,7 +312,14 @@ func (h *Collaboration) releaseLocked(participant string) {
 	lease.cancel()
 	close(lease.stop)
 	delete(h.leases, participant)
-	h.membershipRevision++
+	if h.coordinator != nil {
+		delete(h.coordinator.metadata, participant)
+	}
+	if h.membershipRevision != ^uint64(0) {
+		h.membershipRevision++
+	} else {
+		h.stopLocked(ErrWorkLimit)
+	}
 }
 func (h *Collaboration) externalClose(participant string, lease *collaborationLease) {
 	h.mu.Lock()
@@ -350,6 +377,10 @@ func (h *Collaboration) Close() error {
 func (h *Collaboration) loop(ctx context.Context) {
 	work, control := h.options.Work, h.options.Control
 	var decisions <-chan PeerDecision
+	var codeDecisions <-chan CoordinatorDecision
+	if h.coordinator != nil {
+		codeDecisions = h.coordinator.options.Decisions
+	}
 	if h.peers != nil {
 		decisions = h.peers.options.Decisions
 	}
@@ -358,7 +389,7 @@ func (h *Collaboration) loop(ctx context.Context) {
 		if !h.accepting {
 			work = nil
 		}
-		if !h.accepting && h.active == 0 && (h.peers == nil || h.peers.pending == 0) {
+		if !h.accepting && h.active == 0 && h.nativeActive == 0 && (h.peers == nil || h.peers.pending == 0) && (h.coordinator == nil || h.coordinator.workers == 0) {
 			for alias := range h.leases {
 				h.releaseLocked(alias)
 			}
@@ -369,6 +400,10 @@ func (h *Collaboration) loop(ctx context.Context) {
 			if h.peers != nil {
 				close(h.peers.proposals)
 				close(h.peers.receipts)
+			}
+			if h.coordinator != nil {
+				close(h.coordinator.requests)
+				close(h.coordinator.results)
 			}
 			close(h.done)
 			h.mu.Unlock()
@@ -389,6 +424,15 @@ func (h *Collaboration) loop(ctx context.Context) {
 				work = nil
 			} else {
 				h.admit(w)
+			}
+		case decision, ok := <-codeDecisions:
+			if !ok {
+				h.mu.Lock()
+				h.coordinatorClosedLocked()
+				h.mu.Unlock()
+				codeDecisions = nil
+			} else {
+				h.coordinatorDecision(decision)
 			}
 		case decision, ok := <-decisions:
 			h.mu.Lock()
@@ -499,22 +543,7 @@ func (h *Collaboration) emit(e Event) {
 func (h *Collaboration) execute(ctx context.Context, w *collaborationWork, lease *collaborationLease) {
 	// The lease keeps the public owner reachable until final accounting completes.
 	defer runtime.KeepAlive(lease.agent)
-	task, err := lease.agent.c.submitOwned(ctx, w.row.Goal, nil, MessageOptions{Correlation: w.row.Correlation}, h, h.emit)
-	h.mu.Lock()
-	w.task = task
-	close(w.ready)
-	h.mu.Unlock()
-	var result Result
-	if err == nil {
-		select {
-		case <-task.done:
-		case <-ctx.Done():
-			// Expired work still waiting behind another turn can settle now.
-			// If already dequeued, retain the actual backend result/accounting.
-			lease.agent.c.cancelQueued(task)
-		}
-		result, err = task.Wait(context.Background())
-	}
+	result, err := h.runNativeIntent(ctx, collaborationNativeIntent{kind: "work", lease: lease, correlation: w.row.Correlation, prompt: w.row.Goal, event: h.emit})
 	h.mu.Lock()
 	terminal := WorkOutcome{Correlation: w.row.Correlation, AgentID: w.row.AgentID, State: "completed", Outcome: Outcome{Result: result, Err: err}}
 	if err != nil {
@@ -547,7 +576,7 @@ func copyWorkOutcome(o WorkOutcome) WorkOutcome {
 func (h *Collaboration) Snapshot() CollaborationSnapshot {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	snapshot := CollaborationSnapshot{ID: h.id, Closed: !h.accepting, Done: h.finished, Err: h.err, Peers: h.peerSnapshotLocked()}
+	snapshot := CollaborationSnapshot{ID: h.id, Closed: !h.accepting, Done: h.finished, Err: h.err, Peers: h.peerSnapshotLocked(), Coordinator: h.coordinatorSnapshotLocked()}
 	for alias, lease := range h.leases {
 		snapshot.Participants = append(snapshot.Participants, CollaborationParticipant{Participant: alias, AgentID: lease.agent.c.id})
 	}

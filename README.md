@@ -655,3 +655,113 @@ work and retains accepted terminal records in its snapshot. Oversized host input
 is rejected before retention. Read outputs or recover through the snapshot;
 submission and proposal receipts are separate from host approval. Caller inputs
 remain caller-owned, and SDK outputs close exactly once before `Done` closes.
+
+### Transactional code coordinator
+
+Set `CollaborationOptions.Coordinator` with `Peers` enabled and
+`PeerOptions.Decisions` nil to use typed code decisions for peer and state
+proposals. Read `CoordinatorRequests()` and `CoordinatorResults()`; in this mode
+`PeerProposals()` returns nil. The SDK uses its internal admission hook, so no
+component competes with callers to receive another component's output. Legacy
+`Work` input remains direct host admission.
+
+```go
+decisions := make(chan agents.CoordinatorDecision, 16) // caller-owned
+handle, err := agents.NewCollaboration(ctx, agents.CollaborationOptions{
+    Work: work,
+    Peers: &agents.PeerOptions{},
+    Coordinator: &agents.CoordinatorOptions{Decisions: decisions},
+})
+if err != nil { return err }
+// Prepare both operations before starting agents, through Tools or a bridge.
+bridge, err := agents.NewCollaborationBridge(
+    agents.CollaborationPeerOperation(),
+    agents.CollaborationCoordinatorOperation(),
+)
+if err != nil { return err }
+// After host code inspects a request and approves its exact recipients:
+request := <-handle.CoordinatorRequests()
+decisions <- agents.CoordinatorDecision{
+    ID: "approval-1", RequestID: request.ID,
+    ProposalID: request.Proposal.ProposalID, WorkID: request.Proposal.WorkID,
+    Kind: "accept", Revision: request.Revision,
+    Recipients: []string{"reviewer"},
+}
+```
+
+Each copied request includes SDK-stamped source/work/task/instance attribution,
+root and parent request IDs, attempt number, finite decision/root deadlines,
+participant metadata and relevant room/work snapshots. Metadata stored through
+these ports is coordinator-visible data and grants no authority. Requests do not
+expose native conversation IDs or private agent configuration. Both tool
+construction orders and the trusted custom-backend origin requirement described
+above apply; bundled external native HTTP calls remain unsupported.
+
+Decisions use these variants:
+
+- `accept` fixes the peer proposal's original content and exact candidate aliases.
+- `redirect` records explicit recipient aliases and replacement `Content`.
+- `reject` terminates the proposal without state or routing effects.
+- `update` commits explicit host-selected state effects for a state proposal.
+- `revise` supplies bounded `Guidance` to the original author and allows a repair.
+- `stop` ends peer discussion for that work, cancels its routing and prevents new
+  proposals. It does not finalize the work outcome or close borrowed agents.
+
+`accept`, `redirect` and `update` can atomically apply `CoordinatorEffects`:
+full metadata replacements, group membership, installed-operation grant subsets,
+and idle participant attachment/detachment. An attachment needs a host-supplied
+prepared `Agent`; model JSON cannot provide that capability. Busy membership
+changes, dangling groups, conflicting effects and unknown grants reject the
+complete transaction. Routing to a newly attached participant requires a later
+explicit proposal. Removing a routed recipient or the source in the same
+transaction is rejected. Rejection, revision guidance and stop permit no
+accompanying state effects.
+
+A transaction checks its exact `CoordinatorRevision`, source authority, current
+leases/grants, deadlines and delivery capacity before applying anything. Group
+routing uses the staged approved group view and exact recorded instances.
+Metadata, membership, groups, grants and delivery claims become visible together,
+or application state is unchanged; failed decision attempts remain in the audit
+history. Successful commit precedes asynchronous native delivery. A later native
+failure retains the committed state and actual partial results/accounting rather
+than replaying or redirecting the delivery.
+
+Grant effects additionally require `CoordinatorOptions.ValidateGrants`. This pure
+Go authorization callback receives copied request/decision values, runs outside
+SDK locks and native slots, and must honor cancellation. A missing callback or
+host denial grants nothing. After the callback, the SDK rechecks the complete
+read set before commit. Call `InvalidateCoordinatorPolicy()` when external host
+policy changes to invalidate outstanding revisions and validation. Native tool
+definitions stay fixed; a grant needing different tools requires explicit agent
+replacement. The callback is not an external side-effect transaction.
+
+The fixed `coordinate` operation accepts a state proposal such as:
+
+```json
+{"action":"state","key":"role-1","effects":{"metadata":[{"participant":"reviewer","values":{"role":"reviewer"}}]}}
+```
+
+After a host `revise` decision, the original author can repair through the same
+operation using `{"action":"repair","key":"repair-1","request":"original-request-id","content":"corrected message","recipients":["reviewer"]}`.
+Guidance reaches that author through an eligible same-work peer inbox boundary
+or one ordinary serialized follow-up turn, with `PeerDelivery.Purpose` set to
+`repair`. Tools always return bounded receipts immediately. Each child request
+retains its original root deadline, author identity and guidance lineage; it
+cannot reset the repair budget. The repair has SDK-stamped current task identity,
+not a coordinator-supplied author stamp. Follow-up turns use ordinary provider,
+concurrency and spending admission/accounting once.
+
+`CoordinatorOptions` bounds requests/results, validation workers, effects,
+metadata/input/snapshot bytes, decision history, repair attempts and wait time.
+Peer limits also bound the shared routing history and root lifetime. An identical
+decision ID/payload returns the original result without repeating effects; a
+changed retry conflicts. Invalid or stale decisions never approve, and a repair
+beyond its budget returns `ErrCoordinatorRepair`. The root still expires under
+its original deadline. Nil decision input expires; closed input explicitly
+rejects pending requests. Close, cancellation and abandoned/full outputs cancel
+coordination and preserve terminal records in `Snapshot().Coordinator` and
+`Snapshot().Peers`, without waiting for readers. Already accepted native intents
+settle before ownership release and output closure. SDK outputs close once;
+caller inputs remain caller-owned. A `CollaborationClock` can supply deterministic
+timers for coordination tests. There is no default speaker scheduler or implicit
+approval on timeout or coordinator failure.
