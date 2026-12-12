@@ -304,7 +304,7 @@ func (h *Collaboration) SetToolGrants(participant string, operations ...string) 
 	if lease.context.Err() != nil || c.closed {
 		return ErrClosed
 	}
-	if len(operations) > 64 {
+	if len(operations) > 64 || state.grantRevision == ^uint64(0) {
 		return ErrCollaborationTools
 	}
 	grants := make(map[string]bool, len(operations))
