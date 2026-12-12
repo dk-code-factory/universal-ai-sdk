@@ -631,7 +631,10 @@ inbox delivery uses the existing turn's accounting without creating another
 ledger entry. `Snapshot().Peers` retains copied proposals, decision attempts,
 redirections, immutable recipient instances, delivery IDs, modes, task IDs and
 terminal outcomes. Receipt/output loss does not erase these records or make a
-retry a new delivery.
+retry a new delivery. Optional native-child observation for an approved recipient
+turn retains the original work ID and the recipient's exact task, instance and
+alias. Detached or replaced leases cannot admit those old events into a new
+membership. Child observation never grants peer-operation authority.
 
 Proposal lifetimes are bounded by `PeerOptions.Timeout` and the original work
 lifetime. Pending routing can outlive the original conversation outcome without

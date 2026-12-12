@@ -19,13 +19,14 @@ type peerFixture struct {
 	control   chan CollaborationControl
 	decisions chan PeerDecision
 	sessions  chan collaborationToolSession
+	observed  chan Event
 	cancel    context.CancelFunc
 }
 
-func newPeerFixture(t *testing.T, concurrency int, adjust func(*PeerOptions), prebound bool) *peerFixture {
+func newPeerFixture(t *testing.T, concurrency int, adjust func(*PeerOptions), prebound bool, factory ...func(chan<- collaborationToolSession) Backend) *peerFixture {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	f := &peerFixture{work: make(chan Work, 8), control: make(chan CollaborationControl, 8), decisions: make(chan PeerDecision, 8), sessions: make(chan collaborationToolSession, 16), cancel: cancel}
+	f := &peerFixture{work: make(chan Work, 8), control: make(chan CollaborationControl, 8), decisions: make(chan PeerDecision, 8), sessions: make(chan collaborationToolSession, 16), observed: make(chan Event, 256), cancel: cancel}
 	po := PeerOptions{Decisions: f.decisions, Timeout: 5 * time.Second}
 	if adjust != nil {
 		adjust(&po)
@@ -52,7 +53,16 @@ func newPeerFixture(t *testing.T, concurrency int, adjust func(*PeerOptions), pr
 		}
 		configs[name] = AgentConfig{Provider: Codex, Tools: tools}
 	}
-	f.team, err = New(Options{Backend: toolSessionBackend(f.sessions), Concurrency: concurrency, Agents: configs, Prices: testPrices()})
+	backend := toolSessionBackend(f.sessions)
+	if len(factory) > 0 {
+		backend = factory[0](f.sessions)
+	}
+	f.team, err = New(Options{Backend: backend, OnEvent: func(e Event) {
+		select {
+		case f.observed <- e:
+		default:
+		}
+	}, Concurrency: concurrency, Agents: configs, Prices: testPrices()})
 	if err != nil {
 		cancel()
 		t.Fatal(err)
