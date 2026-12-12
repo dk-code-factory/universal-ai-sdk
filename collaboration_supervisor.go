@@ -3,6 +3,7 @@ package agents
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"reflect"
 	"runtime"
@@ -407,9 +408,18 @@ func (h *Collaboration) supervisorRun(s *collaborationSupervisor, r *supervisorR
 	req := r.request.Request
 	for repair := 0; repair <= s.options.MaxRepairs; repair++ {
 		h.mu.Lock()
-		if s.context.Err() != nil || r.source.route.context.Err() != nil || r.source.row.State != "pending" || !h.coordinator.options.Clock.Now().Before(req.Deadline) {
+		expired := !h.coordinator.options.Clock.Now().Before(req.Deadline)
+		if s.context.Err() != nil || r.source.route.context.Err() != nil || r.source.row.State != "pending" || expired {
+			// C3 records expiry before cancelling its route. Retain that cause
+			// alongside context causes, including a caller's custom cancellation.
+			runErr = errors.Join(r.source.row.Err, context.Cause(r.source.route.context), context.Cause(s.context))
+			if runErr == nil {
+				runErr = ErrCoordinatorClosed
+				if expired {
+					runErr = context.DeadlineExceeded
+				}
+			}
 			h.mu.Unlock()
-			runErr = ErrCoordinatorClosed
 			return
 		}
 		if !h.coordinator.options.Clock.Now().Before(r.deadline) {
