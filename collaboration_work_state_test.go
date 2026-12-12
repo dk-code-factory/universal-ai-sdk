@@ -21,6 +21,7 @@ type assignedFixture struct {
 	proposals chan WorkStatusProposal
 	control   chan CollaborationControl
 	sessions  chan collaborationToolSession
+	observed  chan Event
 	decisions chan CoordinatorDecision
 	cancel    context.CancelFunc
 }
@@ -28,7 +29,7 @@ type assignedFixture struct {
 func newAssignedFixture(t *testing.T, prebound bool, concurrency int, policy func(context.Context, WorkReport, AssignedWorkSnapshot) (WorkStatusDecision, error), adjust func(*CollaborationOptions), backend ...Backend) *assignedFixture {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	f := &assignedFixture{input: make(chan AssignedWork, 8), proposals: make(chan WorkStatusProposal, 16), control: make(chan CollaborationControl, 8), sessions: make(chan collaborationToolSession, 32), decisions: make(chan CoordinatorDecision, 16), cancel: cancel}
+	f := &assignedFixture{observed: make(chan Event, 1024), input: make(chan AssignedWork, 8), proposals: make(chan WorkStatusProposal, 16), control: make(chan CollaborationControl, 8), sessions: make(chan collaborationToolSession, 32), decisions: make(chan CoordinatorDecision, 16), cancel: cancel}
 	opts := CollaborationOptions{AssignedWork: &AssignedWorkOptions{Work: f.input, Proposals: f.proposals, StatusPolicy: policy}, Control: f.control, EventCapacity: 1024, WorkTimeout: 8 * time.Second}
 	if adjust != nil {
 		adjust(&opts)
@@ -57,7 +58,12 @@ func newAssignedFixture(t *testing.T, prebound bool, concurrency int, policy fun
 	if len(backend) > 0 {
 		b = backend[0]
 	}
-	f.team, err = New(Options{Backend: b, Concurrency: concurrency, Agents: configs, Prices: testPrices()})
+	f.team, err = New(Options{Backend: b, Concurrency: concurrency, Agents: configs, Prices: testPrices(), OnEvent: func(e Event) {
+		select {
+		case f.observed <- e:
+		default:
+		}
+	}})
 	if err != nil {
 		cancel()
 		t.Fatal(err)
@@ -683,42 +689,58 @@ func TestAssignedWorkBackpressureTimeoutAndInputClosure(t *testing.T) {
 		}
 	})
 	t.Run("drain_until_work_deadline", func(t *testing.T) {
-		f := newAssignedFixture(t, false, 2, rejectWorkPolicy, func(o *CollaborationOptions) { o.WorkTimeout = time.Second })
-		ss := f.start(t, "deadline", false)
-		finishPeerSession(ss["a"])
-		finishPeerSession(ss["b"])
-		close(f.input)
-		close(f.proposals)
-		collabEventually(t, func() bool {
-			s := assignedSnapshot(t, f)
-			return s.Assignments[0].Outcome != nil && s.Assignments[1].Outcome != nil
-		})
-		if s := assignedSnapshot(t, f); s.Status != WorkPending || s.Settled {
-			t.Fatal("native answers or input closure completed aggregate before its deadline", s)
-		}
-		select {
-		case x := <-f.h.AssignedOutcomes():
-			t.Fatal("premature deadline outcome", x)
-		default:
-		}
-		// No caller cancellation or policy transition: the configured admitted-work
-		// lifetime itself must terminate the pending aggregate and drain the engine.
-		select {
-		case <-f.h.Done():
-		case <-time.After(3 * time.Second):
-			t.Fatal("configured work lifetime did not expire after input closure")
-		}
-		end := collabReceive(t, f.h.AssignedOutcomes())
-		if end.Work.Status != WorkCancelled || !end.Work.Settled || !end.Work.CancellationRequested || !errors.Is(end.Work.Err, context.DeadlineExceeded) || errors.Is(end.Work.Err, context.Canceled) || len(f.team.Ledger().Entries()) != 2 {
-			t.Fatal("work deadline lost terminal settlement or cause", end)
-		}
-		for _, a := range end.Work.Assignments {
-			if a.Outcome == nil || a.Outcome.Err != nil || a.Outcome.Result.TaskID == "" {
-				t.Fatal("deadline overwrote completed individual native evidence", a)
-			}
-		}
-		if _, ok := <-f.h.AssignedOutcomes(); ok {
-			t.Fatal("deadline published duplicate aggregate outcome")
+		for _, observeAfterExpiry := range []bool{false, true} {
+			t.Run(fmt.Sprintf("observe_after_expiry_%t", observeAfterExpiry), func(t *testing.T) {
+				f := newAssignedFixture(t, false, 2, rejectWorkPolicy, func(o *CollaborationOptions) { o.WorkTimeout = time.Second })
+				ss := f.start(t, "deadline", false)
+				finishPeerSession(ss["a"])
+				finishPeerSession(ss["b"])
+				close(f.input)
+				close(f.proposals)
+				collabEventually(t, func() bool {
+					s := assignedSnapshot(t, f)
+					return s.Assignments[0].Outcome != nil && s.Assignments[1].Outcome != nil
+				})
+				waitExpiry := func() {
+					t.Helper()
+					select {
+					case <-f.h.Done():
+					case <-time.After(3 * time.Second):
+						t.Fatal("configured work lifetime did not expire after input closure")
+					}
+				}
+				// Exercise observation after native return and, with an explicit Done
+				// barrier, after expiry. A scheduler pause may also let expiry win in
+				// the first order; its correct terminal outcome must remain acceptable.
+				if observeAfterExpiry {
+					waitExpiry()
+				}
+				s := assignedSnapshot(t, f)
+				if s.Status != WorkPending && (s.Status != WorkCancelled || !errors.Is(s.Err, context.DeadlineExceeded)) {
+					t.Fatal("native answers or input closure chose an invalid aggregate status", s)
+				}
+				if observeAfterExpiry && (s.Status != WorkCancelled || !s.Settled) {
+					t.Fatal("expiry acknowledgement preceded terminal settlement", s)
+				}
+				// Do not reject an outcome that races this observation: only the
+				// admitted lifetime may end pending work; validate that cause below.
+				waitExpiry()
+				end := collabReceive(t, f.h.AssignedOutcomes())
+				if end.Work.Status != WorkCancelled || !end.Work.Settled || !end.Work.CancellationRequested || !errors.Is(end.Work.Err, context.DeadlineExceeded) || errors.Is(end.Work.Err, context.Canceled) || len(f.team.Ledger().Entries()) != 2 {
+					t.Fatal("work deadline lost terminal settlement or cause", end)
+				}
+				if !reflect.DeepEqual(end.Work.Assignments, s.Assignments) {
+					t.Fatal("deadline overwrote completed individual native evidence")
+				}
+				for _, a := range end.Work.Assignments {
+					if a.Outcome == nil || a.Outcome.Result.TaskID == "" {
+						t.Fatal("missing actual native evidence", a)
+					}
+				}
+				if _, ok := <-f.h.AssignedOutcomes(); ok {
+					t.Fatal("deadline published duplicate aggregate outcome")
+				}
+			})
 		}
 	})
 	t.Run("drain_until_caller_cancellation", func(t *testing.T) {
@@ -1214,5 +1236,194 @@ func TestAssignedWorkParticipantPolicyChangeInvalidatesStatusReadSet(t *testing.
 	}
 	if assignedSnapshot(t, f).Status != WorkPending {
 		t.Fatal("stale policy completed work")
+	}
+}
+
+// Emit at the first supported Backend.Run point, before publishing the test
+// session. The SDK has already remembered the exact task's admitted origin;
+// original TaskHandle publication is a separate caller-side scheduling boundary.
+type assignedOriginalChildBackend struct{ *peerChildBackend }
+
+func (b *assignedOriginalChildBackend) Run(ctx context.Context, r Request, emit func(Event)) (Response, error) {
+	b.push(r.AgentID, NativeChild{Correlation: r.Correlation, AgentID: r.AgentID, TaskID: r.TaskID, ChildID: "early-" + r.TaskID, OriginKnown: true, AncestryKnown: true, State: NativeChildRunning, Accounting: NativeChildParentAggregate})
+	return b.peerChildBackend.Run(ctx, r, emit)
+}
+
+func TestAssignedWorkOriginalNativeChildEventsKeepExactOrigin(t *testing.T) {
+	b := &assignedOriginalChildBackend{peerChildBackend: &peerChildBackend{childBackend: newChildBackend()}}
+	f := newAssignedFixture(t, true, 2, rejectWorkPolicy, nil, b)
+	b.sessions = f.sessions
+	processed := make(map[string]bool)
+	waitProcessed := func(id string) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		for !processed[id] {
+			select {
+			case <-ctx.Done():
+				t.Fatal("assigned child processing acknowledgement deadline", id)
+			case e := <-f.observed:
+				var v NativeChildEvent
+				if e.Type == EventNativeChild && json.Unmarshal(e.Data, &v) == nil && v.Child != nil {
+					processed[v.Child.ChildID] = true
+				}
+			}
+		}
+	}
+	drain := func() []Event {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		events, err := drainPeerChildEvents(ctx, f.h.Events())
+		if err != nil {
+			t.Fatal("assigned child output drain deadline", err)
+		}
+		return events
+	}
+	check := func(e Event, owner string, child NativeChild) {
+		t.Helper()
+		var v NativeChildEvent
+		if json.Unmarshal(e.Data, &v) != nil || v.Child == nil || e.AgentID != owner || e.TaskID != child.TaskID || e.Correlation != child.Correlation || v.Child.AgentID != child.AgentID || v.Child.TaskID != child.TaskID || v.Child.Correlation != child.Correlation || v.Child.ChildID != child.ChildID {
+			t.Fatal("assigned child attribution changed", e, v)
+		}
+	}
+	child := func(s collaborationToolSession, id string) NativeChild {
+		return NativeChild{Correlation: s.request.Correlation, AgentID: s.request.AgentID, TaskID: s.request.TaskID, ChildID: id, OriginKnown: true, AncestryKnown: true, State: NativeChildRunning, Accounting: NativeChildParentAggregate}
+	}
+	checkEarly := func(ss map[string]collaborationToolSession) {
+		t.Helper()
+		want := make(map[string]NativeChild)
+		for _, s := range ss {
+			id := "early-" + s.request.TaskID
+			waitProcessed(id)
+			want[id] = child(s, id)
+		}
+		events := drain()
+		if len(events) != len(want) {
+			t.Fatalf("early original assigned child events missing: got=%d want=%d", len(events), len(want))
+		}
+		for _, e := range events {
+			var v NativeChildEvent
+			if json.Unmarshal(e.Data, &v) != nil || v.Child == nil {
+				t.Fatal(e)
+			}
+			c, ok := want[v.Child.ChildID]
+			if !ok {
+				t.Fatal("unexpected early child", v)
+			}
+			check(e, c.AgentID, c)
+			delete(want, v.Child.ChildID)
+		}
+		if len(want) != 0 {
+			t.Fatal("early child origins omitted", want)
+		}
+	}
+	push := func(owner string, c NativeChild, want bool) {
+		t.Helper()
+		before := f.h.Snapshot().AssignedWork
+		ledger := len(f.team.Ledger().Entries())
+		b.push(owner, c)
+		// The lifetime worker invokes OnEvent only after the collaboration filter.
+		// This acknowledgement makes both accepted and rejected output assertions
+		// meaningful, even when the original native turn has already returned.
+		waitProcessed(c.ChildID)
+		events := drain()
+		if want {
+			if len(events) != 1 {
+				t.Fatalf("original assigned child %s missing: got=%d", c.ChildID, len(events))
+			}
+			check(events[0], owner, c)
+		} else if len(events) != 0 {
+			t.Fatal("unowned assigned child reached collaboration", events)
+		}
+		if !reflect.DeepEqual(before, f.h.Snapshot().AssignedWork) || ledger != len(f.team.Ledger().Entries()) {
+			t.Fatal("child observation mutated work status, reports or accounting")
+		}
+	}
+	ss := f.start(t, "assigned-child", false)
+	checkEarly(ss)
+	push(ss["a"].request.AgentID, child(ss["a"], "running-original"), true)
+	wrong := child(ss["a"], "wrong-task")
+	wrong.TaskID = ss["b"].request.TaskID
+	push(ss["a"].request.AgentID, wrong, false)
+	wrong = child(ss["a"], "unknown-task")
+	wrong.TaskID = "unsubmitted-task"
+	push(ss["a"].request.AgentID, wrong, false)
+	wrong = child(ss["a"], "unknown-work")
+	wrong.WorkID = "unadmitted-work"
+	push(ss["a"].request.AgentID, wrong, false)
+	wrong = child(ss["a"], "wrong-participant")
+	wrong.Participant = "b"
+	push(ss["a"].request.AgentID, wrong, false)
+	wrong = child(ss["a"], "unknown-participant")
+	wrong.Participant = "unattached-alias"
+	push(ss["a"].request.AgentID, wrong, false)
+	wrong = child(ss["a"], "unknown-origin")
+	wrong.TaskID = ""
+	wrong.Correlation = Correlation{}
+	wrong.OriginKnown = false
+	push(ss["a"].request.AgentID, wrong, false)
+	push(ss["b"].request.AgentID, child(ss["a"], "wrong-instance"), false)
+	finishPeerSession(ss["a"])
+	finishPeerSession(ss["b"])
+	collabEventually(t, func() bool {
+		s := assignedSnapshot(t, f)
+		return s.Assignments[0].Outcome != nil && s.Assignments[1].Outcome != nil
+	})
+	if s := assignedSnapshot(t, f); s.Status != WorkPending || s.Settled || len(f.team.Ledger().Entries()) != 2 {
+		t.Fatal("native child observation finalized pending aggregate", s)
+	}
+	push(ss["a"].request.AgentID, child(ss["a"], "late-original"), true)
+	if err := f.h.Detach("a"); !errors.Is(err, ErrAgentBusy) {
+		t.Fatal("pending assignment detached", err)
+	}
+	f.control <- CollaborationControl{CancelWorkID: "assigned-child"}
+	collabReceive(t, f.h.AssignedOutcomes())
+	if err := f.h.Detach("a"); err != nil {
+		t.Fatal(err)
+	}
+	push(ss["a"].request.AgentID, child(ss["a"], "detached-original"), false)
+	attachTest(t, f.h, "a", f.agents[0])
+	push(ss["a"].request.AgentID, child(ss["a"], "stale-reattached-original"), false)
+	if err := f.h.Detach("a"); err != nil {
+		t.Fatal(err)
+	}
+	replacement, err := f.team.Start(f.h.context, "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.agents = append(f.agents, replacement)
+	attachTest(t, f.h, "a", replacement)
+	push(ss["a"].request.AgentID, child(ss["a"], "replaced-original"), false)
+	wrong = child(ss["a"], "replacement-forged-old-task")
+	wrong.AgentID = replacement.Status().AgentID
+	push(wrong.AgentID, wrong, false)
+	fresh := f.start(t, "replacement-child", false)
+	checkEarly(fresh)
+	wrong = child(fresh["a"], "wrong-known-work")
+	wrong.WorkID = "assigned-child"
+	push(fresh["a"].request.AgentID, wrong, false)
+	push(fresh["a"].request.AgentID, child(fresh["a"], "replacement-original-positive"), true)
+	finishPeerSession(fresh["a"])
+	finishPeerSession(fresh["b"])
+	collabEventually(t, func() bool {
+		s := f.h.Snapshot().AssignedWork[1]
+		return s.Assignments[0].Outcome != nil && s.Assignments[1].Outcome != nil
+	})
+	push(fresh["a"].request.AgentID, child(fresh["a"], "late-replacement-original"), true)
+	f.control <- CollaborationControl{CancelWorkID: "replacement-child"}
+	collabReceive(t, f.h.AssignedOutcomes())
+	close(f.input)
+	collabDone(t, f.h.Done())
+	if len(f.team.Ledger().Entries()) != 4 {
+		t.Fatal("child observation added accepted-task accounting")
+	}
+	for _, s := range f.h.Snapshot().AssignedWork {
+		if len(s.Reports) != 0 || len(s.Results) != 0 || !s.Settled || s.Status != WorkCancelled {
+			t.Fatal("observation gained work authority", s)
+		}
+	}
+	if _, ok := <-f.h.AssignedOutcomes(); ok {
+		t.Fatal("child observation duplicated aggregate outcome")
 	}
 }

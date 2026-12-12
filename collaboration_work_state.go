@@ -760,3 +760,20 @@ func (h *Collaboration) coordinatorWorkProjectionLocked(w *collaborationWork, so
 	row.Assignments = copyWorkAssignments(row.Assignments)
 	return row
 }
+
+// assignedOwnsEventLocked recognizes only the original admitted assignment and
+// its exact queued task under the retained lease. task.queued records TaskID
+// before Backend.Run/child observation can start, independently of publication
+// of the original TaskHandle. Completed original turns retain that attribution.
+func (h *Collaboration) assignedOwnsEventLocked(c *controller, e Event, origin *collaborationLease) bool {
+	w := h.byID[e.WorkID]
+	if w == nil || w.assigned == nil || origin == nil || origin.context.Err() != nil || e.TaskID == "" || e.AgentID != c.id || e.CollaborationID != h.id {
+		return false
+	}
+	for _, a := range w.assigned.assignments {
+		if a.lease == origin && h.leases[e.Participant] == a.lease && a.lease.agent.c == c && a.row.Participant == e.Participant && a.row.AgentID == e.AgentID && a.row.TaskID == e.TaskID {
+			return true
+		}
+	}
+	return false
+}
