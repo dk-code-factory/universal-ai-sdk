@@ -88,8 +88,10 @@ const nativeForkTimeout = 30 * time.Second
 
 // Fork branches an idle, unleased source into a caller-owned independent Agent.
 // The source must belong to o. Reservation rejects competing submissions,
-// attachment and forks; coordination consumes no model execution slot. The call
-// is bounded by ctx and at most thirty seconds (backends/callbacks must honor ctx).
+// attachment and forks; coordination consumes no model execution slot. Fork
+// authorization and initialization use ctx with a thirty-second limit; callbacks
+// and backends must honor it. Failed initialization then performs separate bounded
+// cleanup, which can take up to five additional seconds.
 // A successful child inherits the configured source template and directory,
 // receives fresh tool bindings, and is never attached or substituted automatically.
 func (o *Orchestrator) Fork(ctx context.Context, source *Agent, options NativeForkOptions) (child *Agent, receipt NativeForkReceipt, err error) {
@@ -130,7 +132,7 @@ func (o *Orchestrator) Fork(ctx context.Context, source *Agent, options NativeFo
 		c.mu.Unlock()
 		return nil, receipt, typed(ErrConversationLost, "fork source is uncertain")
 	}
-	if c.forkReserved || !c.idleLocked() {
+	if c.forkReserved || c.unfinishedLocked() {
 		c.mu.Unlock()
 		return nil, receipt, ErrAgentBusy
 	}
@@ -163,7 +165,7 @@ func (o *Orchestrator) Fork(ctx context.Context, source *Agent, options NativeFo
 	snapshot, err := caps.Capabilities(c.id)
 	if err != nil {
 		receipt.State = ForkUnavailable
-		return nil, receipt, err
+		return nil, receipt, nativeFailure(provider, "fork", err)
 	}
 	receipt.Capability = snapshot.Lookup(FeatureFork)
 	if receipt.Capability.Support == SupportUnsupported {
@@ -225,7 +227,7 @@ func (o *Orchestrator) Fork(ctx context.Context, source *Agent, options NativeFo
 			sourceErr = ErrClosed
 		} else if c.lease != nil {
 			sourceErr = ErrAgentLeased
-		} else if !c.forkReserved || !c.idleLocked() {
+		} else if !c.forkReserved || c.unfinishedLocked() {
 			sourceErr = ErrAgentBusy
 		} else if c.interruptLost {
 			sourceErr = typed(ErrConversationLost, "fork source is uncertain")
@@ -262,16 +264,4 @@ func (o *Orchestrator) Fork(ctx context.Context, source *Agent, options NativeFo
 	child = &Agent{c: controller}
 	runtime.SetFinalizer(child, func(a *Agent) { a.c.shutdown() })
 	return child, receipt, nil
-}
-
-// idleLocked checks terminal publication, including independently retired work.
-func (c *controller) idleLocked() bool {
-	for _, h := range c.handles {
-		select {
-		case <-h.done:
-		default:
-			return false
-		}
-	}
-	return true
 }

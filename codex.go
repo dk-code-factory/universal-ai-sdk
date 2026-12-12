@@ -97,8 +97,19 @@ func (n *nativeAgent) initializeCodex(ctx context.Context, env []string, billing
 	if err := n.conn.call(ctx, method, params, &result); err != nil {
 		return err
 	}
-	if !privateNativeKey(result.Thread.ID) || result.Thread.ID == source || (source != "" && result.Thread.Status.Type != "idle") || (source != "" && result.Thread.ForkedFromID != nil && *result.Thread.ForkedFromID != source) {
-		return typed(ErrProtocolFailure, "Codex thread response has no identifier")
+	if !privateNativeKey(result.Thread.ID) {
+		return typed(ErrProtocolFailure, "Codex thread response has no valid identifier")
+	}
+	if source != "" {
+		if result.Thread.ID == source {
+			return typed(ErrProtocolFailure, "Codex fork did not return an independent thread")
+		}
+		if result.Thread.Status.Type != "idle" {
+			return typed(ErrProtocolFailure, "Codex fork did not confirm an idle thread")
+		}
+		if result.Thread.ForkedFromID != nil && *result.Thread.ForkedFromID != source {
+			return typed(ErrProtocolFailure, "Codex fork did not confirm the requested parent")
+		}
 	}
 	n.conversation = result.Thread.ID
 	if result.Model != "" {

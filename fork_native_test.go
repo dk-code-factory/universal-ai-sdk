@@ -14,7 +14,8 @@ import (
 )
 
 // forkNativeFixture speaks only pinned model-free startup/fork plus minimal
-// deterministic turns. A turn in fork initialization is logged and fails tests.
+// deterministic turns. Success and failure tests check that fork initialization
+// adds no logged model turn.
 func forkNativeFixture(p Provider, args []string) {
 	decoder := json.NewDecoder(os.Stdin)
 	encoder := json.NewEncoder(os.Stdout)
@@ -114,7 +115,11 @@ func forkNativeFixture(p Provider, args []string) {
 				if mode == "malformed" {
 					parent = "other-secret-id"
 				}
-				reply(map[string]any{"thread": map[string]any{"id": session, "forkedFromId": parent, "status": map[string]any{"type": "idle"}}, "model": "test"})
+				state := "idle"
+				if mode == "nonidle" {
+					state = "active"
+				}
+				reply(map[string]any{"thread": map[string]any{"id": session, "forkedFromId": parent, "status": map[string]any{"type": state}}, "model": "test"})
 				continue
 			}
 		}
@@ -258,7 +263,7 @@ func TestOfflineNativeForkPinnedSuccess(t *testing.T) {
 func TestOfflineNativeForkFailureAndCancellation(t *testing.T) {
 	for _, p := range []Provider{Codex, Claude} {
 		for _, mode := range []string{"malformed", "rpc_error", "hang", "partial", "sameid", "nonidle"} {
-			if (p == Codex && mode == "nonidle") || (p == Claude && (mode == "partial" || mode == "sameid")) {
+			if p == Claude && (mode == "partial" || mode == "sameid") {
 				continue
 			}
 			t.Run(string(p)+"/"+mode, func(t *testing.T) {
@@ -273,7 +278,18 @@ func TestOfflineNativeForkFailureAndCancellation(t *testing.T) {
 						done <- fmt.Errorf("invalid failed receipt: %+v %v", receipt, e)
 						return
 					}
-					if strings.Contains(e.Error(), "secret-native") {
+					if mode != "hang" && mode != "rpc_error" && !errors.Is(e, ErrProtocolFailure) {
+						done <- fmt.Errorf("protocol classification lost: %v", e)
+						return
+					}
+					if p == Codex {
+						diagnostic := map[string]string{"partial": "valid identifier", "sameid": "independent thread", "nonidle": "idle thread", "malformed": "requested parent"}[mode]
+						if diagnostic != "" && !strings.Contains(e.Error(), diagnostic) {
+							done <- fmt.Errorf("misleading fork diagnostic: %v", e)
+							return
+						}
+					}
+					if strings.Contains(e.Error(), "secret-native") || strings.Contains(e.Error(), "secret-id") {
 						done <- fmt.Errorf("error leaked native payload")
 						return
 					}
@@ -290,7 +306,9 @@ func TestOfflineNativeForkFailureAndCancellation(t *testing.T) {
 				if e := collabReceive(t, done); e != nil {
 					t.Fatal(e)
 				}
+				assertNativeForkTurns(t, log, 1)
 				forkTurn(t, ctx, a)
+				assertNativeForkTurns(t, log, 2)
 				b.mu.Lock()
 				remaining, pending := len(b.agents), len(b.initializing)
 				b.mu.Unlock()
@@ -307,11 +325,11 @@ func TestNativeForkRuntimePendingStartClose(t *testing.T) {
 		t.Run(string(p), func(t *testing.T) {
 			ready := filepath.Join(t.TempDir(), "ready")
 			b := fixtureRuntime(t, p, "FIXTURE_FORK=1", "FIXTURE_FORK_START_HANG=1", "FIXTURE_FORK_READY="+ready)
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
 			t.Cleanup(func() {
 				cancel()
-				cleanup, stop := context.WithTimeout(context.Background(), time.Second)
+				cleanup, stop := context.WithTimeout(context.Background(), 3*time.Second)
 				defer stop()
 				_ = b.CloseAgent(cleanup, "pending")
 			})
@@ -321,11 +339,17 @@ func TestNativeForkRuntimePendingStartClose(t *testing.T) {
 			if e := b.Start(ctx, Request{AgentID: "pending", Agent: AgentConfig{Provider: p}}); !errors.Is(e, ErrOwnershipConflict) {
 				t.Fatal(e)
 			}
-			closeCtx, stop := context.WithTimeout(ctx, 2*time.Second)
-			defer stop()
-			if e := b.CloseAgent(closeCtx, "pending"); e != nil {
-				t.Fatal(e)
+			// Each close owns its phase budget; startup/authentication of the next
+			// process must not consume the earlier close deadline.
+			closeWithinPhase := func() {
+				t.Helper()
+				closeCtx, stop := context.WithTimeout(ctx, 2*time.Second)
+				defer stop()
+				if e := b.CloseAgent(closeCtx, "pending"); e != nil {
+					t.Fatal(e)
+				}
 			}
+			closeWithinPhase()
 			if e := collabReceive(t, started); !errors.Is(e, context.Canceled) {
 				t.Fatal(e)
 			}
@@ -340,9 +364,7 @@ func TestNativeForkRuntimePendingStartClose(t *testing.T) {
 			if e := b.Start(ctx, Request{AgentID: "pending", Agent: AgentConfig{Provider: p}}); e != nil {
 				t.Fatal(e)
 			}
-			if e := b.CloseAgent(closeCtx, "pending"); e != nil {
-				t.Fatal(e)
-			}
+			closeWithinPhase()
 		})
 	}
 }
@@ -385,5 +407,16 @@ func TestNativeForkRuntimeIdentityAndBusyGuards(t *testing.T) {
 	}
 	if _, e := b.ForkAgent(ctx, NativeForkRequest{SourceAgentID: id, AgentID: newID(), Agent: AgentConfig{Provider: Codex}, Authorized: true}); !errors.Is(e, ErrUnavailable) {
 		t.Fatal(e)
+	}
+}
+
+func assertNativeForkTurns(t *testing.T, path string, expected int) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(string(data), "turn\n"); got != expected {
+		t.Fatalf("fork initialization replayed model work: got %d turns, want %d", got, expected)
 	}
 }

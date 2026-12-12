@@ -621,8 +621,8 @@ func (c *controller) execute(m *message) {
 			invoked = true
 			response, runErr = c.team.backend.Run(m.ctx, Request{Correlation: m.correlation, TaskID: m.id, AgentID: c.id, Agent: copyConfig(c.config), Prompt: m.prompt, Content: copyContent(m.content)}, emit)
 			c.backendReturned(m, runErr)
-			cost = estimate(response.Accounting, c.baseline, c.ran, c.config, c.team.prices)
-			c.baseline = clone(response.Accounting)
+			cost = estimateWithHistory(response.Accounting, c.baseline, c.ran, c.config, c.team.prices, c.lineage.Depth > 0)
+			c.baseline = nextAccountingBaseline(response.Accounting, c.baseline, c.lineage.Depth > 0)
 			c.ran = true
 			if output := c.team.outputs[c.name]; output != nil {
 				if runErr == nil || len(response.Structured) > 0 {

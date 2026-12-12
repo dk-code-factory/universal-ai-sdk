@@ -19,13 +19,15 @@ type forkTestBackend struct {
 	forks      []NativeForkRequest
 	counts     map[string]int
 	capability Capability
+	provider   Provider
+	capErr     error
 	onFork     func(context.Context, NativeForkRequest) (NativeForkResult, error)
 	onCaps     func()
 	run        func(context.Context, Request) (Response, error)
 }
 
 func newForkTestBackend() *forkTestBackend {
-	return &forkTestBackend{starts: map[string]Request{}, closes: map[string]int{}, counts: map[string]int{}, capability: Capability{Feature: FeatureFork, Support: SupportSupported, Availability: AvailabilityAvailable, Evidence: "pinned test history fork contract"}}
+	return &forkTestBackend{starts: map[string]Request{}, closes: map[string]int{}, counts: map[string]int{}, provider: Codex, capability: Capability{Feature: FeatureFork, Support: SupportSupported, Availability: AvailabilityAvailable, Evidence: "pinned test history fork contract"}}
 }
 func (b *forkTestBackend) Start(_ context.Context, r Request) error {
 	b.mu.Lock()
@@ -44,7 +46,7 @@ func (b *forkTestBackend) Capabilities(_ string) (CapabilitySnapshot, error) {
 	if b.onCaps != nil {
 		b.onCaps()
 	}
-	return CapabilitySnapshot{Provider: Codex, Version: "fixture-1", Features: []Capability{b.capability}, State: "initialized"}, nil
+	return CapabilitySnapshot{Provider: b.provider, Version: "fixture-1", Features: []Capability{b.capability}, State: "initialized"}, b.capErr
 }
 func (b *forkTestBackend) ForkAgent(ctx context.Context, r NativeForkRequest) (NativeForkResult, error) {
 	b.mu.Lock()
