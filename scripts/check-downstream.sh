@@ -96,10 +96,18 @@ func main(){
  supervisorCtx,supervisorCancel:=context.WithCancel(context.Background())
  supervised,err:=agents.NewCollaboration(supervisorCtx,agents.CollaborationOptions{Peers:&agents.PeerOptions{},Coordinator:&agents.CoordinatorOptions{},Delivery:&agents.WorkDeliveryOptions{}})
  if err!=nil{panic(err)}
- defer closeWithin(supervisorCancel,func()error{err:=supervised.Close();if errors.Is(err,context.Canceled){return nil};return err})
- supervisorTeam,err:=agents.New(agents.Options{Backend:backend{},Agents:map[string]agents.AgentConfig{"supervisor":{Provider:agents.Codex,OutputSchema:agents.CoordinatorOutputSchema()}}})
- if err!=nil{panic(err)};defer closeWithin(supervisorCancel,supervisorTeam.Close)
- supervisorAgent,err:=supervisorTeam.Start(supervisorCtx,"supervisor");if err!=nil{panic(err)};defer closeWithin(supervisorCancel,supervisorAgent.Close)
+ var supervisorTeam *agents.Orchestrator
+ var supervisorAgent *agents.Agent
+ // Drain the collaboration before closing its independently owned borrowed agent.
+ defer closeWithin(supervisorCancel,func()error{
+  err:=supervised.Close();if errors.Is(err,context.Canceled){err=nil}
+  if supervisorAgent!=nil{err=errors.Join(err,supervisorAgent.Close())}
+  if supervisorTeam!=nil{err=errors.Join(err,supervisorTeam.Close())}
+  return err
+ })
+ supervisorTeam,err=agents.New(agents.Options{Backend:backend{},Agents:map[string]agents.AgentConfig{"supervisor":{Provider:agents.Codex,OutputSchema:agents.CoordinatorOutputSchema()}}})
+ if err!=nil{panic(err)}
+ supervisorAgent,err=supervisorTeam.Start(context.Background(),"supervisor");if err!=nil{panic(err)}
  if err:=supervised.AttachSupervisor("coordinator",supervisorAgent,agents.SupervisorOptions{MaxPending:4,MaxTurns:8,MaxRepairs:1,TurnTimeout:time.Second,AllowStatusSuggestions:true});err!=nil{panic(err)}
  if s:=supervised.Snapshot().Supervisor;s==nil||!s.Attached||s.AgentID!=supervisorAgent.Status().AgentID||supervised.SupervisorResults()==nil{panic("supervisor recovery unavailable")}
  if err:=supervised.DetachSupervisor();err!=nil{panic(err)}

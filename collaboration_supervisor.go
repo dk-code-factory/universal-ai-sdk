@@ -555,8 +555,14 @@ func (h *Collaboration) supervisorStatus(s *collaborationSupervisor, r *supervis
 				rec := w.assigned.reports[report.AssignmentID+":"+p.Key]
 				if rec.supervisorLease == nil {
 					rec.supervisorLease = s.lease
-					rec.supervisorRequest = r
 					s.policies++
+				}
+				rec.supervisorRequests = append(rec.supervisorRequests, r)
+				if rec.result.State != "pending" {
+					// A duplicate may arrive after the single policy callback has
+					// finished. Preserve that final result on this request as well.
+					final := rec.result
+					r.record.StatusResult = &final
 				}
 			}
 			if err != nil {
@@ -605,11 +611,13 @@ func (h *Collaboration) supervisorDecisionCheckLocked(r *coordinatorRecord, d Co
 	return nil
 }
 func (h *Collaboration) supervisorStatusResultLocked(rec *workReportRecord) {
-	if rec.supervisorLease == nil || rec.supervisorRequest == nil {
+	if rec.supervisorLease == nil {
 		return
 	}
-	result := rec.result
-	rec.supervisorRequest.record.StatusResult = &result
+	for _, request := range rec.supervisorRequests {
+		result := rec.result
+		request.record.StatusResult = &result
+	}
 	if s := h.supervisor; s != nil && s.lease == rec.supervisorLease {
 		s.policies--
 	}

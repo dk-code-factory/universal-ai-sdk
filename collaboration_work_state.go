@@ -145,10 +145,10 @@ type assignedWorkRecord struct {
 	workers         int
 }
 type workReportRecord struct {
-	report            WorkReport
-	result            WorkStatusResult
-	supervisorLease   *collaborationLease // Private non-assignee role authority.
-	supervisorRequest *supervisorRequest
+	report             WorkReport
+	result             WorkStatusResult
+	supervisorLease    *collaborationLease  // Private non-assignee role authority.
+	supervisorRequests []*supervisorRequest // Every request sharing this idempotent report.
 }
 type collaborationAssigned struct {
 	options    AssignedWorkOptions
