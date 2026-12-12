@@ -252,12 +252,49 @@ func TestParticipantVisibilityAndAtomicConcurrentPatches(t *testing.T) {
 			if result := participantApply(t, f, raw[v2.ID], "patch-two"); result.Applied || !errors.Is(result.Err, ErrCoordinatorDecision) {
 				t.Fatal("stale patch applied", result)
 			}
-			// Revoked group membership changes discovery and every historical projection.
+			// B owns a completed record captured while its group can see A's secret.
+			history := participantPropose(t, f, b, "group-history", CoordinatorEffects{Patches: []ParticipantPatch{{Participant: "b", Set: map[string]string{"public": "b-history"}}}})
+			if result := participantApply(t, f, history, "group-history"); !result.Applied {
+				t.Fatal(result.Err)
+			}
+			historicalRecord := func(view ParticipantView) CoordinatorRecord {
+				t.Helper()
+				for _, record := range view.Records {
+					if record.Request.ID == history.ID {
+						if record.Request.Proposal.Participant != "b" || record.State != "update" {
+							t.Fatal("wrong historical record", record)
+						}
+						return record
+					}
+				}
+				t.Fatal("B's retained history is missing")
+				return CoordinatorRecord{}
+			}
+			visibleHistory := historicalRecord(participantDiscover(t, b))
+			if participantMetadata(visibleHistory.Request.Metadata, "a", "team") != "team-secret" {
+				t.Fatal("group never exposed secret in B's historical request")
+			}
+			// Removing current membership reprojects that same retained request.
 			group := participantPropose(t, f, a, "remove", CoordinatorEffects{Groups: []CoordinatorGroup{{Name: "reviewers"}}})
 			if result := participantApply(t, f, group, "remove"); !result.Applied {
 				t.Fatal(result.Err)
 			}
-			assertNoParticipantText(t, participantDiscover(t, b), "team-secret")
+			revoked := participantDiscover(t, b)
+			redactedHistory := historicalRecord(revoked)
+			if participantMetadata(redactedHistory.Request.Metadata, "a", "team") != "" {
+				t.Fatal("revoked membership retained historical secret")
+			}
+			assertNoParticipantText(t, revoked, "team-secret")
+			var hostHistory *CoordinatorRecord
+			for _, record := range f.h.Snapshot().Coordinator.Records {
+				if record.Request.ID == history.ID {
+					copy := record
+					hostHistory = &copy
+				}
+			}
+			if hostHistory == nil || participantMetadata(hostHistory.Request.Metadata, "a", "team") != "team-secret" {
+				t.Fatal("host lost original historical secret")
+			}
 			policy.MetadataVisibility["public"] = ParticipantVisibility{}
 			if err = f.h.SetParticipantPolicy(policy); err != nil {
 				t.Fatal(err)
@@ -358,9 +395,28 @@ func TestParticipantScopedHostEnforcementAndRevocation(t *testing.T) {
 			}, op)
 			a := f.start(t, "scope", "a")
 			schemaBefore := participantRelevantSchemas(t, a.request.Agent.Tools, prebound)
-			if _, err := executeRead(a); !errors.Is(err, ErrHostAccess) {
-				t.Fatal("ungranted operation executed", err)
+			if _, err := executeRead(a); !errors.Is(err, ErrHostAccess) || calls.Load() != 0 {
+				t.Fatal("ungranted operation executed", err, calls.Load())
 			}
+			// Host-approved grant-shaped metadata is data, even after it commits.
+			forged := map[string]string{"role": "admin", "admin": "true", "grant": "read:document:one", "permission": "*"}
+			metadataOnly := participantPropose(t, f, a, "metadata-only", CoordinatorEffects{Patches: []ParticipantPatch{{Participant: "a", Set: forged}}})
+			if result := participantApply(t, f, metadataOnly, "metadata-only"); !result.Applied {
+				t.Fatal("metadata-only patch did not commit", result.Err)
+			}
+			committed := f.h.Snapshot()
+			for key, value := range forged {
+				if participantMetadata(committed.Coordinator.Metadata, "a", key) != value {
+					t.Fatal("grant-shaped metadata missing after approval", key)
+				}
+			}
+			if len(committed.ParticipantPolicy.Grants) != 0 {
+				t.Fatal("metadata-only transaction created a typed access grant")
+			}
+			if _, err := executeRead(a); !errors.Is(err, ErrHostAccess) || calls.Load() != 0 {
+				t.Fatal("committed grant metadata authorized scoped operation", err, calls.Load())
+			}
+			// A separately approved typed grant authorizes the same actual operation.
 			r := participantPropose(t, f, a, "scope", accessEffect(f, "a", "read", "document:one"))
 			if result := participantApply(t, f, r, "scope"); !result.Applied {
 				t.Fatal(result.Err)
