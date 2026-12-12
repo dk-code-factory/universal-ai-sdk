@@ -227,6 +227,10 @@ func (c *controller) interrupt(ctx context.Context, owner *Collaboration, task *
 		c.mu.Unlock()
 		return receipt, ErrClosed
 	}
+	if valid && ctx.Err() != nil {
+		valid = false
+		err = ctx.Err()
+	}
 	if valid && ((native.State == InterruptCompleted && m.runErr != nil) || (native.State == InterruptInterrupted && !errors.Is(m.runErr, ErrInterrupted))) {
 		valid = false
 		err = typed(ErrProtocolFailure, "interruption disagrees with original execution")

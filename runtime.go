@@ -243,6 +243,13 @@ func (r *SDKRuntime) Run(ctx context.Context, request Request, emit func(Event))
 		return Response{}, &Error{Kind: ErrUnavailable, Operation: "run"}
 	}
 	n.gate.Lock()
+	var turnScope *nativeTurnScope
+	// Publish completion after cleanup and releasing the native serialization gate.
+	defer func() {
+		if turnScope != nil {
+			close(turnScope.runDone)
+		}
+	}()
 	defer n.gate.Unlock()
 	if n.failed {
 		return Response{}, &Error{Kind: ErrConversationLost, Provider: n.config.Provider, Operation: "run"}
@@ -286,12 +293,11 @@ func (r *SDKRuntime) Run(ctx context.Context, request Request, emit func(Event))
 	}
 	callbackCtx, cancelCallbacks := context.WithCancel(runCtx)
 	defer cancelCallbacks()
-	turnScope, err := n.router.begin(request)
+	turnScope, err = n.router.begin(request)
 	if err != nil {
 		return Response{}, nativeFailure(n.config.Provider, "run", err)
 	}
 	defer n.router.end(turnScope)
-	defer close(turnScope.runDone)
 	n.router.mu.Lock()
 	turnScope.cancel = cancel
 	n.router.mu.Unlock()

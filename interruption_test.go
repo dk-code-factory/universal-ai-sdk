@@ -246,6 +246,10 @@ func TestInterruptInvalidOrUncertainReceiptNeverResumes(t *testing.T) {
 			if _, e = next.Wait(ctx); !errors.Is(e, ErrConversationLost) {
 				t.Fatal("uncertain reuse", e)
 			}
+			snapshot, e := a.Capabilities()
+			if e != nil || snapshot.State != "lost" || snapshot.Lookup(FeatureInterrupt).Availability != AvailabilityUnavailable {
+				t.Fatal(snapshot, e)
+			}
 			select {
 			case <-b.started:
 				t.Fatal("uncertain conversation invoked backend")

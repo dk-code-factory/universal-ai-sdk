@@ -76,6 +76,11 @@ func nativeInterruptFixture() {
 				send(map[string]any{"jsonrpc": "2.0", "id": f.ID, "error": map[string]any{"code": -32000, "message": "secret-provider-error"}})
 				continue
 			}
+			if mode == "bad-ack" {
+				reply([]any{})
+				terminal(root, turn, "interrupted")
+				continue
+			}
 			if mode == "terminal-first" {
 				terminal(root, turn, "interrupted")
 			}
@@ -219,7 +224,7 @@ func TestNativeInterruptAckSettlementAndReuse(t *testing.T) {
 	}
 }
 func TestNativeInterruptFailureAndCompletionRaces(t *testing.T) {
-	for _, mode := range []string{"normal", "terminal-first", "eof", "rpc-error", "wrong-thread", "wrong-turn", "missing-thread", "timeout"} {
+	for _, mode := range []string{"normal", "terminal-first", "eof", "rpc-error", "bad-ack", "wrong-thread", "wrong-turn", "missing-thread", "timeout"} {
 		t.Run(mode, func(t *testing.T) {
 			r, _, a, ctx := interruptNativeTeam(t, mode)
 			defer runtime.KeepAlive(a)
@@ -256,7 +261,7 @@ func TestNativeInterruptFailureAndCompletionRaces(t *testing.T) {
 				if !errors.Is(err, ErrConversationLost) || receipt.Reusable {
 					t.Fatal(receipt, err)
 				}
-				if mode != "eof" && mode != "rpc-error" && !errors.Is(err, context.DeadlineExceeded) {
+				if mode != "eof" && mode != "rpc-error" && mode != "bad-ack" && !errors.Is(err, context.DeadlineExceeded) {
 					t.Fatal(err)
 				}
 				if _, e := task.Wait(ctx); e == nil {
@@ -408,5 +413,41 @@ func TestNativeInterruptTimeoutReleasesBlockedDelivery(t *testing.T) {
 	request.TaskID = "successor"
 	if _, err := r.Run(ctx, request, nil); !errors.Is(err, ErrConversationLost) {
 		t.Fatal("blocked delivery conversation resumed", err)
+	}
+}
+
+func TestNativeInterruptCloseWins(t *testing.T) {
+	r, _, a, ctx := interruptNativeTeam(t, "")
+	defer runtime.KeepAlive(a)
+	task, err := a.Message(ctx, "first")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.mu.Lock()
+	n := r.agents[a.c.id]
+	r.mu.Unlock()
+	waitNativeInterrupt(t, n, false)
+	done := make(chan error, 1)
+	go func() {
+		receipt, e := a.Interrupt(ctx)
+		if receipt.Reusable {
+			e = errors.New("close allowed reuse")
+		}
+		done <- e
+	}()
+	waitNativeInterrupt(t, n, true)
+	closed := make(chan error, 1)
+	go func() { closed <- a.Close() }()
+	if err := collabReceive(t, done); !errors.Is(err, ErrClosed) {
+		t.Fatal(err)
+	}
+	if err := collabReceive(t, closed); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := task.Wait(ctx); err == nil {
+		t.Fatal("closed task succeeded")
+	}
+	if _, err := a.Message(ctx, "next"); !errors.Is(err, ErrClosed) {
+		t.Fatal(err)
 	}
 }

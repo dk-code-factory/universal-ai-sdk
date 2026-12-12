@@ -2,6 +2,7 @@ package agents
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 )
 
@@ -59,7 +60,11 @@ func (r *SDKRuntime) Interrupt(ctx context.Context, request InterruptRequest) (I
 	fail := func(err error) { s.cancel(); n.conn.fail(uncertainInterrupt(err)) }
 	stop := context.AfterFunc(ctx, func() { fail(ctx.Err()) })
 	defer stop()
-	err := n.conn.call(ctx, "turn/interrupt", map[string]any{"threadId": thread, "turnId": turn}, nil)
+	var acknowledgement map[string]json.RawMessage
+	err := n.conn.call(ctx, "turn/interrupt", map[string]any{"threadId": thread, "turnId": turn}, &acknowledgement)
+	if err == nil && acknowledgement == nil {
+		err = typed(ErrProtocolFailure, "invalid native interruption acknowledgement")
+	}
 	router.mu.Lock()
 	a.err = err
 	close(a.acknowledged)
