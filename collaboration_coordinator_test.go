@@ -384,10 +384,14 @@ func (t *coordinatorFakeTimer) Stop() bool {
 	t.stopped = true
 	return !old
 }
-func (c *coordinatorFakeClock) Advance(d time.Duration) {
+func (c *coordinatorFakeClock) Advance(d time.Duration) { c.advance(d, true) }
+func (c *coordinatorFakeClock) advance(d time.Duration, notify bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.now = c.now.Add(d)
+	if !notify {
+		return
+	}
 	for _, t := range c.timers {
 		if !t.stopped && !c.now.Before(t.at) {
 			t.stopped = true
@@ -809,7 +813,8 @@ func TestCoordinatorPendingRepairExpirationWaitsForActualSettlement(t *testing.T
 	}
 }
 func TestCoordinatorRepairDuplicateAndUnknownRequest(t *testing.T) {
-	f := newCoordinatorFixture(t, false, nil)
+	clock := newCoordinatorClock()
+	f := newCoordinatorFixture(t, false, func(o *CoordinatorOptions) { o.Clock = clock; o.Timeout = time.Second })
 	s := f.start(t, "retry-repair", "a")
 	peerPropose(t, s, "root", "b")
 	root := collabReceive(t, f.h.CoordinatorRequests())
@@ -833,6 +838,9 @@ func TestCoordinatorRepairDuplicateAndUnknownRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	collabReceive(t, f.h.CoordinatorRequests())
+	// The successful child is already admitted. An identical retry remains a
+	// receipt lookup even after the parent's repair wait, before timer handling.
+	clock.advance(2*time.Second, false)
 	retry, err := coordinateCall(t, s, args)
 	if err != nil || retry.Receipt.ProposalID != first.Receipt.ProposalID || len(f.h.Snapshot().Coordinator.Records) != 2 {
 		t.Fatal(first, retry, err)
@@ -1085,28 +1093,41 @@ func TestCoordinatorRepairRejectsDifferentSDKAuthor(t *testing.T) {
 	source := f.start(t, "author-work", "a")
 	peerPropose(t, source, "root", "b")
 	root := collabReceive(t, f.h.CoordinatorRequests())
+	// A separately approved C2 recipient turn has a legitimate SDK stamp for
+	// the very same work, while retaining its distinct participant and instance.
+	peerPropose(t, source, "recipient-turn", "b")
+	recipient := collabReceive(t, f.h.CoordinatorRequests())
+	approved := coordinatorDecisionFor(recipient, "recipient-approved", "accept")
+	f.decisions <- approved
+	if r := coordinatorResultFor(t, f.h, approved.ID); !r.Applied {
+		t.Fatal(r)
+	}
 	finishPeerSession(source)
 	collabReceive(t, f.h.Outcomes())
-	other := f.start(t, "other-work", "b")
+	other := collabReceive(t, f.sessions)
+	if other.request.WorkID != source.request.WorkID || other.request.CollaborationID != source.request.CollaborationID || other.request.AgentID == source.request.AgentID || other.request.TaskID == source.request.TaskID {
+		t.Fatal("recipient did not supply distinct same-work SDK authority", other.request)
+	}
 	d := coordinatorDecisionFor(root, "guidance", "revise")
+	d.Revision = f.h.Snapshot().Coordinator.Revision
 	d.Guidance = "repair as original author"
 	f.decisions <- d
 	if r := coordinatorResultFor(t, f.h, d.ID); !r.Applied {
 		t.Fatal(r)
 	}
 	// This is a real current SDK invocation from another attached author,
-	// using an existing live repair request rather than an unknown label.
+	// using the same WorkID and an existing live repair request. Work labels
+	// alone cannot authorize repair for a different participant/instance.
 	before := f.h.Snapshot()
 	args := map[string]any{"action": "repair", "key": "attempt", "request": root.ID, "content": "corrected", "recipients": []string{"b"}}
 	if _, err := coordinateCall(t, other, args); !errors.Is(err, ErrCoordinatorRepair) {
 		t.Fatal("different author used original repair capability", err)
 	}
 	after := f.h.Snapshot()
-	if len(after.Coordinator.Records) != len(before.Coordinator.Records) || after.Coordinator.Records[0].State != "repair" {
+	if !reflect.DeepEqual(after.Coordinator, before.Coordinator) {
 		t.Fatal("wrong author changed repair lineage", after.Coordinator)
 	}
 	finishPeerSession(other)
-	collabReceive(t, f.h.Outcomes())
 	original := collabReceive(t, f.sessions)
 	var delivery PeerDelivery
 	if err := json.Unmarshal([]byte(original.request.Prompt), &delivery); err != nil || delivery.Repair == nil || original.request.AgentID != source.request.AgentID {
@@ -1260,5 +1281,70 @@ func TestCoordinatorUnavailableDiagnosticMatchesState(t *testing.T) {
 				collabReceive(t, f.h.CoordinatorRequests())
 			}
 		})
+	}
+}
+
+func TestCoordinatorRepairAdmissionExpiresBeforeTimerNotification(t *testing.T) {
+	clock := newCoordinatorClock()
+	f := newCoordinatorFixture(t, false, func(o *CoordinatorOptions) { o.Clock = clock; o.Timeout = time.Second })
+	source := f.start(t, "deadline-admission", "a")
+	peerPropose(t, source, "root", "b")
+	root := collabReceive(t, f.h.CoordinatorRequests())
+	d := coordinatorDecisionFor(root, "guide", "revise")
+	d.Guidance = "repair before this wait expires"
+	f.decisions <- d
+	if result := coordinatorResultFor(t, f.h, d.ID); !result.Applied {
+		t.Fatal(result)
+	}
+	collabEventually(t, func() bool {
+		routes := f.h.Snapshot().Peers.Routes
+		return len(routes[0].Deliveries) == 1 && routes[0].Deliveries[0].State == "waiting"
+	})
+	inbox, err := peerCall(t, source, map[string]any{"action": "receive"})
+	if err != nil || len(inbox.Deliveries) != 1 || inbox.Deliveries[0].Repair == nil {
+		t.Fatal(inbox, err)
+	}
+	repair := inbox.Deliveries[0].Repair
+	f.h.mu.Lock()
+	parent := f.h.coordinator.byID[repair.RequestID]
+	timer := parent.timer.(*coordinatorFakeTimer)
+	f.h.mu.Unlock()
+	// Move Now beyond the shorter repair wait without notifying any timer.
+	// Thus the tool necessarily wins admission before timeout processing.
+	clock.advance(repair.Deadline.Sub(clock.Now())+time.Nanosecond, false)
+	if !clock.Now().Before(repair.RootDeadline) {
+		t.Fatal("test crossed the root lifetime instead of the repair wait")
+	}
+	if state := f.h.Snapshot().Coordinator.Records[0].State; state != "repair" {
+		t.Fatal("timer processed before admission stimulus", state)
+	}
+	args := map[string]any{"action": "repair", "key": "too-late", "request": repair.RequestID, "content": "late correction", "recipients": []string{"b"}}
+	if _, err := coordinateCall(t, source, args); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal("admission ignored current repair deadline", err)
+	}
+	result := collabReceive(t, f.h.CoordinatorResults())
+	if result.RequestID != repair.RequestID || result.State != "expired" || !errors.Is(result.Err, context.DeadlineExceeded) {
+		t.Fatal("missing explicit expired outcome", result)
+	}
+	f.h.mu.Lock()
+	if parent.root.repairs != 0 || len(f.h.coordinator.records) != 1 || parent.row.State != "expired" || parent.timer != nil {
+		t.Error("expired admission retained a child, budget, or live wait")
+	}
+	f.h.mu.Unlock()
+	// Simulate an already queued notification arriving after timer Stop. The
+	// closed wait/terminal state must not admit or resurrect another request.
+	timer.ch <- clock.Now()
+	clock.Advance(0)
+	if _, err := coordinateCall(t, source, args); !errors.Is(err, ErrCoordinatorRepair) {
+		t.Fatal("expired wait was reopened", err)
+	}
+	snap := f.h.Snapshot()
+	if len(snap.Coordinator.Records) != 1 || snap.Coordinator.Records[0].State != "expired" || snap.Peers.Routes[0].State != "expired" || !errors.Is(snap.Peers.Routes[0].Err, context.DeadlineExceeded) {
+		t.Fatal("late notification changed terminal lineage", snap)
+	}
+	select {
+	case child := <-f.h.CoordinatorRequests():
+		t.Fatal("expired repair produced a child", child)
+	default:
 	}
 }

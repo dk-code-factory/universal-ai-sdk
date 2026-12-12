@@ -76,7 +76,15 @@ func CollaborationCoordinatorOperation() CollaborationOperation {
 			receipt := PeerReceipt{ProposalID: old.row.Proposal.ProposalID, WorkID: inv.WorkID, State: "proposed"}
 			return PeerToolResult{Receipt: &receipt, Deliveries: h.peerInboxLocked(inv)}, nil
 		}
-		if parent.row.State != "repair" || parent.route.terminal || parent.route.context.Err() != nil || parent.root.repairs >= h.coordinator.options.MaxRepairs || !h.coordinator.options.Clock.Now().Before(parent.row.Request.RootDeadline) {
+		// A tool can acquire the room lock before an already-due timer. Enforce
+		// this wait's deadline at admission, after successful retry lookup so an
+		// already admitted child remains idempotently retrievable.
+		now := h.coordinator.options.Clock.Now()
+		if parent.row.State == "repair" && !parent.route.terminal && (!now.Before(parent.deadline) || !now.Before(parent.row.Request.RootDeadline)) {
+			h.coordinatorTerminateLocked(parent, "expired", context.DeadlineExceeded)
+			return nil, context.DeadlineExceeded
+		}
+		if parent.row.State != "repair" || parent.route.terminal || parent.route.context.Err() != nil || parent.root.repairs >= h.coordinator.options.MaxRepairs {
 			return nil, ErrCoordinatorRepair
 		}
 		receipt, err := h.peerProposeLocked(inv, stamp, args.Key, args.Content, args.Group, args.Recipients, parent)
