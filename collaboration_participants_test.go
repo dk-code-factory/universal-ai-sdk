@@ -21,6 +21,10 @@ type participantFixture struct {
 
 func newParticipantFixture(t *testing.T, prebound bool, policy ParticipantOptions, adjust func(*CoordinatorOptions), operations ...CollaborationOperation) *participantFixture {
 	t.Helper()
+	return newParticipantFixtureBackend(t, prebound, policy, adjust, nil, operations...)
+}
+func newParticipantFixtureBackend(t *testing.T, prebound bool, policy ParticipantOptions, adjust func(*CoordinatorOptions), backend func(chan<- collaborationToolSession) Backend, operations ...CollaborationOperation) *participantFixture {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	c := &coordinatorFixture{peerFixture: &peerFixture{work: make(chan Work, 16), control: make(chan CollaborationControl, 16), sessions: make(chan collaborationToolSession, 32), cancel: cancel}, decisions: make(chan CoordinatorDecision, 64)}
 	clock := newCoordinatorClock()
@@ -65,7 +69,10 @@ func newParticipantFixture(t *testing.T, prebound bool, policy ParticipantOption
 		}
 		configs[alias] = AgentConfig{Provider: Codex, Tools: tools}
 	}
-	f.team, err = New(Options{Backend: toolSessionBackend(f.sessions), Concurrency: 3, Agents: configs, Prices: testPrices()})
+	if backend == nil {
+		backend = toolSessionBackend
+	}
+	f.team, err = New(Options{Backend: backend(f.sessions), Concurrency: 3, Agents: configs, Prices: testPrices()})
 	if err != nil {
 		t.Fatal(err)
 	}

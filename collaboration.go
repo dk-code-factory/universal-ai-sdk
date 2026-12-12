@@ -80,6 +80,8 @@ type WorkOutcome struct {
 	AgentID string
 	State   string // completed, failed, or cancelled
 	Outcome Outcome
+	// participantErr contains only SDK-owned errors classified before state locking.
+	participantErr error
 }
 
 // CollaborationWork describes admitted work. Outcome is set only when terminal.
@@ -555,7 +557,6 @@ func (h *Collaboration) execute(ctx context.Context, w *collaborationWork, lease
 	// The lease keeps the public owner reachable until final accounting completes.
 	defer runtime.KeepAlive(lease.agent)
 	result, err := h.runNativeIntent(ctx, collaborationNativeIntent{kind: "work", lease: lease, correlation: w.row.Correlation, prompt: w.row.Goal, event: h.emit})
-	h.mu.Lock()
 	terminal := WorkOutcome{Correlation: w.row.Correlation, AgentID: w.row.AgentID, State: "completed", Outcome: Outcome{Result: result, Err: err}}
 	if err != nil {
 		terminal.State = "failed"
@@ -564,6 +565,10 @@ func (h *Collaboration) execute(ctx context.Context, w *collaborationWork, lease
 		terminal.State = "cancelled"
 		terminal.Outcome.Err = errors.Join(err, ctx.Err())
 	}
+	// Host errors may run arbitrary Is/Unwrap code. Keep classification outside
+	// SDK locks and retain its safe result alongside the privileged original.
+	terminal.participantErr = classifyParticipantError(terminal.Outcome.Err)
+	h.mu.Lock()
 	w.row.State = terminal.State
 	stored := copyWorkOutcome(terminal)
 	w.row.Outcome = &stored

@@ -431,7 +431,7 @@ func (h *Collaboration) projectCoordinatorRequestLocked(r CoordinatorRequest, a 
 		r.Proposal.Recipients = nil
 	}
 	if r.Work.Outcome != nil {
-		r.Work.Outcome.Outcome.Err = safeParticipantError(r.Work.Outcome.Outcome.Err)
+		r.Work.Outcome.Outcome.Err = r.Work.Outcome.participantErr
 	}
 	r.Redacted = !reflect.DeepEqual(original, r)
 	return r

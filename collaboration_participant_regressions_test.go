@@ -276,3 +276,119 @@ func TestParticipantProposalRetryKeepsOriginalReceipt(t *testing.T) {
 		})
 	}
 }
+
+func TestParticipantCompletedWorkContextsReachProjectedRequests(t *testing.T) {
+	for _, prebound := range []bool{false, true} {
+		for _, mode := range []string{"cancel", "deadline", "both", "reentrant"} {
+			t.Run(fmt.Sprintf("%v/%s", prebound, mode), func(t *testing.T) {
+				observed := make(chan string, 64)
+				var f *participantFixture
+				f = newParticipantFixtureBackend(t, prebound, ParticipantOptions{}, nil, func(sessions chan<- collaborationToolSession) Backend {
+					inner := toolSessionBackend(sessions)
+					return backendFunc(func(ctx context.Context, request Request, emit func(Event)) (Response, error) {
+						response, err := inner.Run(ctx, request, emit)
+						if err != nil || request.Prompt != "source" {
+							return response, err
+						}
+						var cause error = context.Canceled
+						if mode == "deadline" {
+							cause = context.DeadlineExceeded
+						} else if mode == "both" {
+							cause = errors.Join(context.Canceled, context.DeadlineExceeded)
+						} else if mode == "reentrant" {
+							return response, participantReentrantWrappedError{h: f.h, cause: cause, observed: observed}
+						}
+						return response, fmt.Errorf("private completed-work payload: %w", cause)
+					})
+				})
+				source := f.start(t, "completed-source", "a")
+				peerPropose(t, source, "active-peer", "b")
+				root := collabReceive(t, f.h.CoordinatorRequests())
+				f.decisions <- coordinatorDecisionFor(root, "route-to-b", "accept")
+				if result := coordinatorResultFor(t, f.h, "route-to-b"); !result.Applied {
+					t.Fatal("peer route rejected", result.Err)
+				}
+				target := collabReceive(t, f.sessions) // B's backend barrier is now active.
+				if target.request.AgentID != f.agents[1].Status().AgentID || target.request.WorkID != source.request.WorkID || target.request.TaskID == "" {
+					t.Fatal("wrong live peer task", target.request)
+				}
+				finishPeerSession(source)
+				original := collabReceive(t, f.h.Outcomes()) // Observe A settlement before B proposes.
+				check := func(err error) {
+					t.Helper()
+					if errors.Is(err, context.Canceled) != (mode != "deadline") || errors.Is(err, context.DeadlineExceeded) != (mode == "deadline" || mode == "both") {
+						t.Fatal("completed work context classification lost", mode, err)
+					}
+				}
+				check(original.Outcome.Err)
+				if !strings.Contains(original.Outcome.Err.Error(), "private") || !strings.Contains(f.h.Snapshot().Work[0].Outcome.Outcome.Err.Error(), "private") {
+					t.Fatal("privileged completed work error payload lost")
+				}
+				if original.State != "cancelled" || original.Outcome.Result.TaskID != source.request.TaskID || target.ctx.Err() != nil {
+					t.Fatal("source completion did not retain live peer task")
+				}
+				// B uses its actual still-running task context and retained source work authority.
+				_, err := participantExecute(target, map[string]any{"action": "propose", "key": "after-source", "revision": f.h.Snapshot().Coordinator.Revision, "effects": CoordinatorEffects{Patches: []ParticipantPatch{{Participant: "b", Set: map[string]string{"status": "survived"}}}}})
+				if err != nil {
+					t.Fatal("live peer proposal rejected", err)
+				}
+				request := collabReceive(t, f.h.CoordinatorRequests())
+				checkRequest := func(request CoordinatorRequest) {
+					t.Helper()
+					if request.Work.Outcome == nil || request.Proposal.Participant != "b" || request.Work.Outcome.Outcome.Result.TaskID != source.request.TaskID {
+						t.Fatal("completed source outcome missing from B request")
+					}
+					check(request.Work.Outcome.Outcome.Err)
+					if strings.Contains(request.Work.Outcome.Outcome.Err.Error(), "private") {
+						t.Fatal("completed source payload leaked")
+					}
+					assertNoParticipantText(t, request, "private completed-work payload", "private validator payload")
+				}
+				checkRequest(request)
+				decision := coordinatorDecisionFor(request, "record-peer-state", "update")
+				decision.Effects = request.Effects
+				f.decisions <- decision
+				if result := coordinatorResultFor(t, f.h, decision.ID); !result.Applied {
+					t.Fatal("live peer state update rejected", result.Err)
+				}
+				coordinator, err := f.h.CoordinatorView()
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, view := range []ParticipantView{coordinator, participantDiscover(t, target)} {
+					found := false
+					for _, row := range view.Records {
+						if row.Request.ID == request.ID {
+							checkRequest(row.Request)
+							if row.State != "update" || len(row.Decisions) != 1 {
+								t.Fatal("terminal completed-work history missing")
+							}
+							found = true
+						}
+					}
+					if !found {
+						t.Fatal("completed work request absent from projected history")
+					}
+				}
+				host := f.h.Snapshot()
+				for _, row := range host.Coordinator.Records {
+					if row.Request.ID == request.ID {
+						check(row.Request.Work.Outcome.Outcome.Err)
+						if !strings.Contains(row.Request.Work.Outcome.Outcome.Err.Error(), "private") {
+							t.Fatal("privileged source error payload lost")
+						}
+					}
+				}
+				if mode == "reentrant" {
+					select {
+					case <-observed:
+					case <-time.After(time.Second):
+						t.Fatal("reentrant source error hooks not exercised")
+					}
+				}
+				finishPeerSession(target)
+				peerRouteSnapshot(t, f.h, root.Proposal.ProposalID, true)
+			})
+		}
+	}
+}
