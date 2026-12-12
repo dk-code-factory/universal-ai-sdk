@@ -485,8 +485,20 @@ func TestAssignedWorkTerminalWaitsForActualNativeAndPolicySettlement(t *testing.
 	collabDone(t, nativeCancelled)
 	collabDone(t, nativeCancelled)
 	snap := assignedSnapshot(t, f)
-	if snap.Status != WorkCompleted || snap.Settled || len(f.team.Ledger().Entries()) != 0 {
+	if snap.Status != WorkCompleted || snap.Settled || snap.CancellationRequested || len(f.team.Ledger().Entries()) != 0 {
 		t.Fatal(snap)
+	}
+	committedRevision := snap.Revision
+	// Both native turns and the earlier policy callback still own actual
+	// obligations. Observe control processing before checking terminal authority.
+	f.control <- CollaborationControl{CancelWorkID: "settle"}
+	collabEventually(t, func() bool { return assignedSnapshot(t, f).CancellationRequested })
+	snap = assignedSnapshot(t, f)
+	if snap.Status != WorkCompleted || snap.Revision != committedRevision {
+		t.Fatalf("acknowledged cancellation rewrote committed terminal status or revision: status=%s revision=%d want=%d", snap.Status, snap.Revision, committedRevision)
+	}
+	if snap.Settled || len(f.team.Ledger().Entries()) != 0 {
+		t.Fatal("cancellation settled held native or policy obligations", snap)
 	}
 	select {
 	case x := <-f.h.AssignedOutcomes():
@@ -504,17 +516,13 @@ func TestAssignedWorkTerminalWaitsForActualNativeAndPolicySettlement(t *testing.
 		t.Fatal(rejected)
 	}
 	end := collabReceive(t, f.h.AssignedOutcomes())
-	if end.Work.Status != WorkCompleted || !end.Work.Settled {
+	if end.Work.Status != WorkCompleted || end.Work.Revision != committedRevision || !end.Work.Settled || len(f.team.Ledger().Entries()) != 2 {
 		t.Fatal(end)
 	}
 	for _, a := range end.Work.Assignments {
 		if a.Outcome.Result.Text != "actual partial" || a.Outcome.Result.Cost.EstimatedUSD != nil || !errors.Is(a.Outcome.Err, context.Canceled) {
 			t.Fatal(a)
 		}
-	}
-	f.control <- CollaborationControl{CancelWorkID: "settle"}
-	if assignedSnapshot(t, f).Status != WorkCompleted {
-		t.Fatal("terminal rewritten")
 	}
 	select {
 	case x := <-f.h.AssignedOutcomes():

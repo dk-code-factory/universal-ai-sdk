@@ -169,11 +169,14 @@ type Collaboration struct {
 	done               chan struct{}
 }
 
-// NewCollaboration creates the shared lifecycle engine. A nil Work input stays
-// idle until cancellation or Close. Closing Work drains admitted work and ends
-// the collaboration; it never waits for output consumers. Cancellation or Close
-// stops admission and cancels work. Racing proposals may be admitted before that
-// boundary; only an admission receipt or Snapshot establishes acceptance.
+// NewCollaboration creates the shared lifecycle engine. Work and AssignedWork.Work
+// are independent caller-owned inputs; nil inputs are disabled. With neither
+// configured, the engine stays idle until cancellation or Close. With one input,
+// closing it stops admission; with two, both must close. Admitted work then drains
+// to actual settlement before the collaboration ends, without waiting for output
+// consumers. Cancellation or Close stops admission and cancels work. Racing
+// proposals may be admitted before that boundary; only an admission receipt or
+// Snapshot establishes acceptance.
 func NewCollaboration(ctx context.Context, options CollaborationOptions) (*Collaboration, error) {
 	if ctx == nil {
 		return nil, errors.New("collaboration context is required")
