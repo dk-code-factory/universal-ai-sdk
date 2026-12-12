@@ -281,6 +281,7 @@ func copyCoordinatorRequest(r CoordinatorRequest) CoordinatorRequest {
 		v := copyWorkOutcome(*r.Work.Outcome)
 		r.Work.Outcome = &v
 	}
+	r.Work.Assignments = copyWorkAssignments(r.Work.Assignments)
 	return r
 }
 func (h *Collaboration) coordinatorMetadataLocked() []CoordinatorMetadata {
@@ -330,7 +331,7 @@ func (h *Collaboration) coordinatorProposalLocked(route *peerRoute, effects Coor
 	if rootDeadline.Before(deadline) {
 		deadline = rootDeadline
 	}
-	req := CoordinatorRequest{ID: newID(), RootID: rootID, ParentID: parentID, Kind: "peer", Attempt: attempt, Proposal: copyPeerProposal(route.row.Proposal), Effects: copyCoordinatorEffects(effects), Revision: h.coordinatorRevisionLocked(), CreatedAt: now, Deadline: deadline, RootDeadline: rootDeadline, Metadata: h.coordinatorMetadataLocked(), Work: route.work.row}
+	req := CoordinatorRequest{ID: newID(), RootID: rootID, ParentID: parentID, Kind: "peer", Attempt: attempt, Proposal: copyPeerProposal(route.row.Proposal), Effects: copyCoordinatorEffects(effects), Revision: h.coordinatorRevisionLocked(), CreatedAt: now, Deadline: deadline, RootDeadline: rootDeadline, Metadata: h.coordinatorMetadataLocked(), Work: h.coordinatorWorkProjectionLocked(route.work, route.row.Proposal)}
 	if req.RootID == "" {
 		req.RootID = req.ID
 	}
@@ -353,6 +354,12 @@ func (h *Collaboration) coordinatorProposalLocked(route *peerRoute, effects Coor
 	// Host errors can implement arbitrary MarshalJSON methods. Size only the
 	// structural SDK view; retain the original error as in Work snapshots.
 	sizeView := req
+	sizeView.Work.Assignments = copyWorkAssignments(req.Work.Assignments)
+	for i := range sizeView.Work.Assignments {
+		if sizeView.Work.Assignments[i].Outcome != nil {
+			sizeView.Work.Assignments[i].Outcome.Err = nil
+		}
+	}
 	if req.Work.Outcome != nil {
 		outcome := *req.Work.Outcome
 		outcome.Outcome.Err = nil

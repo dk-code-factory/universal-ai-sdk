@@ -1,0 +1,762 @@
+package agents
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"reflect"
+	"runtime"
+	"sort"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
+
+var (
+	ErrWorkStatusPolicy   = typed(ErrUnavailable, "assigned work requires a host status policy")
+	ErrWorkStatusStale    = typed(ErrOwnershipConflict, "work status proposal or decision is invalid or stale")
+	ErrWorkReportConflict = typed(ErrOwnershipConflict, "work report key was reused with different input")
+)
+
+// WorkStatus is comparable. Native answers and individual reports never choose it.
+type WorkStatus string
+
+const (
+	WorkPending    WorkStatus = "pending"
+	WorkInProgress WorkStatus = "in_progress"
+	WorkCompleted  WorkStatus = "completed"
+	WorkFailed     WorkStatus = "failed"
+	WorkCancelled  WorkStatus = "cancelled"
+)
+
+func (s WorkStatus) terminal() bool {
+	return s == WorkCompleted || s == WorkFailed || s == WorkCancelled
+}
+
+// WorkAssignment names one original assignment. Supervisors run under the same
+// policy as assignees; their reports confer no additional status authority.
+type WorkAssignment struct {
+	Participant, Responsibility string
+	Supervisor                  bool
+}
+
+// AssignedWork is an explicit host proposal for aggregate work. Assignments must
+// have distinct attached aliases with CollaborationWorkOperation prepared before
+// Start. It shares the legacy Work ID namespace, work limits and lease owner.
+type AssignedWork struct {
+	ID, Goal    string
+	Assignments []WorkAssignment
+	Context     context.Context
+	Limits      WorkLimits
+}
+
+// AssignedWorkOptions enables aggregate work without changing legacy Work.
+// Inputs belong to the caller. Policy must honor cancellation; it runs outside
+// SDK locks and native permits. Defaults: 32 assignments, 128 reports/work,
+// 16 KiB per text, 128 results, 32 workers and 30 seconds per policy call.
+// WorkTimeout still bounds the entire admitted lifetime. No default policy exists.
+type AssignedWorkOptions struct {
+	Work                                                                       <-chan AssignedWork
+	Proposals                                                                  <-chan WorkStatusProposal
+	StatusPolicy                                                               func(context.Context, WorkReport, AssignedWorkSnapshot) (WorkStatusDecision, error)
+	MaxAssignments, MaxReports, MaxTextBytes, ResultCapacity, MaxPolicyWorkers int
+	PolicyTimeout                                                              time.Duration
+}
+type AssignedWorkAdmission struct {
+	CollaborationID, WorkID string
+	Admitted                bool
+	Err                     error
+}
+
+// WorkStatusProposal is a trusted host input. Model input uses the fixed work
+// operation and receives SDK attribution instead. Revision is exact, never a wildcard.
+type WorkStatusProposal struct {
+	WorkID, Key, Kind, Content string
+	Revision                   uint64
+}
+
+// WorkReport is immutable attribution plus an individual claim, separate from
+// native execution and aggregate status. Host reports have Host=true, no Correlation.
+type WorkReport struct {
+	ID       string
+	Proposal WorkStatusProposal
+	Correlation
+	AssignmentID, AgentID, TaskID string
+	Epoch                         uint64
+	Supervisor, Host              bool
+}
+type WorkStatusDecision struct {
+	Revision uint64
+	Status   WorkStatus
+	Reason   string
+}
+
+// WorkStatusResult is a receipt or policy result, not proof of native settlement.
+type WorkStatusResult struct {
+	participantErr          error // SDK-owned classification, retained beside privileged Err.
+	WorkID, ReportID, State string
+	Decision                WorkStatusDecision
+	Err                     error
+}
+type WorkAssignmentSnapshot struct {
+	WorkAssignment
+	AssignmentID, AgentID, TaskID string
+	Epoch                         uint64
+	Outcome                       *Outcome
+	participantErr                error // Classified outside locks for common audience projections.
+}
+
+// AssignedWorkSnapshot is privileged host data, independently copied. Settled
+// means all original native, routing and policy obligations actually finished.
+// A terminal Status can be visible before Settled; reports never overwrite it.
+type AssignedWorkSnapshot struct {
+	CollaborationID, WorkID, Goal  string
+	Status                         WorkStatus
+	Revision                       uint64
+	RoomRevision                   CoordinatorRevision
+	Assignments                    []WorkAssignmentSnapshot
+	Reports                        []WorkReport
+	Results                        []WorkStatusResult
+	Limits                         WorkLimits
+	Deadline                       time.Time
+	CancellationRequested, Settled bool
+	Err                            error
+}
+
+// AssignedWorkOutcome is published once after authoritative status AND actual
+// settlement. It is not an additional spending/ledger entry.
+type AssignedWorkOutcome struct{ Work AssignedWorkSnapshot }
+
+type assignmentContextKey struct{}
+type assignedAssignment struct {
+	row   WorkAssignmentSnapshot
+	lease *collaborationLease
+	ready chan struct{}
+	task  *TaskHandle
+}
+type assignedWorkRecord struct {
+	row             AssignedWorkSnapshot
+	assignments     []*assignedAssignment
+	context         context.Context
+	execution       context.Context
+	cancelExecution context.CancelFunc
+	reports         map[string]*workReportRecord
+	workers         int
+}
+type workReportRecord struct {
+	report WorkReport
+	result WorkStatusResult
+}
+type collaborationAssigned struct {
+	options    AssignedWorkOptions
+	admissions chan AssignedWorkAdmission
+	outcomes   chan AssignedWorkOutcome
+	results    chan WorkStatusResult
+	workers    int
+}
+
+func newCollaborationAssigned(options *AssignedWorkOptions, admissionCapacity, outcomeCapacity int) (*collaborationAssigned, error) {
+	if options == nil {
+		return nil, nil
+	}
+	o := *options
+	fields := []*int{&o.MaxAssignments, &o.MaxReports, &o.MaxTextBytes, &o.ResultCapacity, &o.MaxPolicyWorkers}
+	defaults := []int{32, 128, 16 << 10, 128, 32}
+	for i, p := range fields {
+		if *p < 0 {
+			return nil, errors.New("assigned work capacities cannot be negative")
+		}
+		if *p == 0 {
+			*p = defaults[i]
+		}
+	}
+	if o.PolicyTimeout < 0 {
+		return nil, errors.New("status policy timeout cannot be negative")
+	}
+	if o.PolicyTimeout == 0 {
+		o.PolicyTimeout = 30 * time.Second
+	}
+	return &collaborationAssigned{options: o, admissions: make(chan AssignedWorkAdmission, admissionCapacity), outcomes: make(chan AssignedWorkOutcome, outcomeCapacity), results: make(chan WorkStatusResult, o.ResultCapacity)}, nil
+}
+func (h *Collaboration) AssignedAdmissions() <-chan AssignedWorkAdmission {
+	if h.assigned == nil {
+		return nil
+	}
+	return h.assigned.admissions
+}
+func (h *Collaboration) AssignedOutcomes() <-chan AssignedWorkOutcome {
+	if h.assigned == nil {
+		return nil
+	}
+	return h.assigned.outcomes
+}
+func (h *Collaboration) WorkStatusResults() <-chan WorkStatusResult {
+	if h.assigned == nil {
+		return nil
+	}
+	return h.assigned.results
+}
+func copyAssignedWork(s AssignedWorkSnapshot) AssignedWorkSnapshot {
+	s.Assignments = copyWorkAssignments(s.Assignments)
+	s.Reports = append([]WorkReport(nil), s.Reports...)
+	s.Results = append([]WorkStatusResult(nil), s.Results...)
+	return s
+}
+func copyWorkAssignments(assignments []WorkAssignmentSnapshot) []WorkAssignmentSnapshot {
+	assignments = append([]WorkAssignmentSnapshot(nil), assignments...)
+	for i := range assignments {
+		if assignments[i].Outcome != nil {
+			v := *assignments[i].Outcome
+			v.Result = copyResult(v.Result)
+			assignments[i].Outcome = &v
+		}
+	}
+	return assignments
+}
+func (h *Collaboration) assignedRoomRevisionLocked() CoordinatorRevision {
+	r := CoordinatorRevision{Peer: h.peerRevisionLocked()}
+	if h.coordinator != nil {
+		r.State = h.coordinator.revision
+	}
+	return r
+}
+func (h *Collaboration) assignedSnapshotLocked(w *collaborationWork) AssignedWorkSnapshot {
+	s := w.assigned.row
+	s.RoomRevision = h.assignedRoomRevisionLocked()
+	s.Assignments = nil
+	for _, a := range w.assigned.assignments {
+		s.Assignments = append(s.Assignments, a.row)
+	}
+	return copyAssignedWork(s)
+}
+func (h *Collaboration) assignedBusyLocked(alias string) bool {
+	for _, w := range h.work {
+		if w.assigned != nil && !w.assigned.row.Settled {
+			for _, a := range w.assigned.assignments {
+				if a.row.Participant == alias {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+func (h *Collaboration) assignedCancelLocked(w *collaborationWork, err error) {
+	r := w.assigned
+	if r == nil || r.row.Settled {
+		return
+	}
+	r.row.CancellationRequested = true
+	if !r.row.Status.terminal() {
+		r.row.Status = WorkCancelled
+		if r.row.Revision != ^uint64(0) {
+			r.row.Revision++
+		}
+		if err == nil {
+			err = context.Canceled
+		}
+		r.row.Err = err
+	}
+	r.cancelExecution()
+	w.cancel()
+	if w.routeCancel != nil {
+		w.routeCancel()
+	}
+	h.signal()
+}
+func (h *Collaboration) assignedTerminalLocked(w *collaborationWork, status WorkStatus) {
+	r := w.assigned
+	r.row.Status = status
+	if status == WorkCancelled {
+		r.row.CancellationRequested = true
+		r.row.Err = context.Canceled
+	}
+	r.row.Revision++
+	// Terminal authority ends further discussion/execution, but does not pretend
+	// accepted tasks or callbacks have returned or recorded accounting yet.
+	r.cancelExecution()
+	w.cancel()
+	if w.routeCancel != nil {
+		w.routeCancel()
+	}
+	h.signal()
+}
+func (h *Collaboration) assignedSettleLocked(w *collaborationWork) {
+	r := w.assigned
+	if r == nil || r.row.Settled || !r.row.Status.terminal() || r.workers != 0 || w.nativeActive != 0 || w.peerActive != 0 {
+		return
+	}
+	for _, a := range r.assignments {
+		if a.row.Outcome == nil {
+			return
+		}
+	}
+	if h.coordinator != nil {
+		for _, v := range h.coordinator.records {
+			if v.route.work == w && v.validating {
+				return
+			}
+		}
+	}
+	r.row.Settled = true
+	h.active--
+	outcome := AssignedWorkOutcome{Work: h.assignedSnapshotLocked(w)}
+	select {
+	case h.assigned.outcomes <- outcome:
+	default:
+		h.stopLocked(ErrCollaborationOverflow)
+	}
+}
+func validWorkText(s string, max int) bool {
+	return strings.TrimSpace(s) != "" && utf8.ValidString(s) && len(s) <= max
+}
+func (h *Collaboration) admitAssigned(input AssignedWork) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !h.accepting {
+		return
+	}
+	if err := h.context.Err(); err != nil {
+		h.stopLocked(err)
+		return
+	}
+	if input.ID == "" {
+		input.ID = newID()
+	}
+	receipt := AssignedWorkAdmission{CollaborationID: h.id, WorkID: input.ID}
+	err := h.validateAssignedLocked(input)
+	if err == nil {
+		timeout := input.Limits.Timeout
+		if timeout == 0 {
+			timeout = h.options.WorkTimeout
+		}
+		parent := input.Context
+		if parent == nil {
+			parent = context.Background()
+		}
+		ctx, cancel := context.WithTimeout(parent, timeout)
+		execution, cancelExecution := context.WithCancel(ctx)
+		deadline, _ := ctx.Deadline()
+		r := &assignedWorkRecord{row: AssignedWorkSnapshot{CollaborationID: h.id, WorkID: input.ID, Goal: input.Goal, Status: WorkPending, Revision: 1, Limits: WorkLimits{Timeout: timeout}, Deadline: deadline}, context: ctx, execution: execution, cancelExecution: cancelExecution, reports: make(map[string]*workReportRecord)}
+		// The internal row is not exposed as a partial Correlation. Native intents
+		// and coordinator projections always use the real source participant.
+		w := &collaborationWork{row: CollaborationWork{Correlation: Correlation{CollaborationID: h.id, WorkID: input.ID}, Goal: input.Goal}, cancel: cancel, routeContext: ctx, routeCancel: cancel, assigned: r}
+		for _, v := range input.Assignments {
+			lease := h.leases[v.Participant]
+			r.assignments = append(r.assignments, &assignedAssignment{row: WorkAssignmentSnapshot{WorkAssignment: v, AssignmentID: newID(), AgentID: lease.agent.c.id, Epoch: 1}, lease: lease, ready: make(chan struct{})})
+		}
+		h.work = append(h.work, w)
+		h.byID[input.ID] = w
+		h.active++
+		receipt.Admitted = true
+		for _, a := range r.assignments {
+			go h.executeAssignment(w, a)
+		}
+		go func() {
+			<-ctx.Done()
+			h.mu.Lock()
+			if !r.row.Status.terminal() {
+				h.assignedCancelLocked(w, ctx.Err())
+			}
+			h.signal()
+			h.mu.Unlock()
+		}()
+	} else {
+		receipt.Err = err
+	}
+	select {
+	case h.assigned.admissions <- receipt:
+	default:
+		h.stopLocked(ErrCollaborationOverflow)
+	}
+}
+func (h *Collaboration) validateAssignedLocked(w AssignedWork) error {
+	o := h.assigned.options
+	if o.StatusPolicy == nil {
+		return ErrWorkStatusPolicy
+	}
+	if !peerName(w.ID) || !validWorkText(w.Goal, o.MaxTextBytes) || len(w.Assignments) == 0 || len(w.Assignments) > o.MaxAssignments {
+		return ErrWorkLimit
+	}
+	if h.byID[w.ID] != nil {
+		return ErrWorkReportConflict
+	}
+	if len(h.work) >= h.options.MaxWork || h.active >= h.options.MaxPending {
+		return ErrWorkLimit
+	}
+	if w.Limits.Timeout < 0 || w.Limits.Timeout > h.options.WorkTimeout {
+		return ErrWorkLimit
+	}
+	if w.Context != nil && w.Context.Err() != nil {
+		return w.Context.Err()
+	}
+	seen := make(map[string]bool)
+	assignees := 0
+	for _, a := range w.Assignments {
+		if !peerName(a.Participant) || !validWorkText(a.Responsibility, o.MaxTextBytes) || seen[a.Participant] {
+			return ErrWorkStatusStale
+		}
+		seen[a.Participant] = true
+		if !a.Supervisor {
+			assignees++
+		}
+		lease := h.leases[a.Participant]
+		if lease == nil || lease.context.Err() != nil {
+			return ErrCollaborationTools
+		}
+		c := lease.agent.c
+		c.mu.Lock()
+		state := c.collaborationTools
+		good := !c.closed && c.membership == lease && state != nil && state.grants["work"]
+		if good {
+			op, ok := state.catalog.operations["work"]
+			good = ok && reflect.ValueOf(op.definition.Execute).Pointer() == reflect.ValueOf(executeWorkOperation).Pointer() && reflect.DeepEqual(op.definition.InputSchema, clone(CollaborationWorkOperation().InputSchema))
+		}
+		c.mu.Unlock()
+		if !good {
+			return ErrCollaborationTools
+		}
+	}
+	if assignees == 0 {
+		return ErrWorkStatusStale
+	}
+	return nil
+}
+func (h *Collaboration) executeAssignment(w *collaborationWork, a *assignedAssignment) {
+	defer runtime.KeepAlive(a.lease.agent)
+	r := w.assigned
+	notice := struct {
+		WorkID, Goal, AssignmentID string
+		Epoch, Revision            uint64
+		Assignment                 WorkAssignment
+		Assignments                []WorkAssignment
+		Tools                      string
+	}{WorkID: r.row.WorkID, Goal: r.row.Goal, AssignmentID: a.row.AssignmentID, Epoch: a.row.Epoch, Revision: 1, Assignment: a.row.WorkAssignment, Tools: "Use the fixed work operation: inspect refreshes revision; progress/change/completion submit reports using assignmentId, epoch, revision, key and content. Reports and native answers do not complete aggregate work; only host Go policy does."}
+	for _, v := range r.assignments {
+		notice.Assignments = append(notice.Assignments, v.row.WorkAssignment)
+	}
+	encoded, _ := json.Marshal(notice)
+	correlation := Correlation{CollaborationID: h.id, WorkID: r.row.WorkID, Participant: a.row.Participant}
+	result, err := h.runNativeIntent(r.execution, collaborationNativeIntent{kind: "assignment", assignment: a, lease: a.lease, correlation: correlation, prompt: string(encoded), event: func(e Event) {
+		if e.Type == "task.queued" {
+			h.mu.Lock()
+			a.row.TaskID = e.TaskID
+			h.mu.Unlock()
+		}
+		h.emit(e)
+	}})
+	// Arbitrary backend errors can call host code through Is/Unwrap. Classify
+	// before taking collaboration/controller locks, retaining the raw evidence.
+	participantErr := classifyParticipantError(err)
+	h.mu.Lock()
+	a.row.participantErr = participantErr
+	a.row.TaskID = result.TaskID
+	a.row.Outcome = &Outcome{Result: result, Err: err}
+	h.assignedAdvanceLocked(w)
+	h.signal()
+	h.mu.Unlock()
+}
+func (h *Collaboration) assignedAdvanceLocked(w *collaborationWork) bool {
+	r := w.assigned
+	if r.row.Status.terminal() {
+		return false
+	}
+	if r.row.Revision == ^uint64(0) {
+		h.stopLocked(ErrWorkLimit)
+		return false
+	}
+	r.row.Revision++
+	return true
+}
+
+// CollaborationWorkOperation prepares fixed inspect/progress/change/completion
+// actions. Model reports require the exact SDK assignment, epoch and active Run
+// context. Calls return receipts, never waiting for host policy or another model.
+// Bundled native HTTP collaboration calls remain ErrCollaborationOrigin.
+func CollaborationWorkOperation() CollaborationOperation {
+	return CollaborationOperation{Name: "work", Description: "Inspect the current assignment revision or propose progress, change or completion to host Go policy. A receipt never completes aggregate work.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{
+		"action": map[string]any{"type": "string", "enum": []string{"inspect", "progress", "change", "completion"}}, "assignmentId": map[string]any{"type": "string", "minLength": 1, "maxLength": 256}, "epoch": map[string]any{"type": "integer", "minimum": 1}, "revision": map[string]any{"type": "integer", "minimum": 1}, "key": map[string]any{"type": "string", "minLength": 1, "maxLength": 256}, "content": map[string]any{"type": "string", "minLength": 1}}, "required": []string{"action", "assignmentId", "epoch"}, "additionalProperties": false}, Execute: executeWorkOperation}
+}
+
+// WorkAssignmentView is the model-visible inspect projection. It deliberately
+// excludes other assignees' reports, results, host errors and policy internals.
+type WorkAssignmentView struct {
+	WorkID, AssignmentID string
+	Epoch, Revision      uint64
+	Status               WorkStatus
+	Responsibility       string
+}
+
+func executeWorkOperation(ctx context.Context, inv CollaborationInvocation, input json.RawMessage) (any, error) {
+	stamp, ok := ctx.Value(collaborationExecutionKey{}).(collaborationExecution)
+	if !ok || stamp.membership == nil || stamp.controller == nil {
+		return nil, ErrCollaborationTools
+	}
+	h := stamp.membership.handle
+	var args struct {
+		Action, AssignmentID, Key, Content string
+		Epoch, Revision                    uint64
+	}
+	if err := json.Unmarshal(input, &args); err != nil {
+		return nil, ErrWorkStatusStale
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	w := h.byID[inv.WorkID]
+	if h.assigned == nil || w == nil || w.assigned == nil || h.finished || h.context.Err() != nil {
+		return nil, ErrCollaborationTools
+	}
+	a, ok := ctx.Value(assignmentContextKey{}).(*assignedAssignment)
+	if !ok || a == nil || a.row.AssignmentID != args.AssignmentID || a.row.Epoch != args.Epoch || a.lease != stamp.membership || a.row.Participant != inv.Participant || a.row.AgentID != inv.AgentID {
+		return nil, ErrCollaborationTools
+	}
+	belongs := false
+	for _, v := range w.assigned.assignments {
+		if v == a {
+			belongs = true
+		}
+	}
+	if !belongs {
+		return nil, ErrCollaborationTools
+	}
+	c := stamp.controller
+	c.mu.Lock()
+	state := c.collaborationTools
+	valid := !c.closed && inv.TaskID == stamp.taskID && inv.AgentID == c.id && c.running != nil && c.running.id == inv.TaskID && c.running.ctx.Err() == nil && c.running.ctx.Value(assignmentContextKey{}) == a && c.membership == a.lease && h.leases[inv.Participant] == a.lease && a.lease.context.Err() == nil && state != nil && state.grants["work"] && state.grantRevision == inv.GrantRevision && a.lease.revision == inv.MembershipRevision && stamp.correlation == inv.Correlation && inv.CollaborationID == h.id && ctx.Err() == nil
+	c.mu.Unlock()
+	if !valid {
+		return nil, ErrCollaborationTools
+	}
+	r := w.assigned
+	if args.Action == "inspect" {
+		if args.Key != "" || args.Content != "" || args.Revision != 0 {
+			return nil, ErrWorkStatusStale
+		}
+		return WorkAssignmentView{WorkID: inv.WorkID, AssignmentID: a.row.AssignmentID, Epoch: a.row.Epoch, Revision: r.row.Revision, Status: r.row.Status, Responsibility: a.row.Responsibility}, nil
+	}
+	report := WorkReport{Proposal: WorkStatusProposal{WorkID: inv.WorkID, Key: args.Key, Kind: args.Action, Content: args.Content, Revision: args.Revision}, Correlation: inv.Correlation, AssignmentID: a.row.AssignmentID, AgentID: inv.AgentID, TaskID: inv.TaskID, Epoch: a.row.Epoch, Supervisor: a.row.Supervisor}
+	receipt, err := h.admitWorkReportLocked(w, report)
+	// Model receipts expose no host policy reasons or arbitrary error diagnostics.
+	receipt.Decision = WorkStatusDecision{}
+	if receipt.Err != nil {
+		receipt.Err = projectParticipantError(receipt.Err, receipt.participantErr)
+	}
+	return receipt, err
+}
+func (h *Collaboration) hostWorkProposal(p WorkStatusProposal) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !peerName(p.WorkID) {
+		h.publishWorkStatusLocked(WorkStatusResult{State: "rejected", Err: ErrWorkStatusStale})
+		return
+	}
+	w := h.byID[p.WorkID]
+	if w == nil || w.assigned == nil {
+		h.publishWorkStatusLocked(WorkStatusResult{WorkID: p.WorkID, State: "rejected", Err: ErrWorkStatusStale})
+		return
+	}
+	_, err := h.admitWorkReportLocked(w, WorkReport{Proposal: p, Host: true})
+	if err != nil {
+		h.publishWorkStatusLocked(WorkStatusResult{WorkID: p.WorkID, State: "rejected", Err: err})
+	}
+}
+func (h *Collaboration) admitWorkReportLocked(w *collaborationWork, report WorkReport) (WorkStatusResult, error) {
+	o := h.assigned.options
+	r := w.assigned
+	p := report.Proposal
+	if !peerName(p.Key) || !validWorkText(p.Content, o.MaxTextBytes) || (p.Kind != "progress" && p.Kind != "change" && p.Kind != "completion") {
+		return WorkStatusResult{}, ErrWorkStatusStale
+	}
+	source := report.AssignmentID
+	if report.Host {
+		source = "host"
+	}
+	key := source + ":" + p.Key
+	if old := r.reports[key]; old != nil {
+		// A later native turn can retry the same assignment report, but cannot
+		// rewrite its original task attribution. Payload and expected revision match.
+		if old.report.Proposal != p || old.report.Epoch != report.Epoch {
+			return WorkStatusResult{}, ErrWorkReportConflict
+		}
+		return old.result, nil
+	}
+	if r.row.Status.terminal() || r.context.Err() != nil || p.Revision != r.row.Revision {
+		return WorkStatusResult{}, ErrWorkStatusStale
+	}
+	if len(r.row.Reports) >= o.MaxReports || h.assigned.workers >= o.MaxPolicyWorkers {
+		h.stopLocked(ErrCollaborationOverflow)
+		return WorkStatusResult{}, ErrCollaborationOverflow
+	}
+	if !h.assignedAdvanceLocked(w) {
+		return WorkStatusResult{}, ErrWorkLimit
+	}
+	report.ID = newID()
+	result := WorkStatusResult{WorkID: p.WorkID, ReportID: report.ID, State: "pending"}
+	rec := &workReportRecord{report: report, result: result}
+	r.reports[key] = rec
+	r.row.Reports = append(r.row.Reports, report)
+	snapshot := h.assignedSnapshotLocked(w)
+	r.workers++
+	h.assigned.workers++
+	go h.evaluateWorkReport(w, rec, snapshot)
+	return result, nil
+}
+func (h *Collaboration) publishWorkStatusLocked(result WorkStatusResult) {
+	select {
+	case h.assigned.results <- result:
+	default:
+		h.stopLocked(ErrCollaborationOverflow)
+	}
+}
+func (h *Collaboration) evaluateWorkReport(w *collaborationWork, rec *workReportRecord, snapshot AssignedWorkSnapshot) {
+	r := w.assigned
+	ctx, cancel := context.WithTimeout(r.context, h.assigned.options.PolicyTimeout)
+	decision, err := h.assigned.options.StatusPolicy(ctx, rec.report, copyAssignedWork(snapshot))
+	callbackErr := ctx.Err()
+	policyDeadline, _ := ctx.Deadline()
+	cancel()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if err == nil {
+		err = callbackErr
+		if !time.Now().Before(policyDeadline) {
+			err = context.DeadlineExceeded
+		}
+	}
+	if err == nil && (r.context.Err() != nil || r.row.Status.terminal() || r.row.Revision != snapshot.Revision || h.assignedRoomRevisionLocked() != snapshot.RoomRevision || decision.Revision != snapshot.Revision) {
+		err = ErrWorkStatusStale
+	}
+	// Keep all assignment controllers locked through the terminal commit.
+	// External Close does not require h.mu; a room revision hash alone cannot
+	// attest that a borrowed instance is still live.
+	unlock, authorityErr := h.assignedAuthorityLocked(w)
+	if err == nil {
+		err = authorityErr
+		if !time.Now().Before(policyDeadline) {
+			err = context.DeadlineExceeded
+		}
+	}
+	if !utf8.ValidString(decision.Reason) || len(decision.Reason) > h.assigned.options.MaxTextBytes {
+		if err == nil {
+			err = ErrWorkStatusStale
+		}
+		decision = WorkStatusDecision{}
+	}
+	if decision.Status != "" && decision.Status != WorkInProgress && !decision.Status.terminal() {
+		if err == nil {
+			err = ErrWorkStatusStale
+		}
+		decision = WorkStatusDecision{}
+	}
+	state := "unchanged"
+	if err == nil && decision.Status != "" {
+		if r.row.Revision == ^uint64(0) {
+			err = ErrWorkLimit
+		} else if decision.Status.terminal() {
+			h.assignedTerminalLocked(w, decision.Status)
+			state = "committed"
+		} else {
+			r.row.Status = decision.Status
+			r.row.Revision++
+			state = "committed"
+		}
+	}
+	unlock()
+	if err != nil {
+		state = "rejected"
+	}
+	// Keep the worker reservation while classifying arbitrary policy errors
+	// outside every SDK lock. Reentrant host hooks can inspect committed state.
+	h.mu.Unlock()
+	participantErr := classifyParticipantError(err)
+	h.mu.Lock()
+	rec.result = WorkStatusResult{WorkID: r.row.WorkID, ReportID: rec.report.ID, State: state, Decision: decision, Err: err, participantErr: participantErr}
+	r.row.Results = append(r.row.Results, rec.result)
+	r.workers--
+	h.assigned.workers--
+	h.publishWorkStatusLocked(rec.result)
+	h.signal()
+}
+
+// h.mu is held. Returned unlock releases the stable controller read set.
+func (h *Collaboration) assignedAuthorityLocked(w *collaborationWork) (func(), error) {
+	controllers := make(map[string]*controller)
+	for _, a := range w.assigned.assignments {
+		controllers[a.lease.agent.c.id] = a.lease.agent.c
+	}
+	ids := make([]string, 0, len(controllers))
+	for id := range controllers {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		controllers[id].mu.Lock()
+	}
+	unlock := func() {
+		for i := len(ids) - 1; i >= 0; i-- {
+			controllers[ids[i]].mu.Unlock()
+		}
+	}
+	for _, a := range w.assigned.assignments {
+		c := a.lease.agent.c
+		if h.leases[a.row.Participant] != a.lease || c.closed || c.ctx.Err() != nil || c.membership != a.lease || a.lease.context.Err() != nil {
+			return unlock, ErrCollaborationTools
+		}
+	}
+	if h.context.Err() != nil || w.assigned.context.Err() != nil || !time.Now().Before(w.assigned.row.Deadline) {
+		return unlock, ErrWorkStatusStale
+	}
+	return unlock, nil
+}
+
+// InterruptAssignment targets only the original submitted assignment, including
+// submission failure. A same-work peer/repair turn can never become the target.
+func (h *Collaboration) InterruptAssignment(ctx context.Context, workID, assignmentID string) (InterruptResult, error) {
+	if ctx == nil {
+		return InterruptResult{}, typed(ErrUnavailable, "interruption context is required")
+	}
+	ctx, cancel := context.WithTimeout(ctx, interruptTimeout)
+	defer cancel()
+	h.mu.Lock()
+	w := h.byID[workID]
+	var a *assignedAssignment
+	if w != nil && w.assigned != nil {
+		for _, v := range w.assigned.assignments {
+			if v.row.AssignmentID == assignmentID {
+				a = v
+			}
+		}
+	}
+	if h.finished || a == nil || a.row.Outcome != nil {
+		h.mu.Unlock()
+		return InterruptResult{}, typed(ErrUnavailable, "assignment is no longer active")
+	}
+	ready := a.ready
+	lease := a.lease
+	h.mu.Unlock()
+	select {
+	case <-ready:
+	case <-ctx.Done():
+		return InterruptResult{}, ctx.Err()
+	}
+	h.mu.Lock()
+	task := a.task
+	h.mu.Unlock()
+	if task == nil {
+		return InterruptResult{}, typed(ErrUnavailable, "assignment has no accepted message")
+	}
+	defer runtime.KeepAlive(lease.agent)
+	return lease.agent.c.interrupt(ctx, h, task)
+}
+
+func (h *Collaboration) coordinatorWorkProjectionLocked(w *collaborationWork, source PeerProposal) CollaborationWork {
+	if w.assigned == nil {
+		return w.row
+	}
+	row := CollaborationWork{Correlation: source.Correlation, AgentID: source.AgentID, Goal: w.assigned.row.Goal, State: string(w.assigned.row.Status)}
+	for _, a := range w.assigned.assignments {
+		row.Assignments = append(row.Assignments, a.row)
+	}
+	row.Assignments = copyWorkAssignments(row.Assignments)
+	return row
+}

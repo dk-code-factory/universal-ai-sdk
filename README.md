@@ -899,3 +899,104 @@ the collaboration and retains terminal recovery records; oversized discovery fai
 explicitly rather than silently truncating. Tools never wait for coordinator/model
 replies. Existing cancellation, input ownership, borrowed-agent leases, serialized
 native turns and exactly-once work/accounting settlement remain in force.
+### Multi-assignee work and host-controlled status
+
+Use the additive `CollaborationOptions.AssignedWork` input for work that needs
+aggregate status. Legacy `Work` keeps its single-assignee behavior. Every aggregate
+admission requires a caller-supplied Go `StatusPolicy`; missing policy returns
+`ErrWorkStatusPolicy` before any native task is accepted. Prepare
+`CollaborationWorkOperation()` before starting every assignee or supervisor, using
+ordinary `handle.Tools` or a `NewCollaborationBridge`. Both construction orders
+use the same fixed schema and trusted custom-backend origin checks. Bundled native
+HTTP collaboration operations remain unsupported with `ErrCollaborationOrigin`.
+
+```go
+assigned := make(chan agents.AssignedWork, 16) // caller-owned
+proposals := make(chan agents.WorkStatusProposal, 16)
+handle, err := agents.NewCollaboration(ctx, agents.CollaborationOptions{
+    AssignedWork: &agents.AssignedWorkOptions{
+        Work: assigned, Proposals: proposals,
+        StatusPolicy: func(ctx context.Context, report agents.WorkReport,
+            snapshot agents.AssignedWorkSnapshot) (agents.WorkStatusDecision, error) {
+            decision := agents.WorkStatusDecision{Revision: snapshot.Revision}
+            // This application's Go evidence check is the only success authority.
+            if report.Host && report.Proposal.Content == "checks passed" {
+                decision.Status = agents.WorkCompleted
+            }
+            return decision, ctx.Err()
+        },
+    },
+})
+if err != nil { return err }
+// Prepare CollaborationWorkOperation, start and attach "builder" and "reviewer".
+assigned <- agents.AssignedWork{
+    ID: "change-42", Goal: "Implement and verify the requested change",
+    Assignments: []agents.WorkAssignment{
+        {Participant: "builder", Responsibility: "Implement the change"},
+        {Participant: "reviewer", Responsibility: "Review the result", Supervisor: true},
+    },
+}
+admission := <-handle.AssignedAdmissions()
+if !admission.Admitted { return admission.Err }
+// Later, host code may submit evidence against the current exact revision.
+view := handle.Snapshot().AssignedWork[0]
+proposals <- agents.WorkStatusProposal{
+    WorkID: view.WorkID, Revision: view.Revision,
+    Key: "verification-1", Kind: "completion", Content: "checks passed",
+}
+result := <-handle.WorkStatusResults() // policy result; inspect Err/State
+_ = result
+outcome := <-handle.AssignedOutcomes() // authoritative status AND actual settlement
+_ = outcome
+```
+
+Each original assignment gets a stable SDK-generated `AssignmentID`, epoch and
+exact instance identity. Its initial prompt announces the work ID, goal,
+responsibilities and fixed `work` tool. `inspect` returns only that assignment's
+ID/epoch, responsibility, aggregate status and current revision. `progress`,
+`change` and `completion` require `assignmentId`, `epoch`, exact `revision`, an
+idempotency `key` and bounded `content`; they return immediately. Reports use
+infrastructure-owned participant, instance and actual task attribution. Knowing
+another assignment ID or retaining a completed turn's context grants no authority.
+An identical retry returns its receipt; changing its payload conflicts. Refresh
+with `inspect` before a new proposal after a stale response.
+
+`Snapshot().AssignedWork` keeps immutable individual reports, original native
+outcomes and aggregate status separately. Supervisor reports have the same lack
+of status authority as participant reports. Native answers, peer delivery and
+coordinator `stop` do not complete aggregate work. There is no default voting,
+unanimity, quorum or coordinator-agent completion algorithm. `StatusPolicy` runs
+on copied synchronized host snapshots outside SDK locks and native execution
+slots; it must honor cancellation. Its decision must name the evaluated revision.
+The SDK rechecks work and room revisions, all assignment leases and legal
+transitions at commit. An error, timeout or stale result never approves status.
+An empty decision status retains the current status; `in_progress` and terminal
+`completed`, `failed`, or `cancelled` are explicit policy choices.
+
+Terminal status commits once and requests cancellation of unfinished execution
+and routing. Explicit caller cancellation, context/lifetime limits, external
+agent closure and collaboration shutdown can cancel unfinished work; they never
+infer success or overwrite a committed terminal status. `Settled` stays false
+until original tasks, accepted peer/repair turns and policy callbacks actually
+return. `AssignedOutcomes()` publishes once after that settlement and retains
+actual partial results and unknown spending. The aggregate itself adds no ledger
+row. `InterruptAssignment(ctx, workID, assignmentID)` targets only that assignment's
+original accepted message, including failed submission; peer/repair turns cannot
+replace the target. Legacy `Interrupt(ctx, workID)` continues to target legacy Work.
+
+Assigned work shares the collaboration's ID namespace, `MaxWork`, `MaxPending`,
+`WorkTimeout`, admission/outcome capacities and exclusive borrowed-agent leases.
+Assigned options additionally bound assignments, reports per work, text bytes,
+policy workers, policy-call time and status-result output. An overflow fails the
+collaboration, cancels unfinished obligations and preserves terminal recovery
+snapshots. Status results and snapshots are privileged Go data; the model-facing
+inspect/receipt projection excludes other reports, native results and host-policy
+diagnostics. Coordinator work requests include the aggregate status and copied
+individual assignment/native evidence, using the current participant audience projector and
+SDK-owned error classifications; host snapshots and outcomes retain raw errors.
+Report receipt retries preserve known SDK error categories while omitting private
+policy reasons and error text. Caller inputs stay open; SDK outputs close once
+before `Done`. Closing all configured work inputs drains admitted work under its
+original deadline,
+including work awaiting policy after every native answer. Detach stays busy until
+all obligations for the participant settle, and never closes borrowed agents.

@@ -62,6 +62,8 @@ type CollaborationOptions struct {
 	Coordinator *CoordinatorOptions
 	// Participants enables controlled discovery, restricted updates and scoped access.
 	Participants *ParticipantOptions
+	// AssignedWork enables explicit multi-assignee work with mandatory host policy.
+	AssignedWork *AssignedWorkOptions
 }
 
 // WorkAdmission is the separate admission receipt. Rejected proposals have Err
@@ -89,8 +91,11 @@ type CollaborationWork struct {
 	Correlation
 	Goal    string
 	AgentID string
-	State   string // admitted, completed, failed, or cancelled
+	State   string // legacy native state, or host aggregate WorkStatus for assigned requests
 	Outcome *WorkOutcome
+	// Assignments contains individual native evidence for an assigned-work request.
+	// State remains aggregate status; reports and host-policy diagnostics are excluded.
+	Assignments []WorkAssignmentSnapshot `json:",omitempty"`
 }
 
 type CollaborationParticipant struct {
@@ -111,6 +116,7 @@ type CollaborationSnapshot struct {
 	Peers             *PeerSnapshot
 	Coordinator       *CoordinatorSnapshot
 	ParticipantPolicy *ParticipantPolicySnapshot
+	AssignedWork      []AssignedWorkSnapshot
 }
 
 type collaborationLease struct {
@@ -122,6 +128,7 @@ type collaborationLease struct {
 	revision uint64
 }
 type collaborationWork struct {
+	assigned     *assignedWorkRecord
 	row          CollaborationWork
 	cancel       context.CancelFunc
 	routeContext context.Context
@@ -154,6 +161,7 @@ type Collaboration struct {
 	membershipRevision uint64
 	peers              *collaborationPeers
 	coordinator        *collaborationCoordinator
+	assigned           *collaborationAssigned
 	wake               chan struct{}
 	admissions         chan WorkAdmission
 	outcomes           chan WorkOutcome
@@ -200,7 +208,11 @@ func NewCollaboration(ctx context.Context, options CollaborationOptions) (*Colla
 	if err := initParticipantPolicy(options.Participants, coordinator); err != nil {
 		return nil, err
 	}
-	h := &Collaboration{coordinator: coordinator, peers: peers, context: ctx, id: newID(), options: options, accepting: true, leases: make(map[string]*collaborationLease), byID: make(map[string]*collaborationWork), wake: make(chan struct{}, 1), admissions: make(chan WorkAdmission, options.AdmissionCapacity), outcomes: make(chan WorkOutcome, options.OutcomeCapacity), events: make(chan Event, options.EventCapacity), done: make(chan struct{})}
+	assigned, err := newCollaborationAssigned(options.AssignedWork, options.AdmissionCapacity, options.OutcomeCapacity)
+	if err != nil {
+		return nil, err
+	}
+	h := &Collaboration{assigned: assigned, coordinator: coordinator, peers: peers, context: ctx, id: newID(), options: options, accepting: true, leases: make(map[string]*collaborationLease), byID: make(map[string]*collaborationWork), wake: make(chan struct{}, 1), admissions: make(chan WorkAdmission, options.AdmissionCapacity), outcomes: make(chan WorkOutcome, options.OutcomeCapacity), events: make(chan Event, options.EventCapacity), done: make(chan struct{})}
 	go h.loop(ctx)
 	return h, nil
 }
@@ -295,7 +307,7 @@ func (h *Collaboration) Detach(participant string) error {
 			return ErrAgentBusy
 		}
 	}
-	if h.peerBusyLocked(participant) {
+	if h.assignedBusyLocked(participant) || h.peerBusyLocked(participant) {
 		return ErrAgentBusy
 	}
 	c := h.leases[participant].agent.c
@@ -340,6 +352,14 @@ func (h *Collaboration) externalClose(participant string, lease *collaborationLe
 		// External agent closure is already destructive. Cancel affected work
 		// and release the stale attachment independently of public Detach.
 		for _, w := range h.work {
+			if w.assigned != nil {
+				for _, a := range w.assigned.assignments {
+					if a.lease == lease {
+						h.assignedCancelLocked(w, ErrClosed)
+					}
+				}
+				continue
+			}
 			if w.row.Participant == participant && w.row.Outcome == nil {
 				w.cancel()
 			}
@@ -364,6 +384,10 @@ func (h *Collaboration) stopLocked(err error) {
 		h.err = err
 	}
 	for _, w := range h.work {
+		if w.assigned != nil {
+			h.assignedCancelLocked(w, err)
+			continue
+		}
 		if w.row.Outcome == nil {
 			w.cancel()
 		}
@@ -389,6 +413,13 @@ func (h *Collaboration) Close() error {
 
 func (h *Collaboration) loop(ctx context.Context) {
 	work, control := h.options.Work, h.options.Control
+	var assignedWork <-chan AssignedWork
+	var statusProposals <-chan WorkStatusProposal
+	if h.assigned != nil {
+		assignedWork = h.assigned.options.Work
+		statusProposals = h.assigned.options.Proposals
+	}
+	workOpen, assignedOpen := work != nil, assignedWork != nil
 	var decisions <-chan PeerDecision
 	var codeDecisions <-chan CoordinatorDecision
 	if h.coordinator != nil {
@@ -399,8 +430,14 @@ func (h *Collaboration) loop(ctx context.Context) {
 	}
 	for {
 		h.mu.Lock()
+		for _, w := range h.work {
+			if w.assigned != nil {
+				h.assignedSettleLocked(w)
+			}
+		}
 		if !h.accepting {
 			work = nil
+			assignedWork = nil
 		}
 		if !h.accepting && h.active == 0 && h.nativeActive == 0 && (h.peers == nil || h.peers.pending == 0) && (h.coordinator == nil || h.coordinator.workers == 0) {
 			for alias := range h.leases {
@@ -418,6 +455,11 @@ func (h *Collaboration) loop(ctx context.Context) {
 				close(h.coordinator.requests)
 				close(h.coordinator.results)
 			}
+			if h.assigned != nil {
+				close(h.assigned.admissions)
+				close(h.assigned.outcomes)
+				close(h.assigned.results)
+			}
 			close(h.done)
 			h.mu.Unlock()
 			return
@@ -432,11 +474,32 @@ func (h *Collaboration) loop(ctx context.Context) {
 		case w, ok := <-work:
 			if !ok {
 				h.mu.Lock()
-				h.accepting = false
+				workOpen = false
+				if !assignedOpen {
+					h.accepting = false
+				}
 				h.mu.Unlock()
 				work = nil
 			} else {
 				h.admit(w)
+			}
+		case w, ok := <-assignedWork:
+			if !ok {
+				h.mu.Lock()
+				assignedOpen = false
+				if !workOpen {
+					h.accepting = false
+				}
+				h.mu.Unlock()
+				assignedWork = nil
+			} else {
+				h.admitAssigned(w)
+			}
+		case p, ok := <-statusProposals:
+			if !ok {
+				statusProposals = nil
+			} else {
+				h.hostWorkProposal(p)
 			}
 		case decision, ok := <-codeDecisions:
 			if !ok {
@@ -463,6 +526,9 @@ func (h *Collaboration) loop(ctx context.Context) {
 			}
 			h.mu.Lock()
 			if w := h.byID[command.CancelWorkID]; w != nil {
+				if w.assigned != nil {
+					h.assignedCancelLocked(w, context.Canceled)
+				}
 				if w.row.Outcome == nil {
 					w.cancel()
 				}
@@ -600,6 +666,10 @@ func (h *Collaboration) Snapshot() CollaborationSnapshot {
 		return snapshot.Participants[i].Participant < snapshot.Participants[j].Participant
 	})
 	for _, w := range h.work {
+		if w.assigned != nil {
+			snapshot.AssignedWork = append(snapshot.AssignedWork, h.assignedSnapshotLocked(w))
+			continue
+		}
 		row := w.row
 		if row.Outcome != nil {
 			outcome := copyWorkOutcome(*row.Outcome)
