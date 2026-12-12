@@ -771,3 +771,128 @@ caller inputs remain caller-owned. A `CollaborationClock` can supply determinist
 timers for coordination tests. There is no default speaker scheduler or implicit
 approval on timeout or coordinator failure.
 Native history forks require an exact idle, unleased source and explicit caller authorization. The child is independently caller-owned, uses fresh tool bindings, and retains SDK-only ancestry. Unsupported providers and cross-provider requests never replay history. Inherited cumulative cost starts unknown. See [native history forks](sdks/forks.md) for capabilities, ownership, provider limits and optional backend contracts.
+
+### Participant metadata and scoped host access
+
+Enable `CollaborationOptions.Participants` alongside `Peers` and `Coordinator`
+for revisioned metadata patches, group proposals, approved discovery, restricted
+self updates and scoped host access. Install `CollaborationParticipantOperation()`
+before startup through either `handle.Tools` or `NewCollaborationBridge`, alongside
+any peer/coordinator operations the participant needs. These operations require
+the trusted custom-backend `Run` context; bundled native HTTP origins remain
+unsupported. Preparing or approving policy never changes advertised tool schemas.
+
+```go
+policy := &agents.ParticipantOptions{
+    MetadataVisibility: map[string]agents.ParticipantVisibility{
+        "role":   {Participants: true, Coordinator: true},
+        "status": {Self: true, Coordinator: true},
+        "notes":  {Groups: []string{"reviewers"}},
+    },
+    GroupVisibility: map[string]agents.ParticipantVisibility{
+        "reviewers": {Coordinator: true},
+    },
+    SelfUpdates: map[string]agents.RestrictedSelfUpdatePolicy{
+        "builder": {
+            Keys: []string{"status"}, MaxValueBytes: 128,
+            MaxUses: 4, MaxLifetime: time.Minute,
+        },
+    },
+}
+// Include Participants: policy in CollaborationOptions before starting agents.
+_ = policy
+```
+
+The fixed participant tool accepts `discover`, `propose` and `self_update`.
+`discover` returns a copied `ParticipantView` and exact `CoordinatorRevision`.
+A `propose` request contains a key, that revision, and typed `CoordinatorEffects`:
+`patches` set/delete exact string metadata keys, `groups` replace approved group
+membership, `access` requests a scoped host capability, and `selfUpdates` asks
+for a restricted delegation. For example:
+
+```json
+{"action":"propose","key":"status-1","revision":{"Peer":{"Membership":3,"Groups":0,"Grants":"<copy from discover>"},"State":0},"effects":{"patches":[{"participant":"builder","set":{"status":"reviewing"}}]}}
+```
+
+The key is scoped to action, source work, participant and exact instance. Exact
+retries retain the original receipt; changed payloads conflict. A receipt means
+admission only. Host code submits an explicit `update` decision with approved
+`Effects`; the existing all-or-none coordinator transaction applies them. A
+concurrent patch, group change or policy update makes delayed revisions stale.
+The SDK never merges a stale patch automatically. A key in both `set` and `delete`
+rejects the entire patch. Role, permission and grant metadata remain ordinary data.
+
+Optional metadata and group membership default to host-only. Visibility can allow
+the configured coordinator audience, self, all approved participants, exact aliases
+or current approved groups. Discovery, coordinator request/result ports,
+`CoordinatorView()` and their historical records use the same projection. Port
+records are immutable views authorized when published, including buffered records;
+use a fresh view before forwarding data after a policy change. Hidden
+keys/values, group member lists, proposed patches and host error details are omitted.
+History is reprojected under current authorization; already delivered data cannot
+be retracted. `Redacted` marks incomplete coordinator request views. `Snapshot()`
+is privileged host Go recovery/audit access and retains complete original requests,
+effects, decisions and grant history; do not pass it to a model. Host code must use
+those originals when reviewing a redacted request. A model-supplied coordinator
+label grants no privilege. `SetParticipantPolicy` replaces host policy, invalidates
+pending decision revisions and revokes outstanding grants/delegations.
+
+Restricted self updates default to denied. Host `SelfUpdates` defines the maximum
+key/action/value/use/lifetime envelope; a coordinator `SelfUpdates` effect may issue
+only a narrower finite permit. The source obtains its SDK permit ID in discovery,
+then supplies it with a `self_update` patch and fresh revision. The permit is bound
+to the exact participant instance and work. It cannot alter grants, visibility,
+policy, group membership, another participant or authoritative work status. Mixed
+allowed/forbidden patches fail completely. Expiry, policy/grant revocation,
+replacement, source work cancellation and closure invalidate the permit.
+
+Wrap an installed host operation with `ScopedCollaborationOperation` to enforce a
+canonical resource/action scope at actual callback admission:
+
+```go
+read, err := agents.ScopedCollaborationOperation(agents.CollaborationOperation{
+    Name: "read_document", Description: "Read an approved document",
+    InputSchema: map[string]any{"type": "object", "additionalProperties": false},
+    Execute: func(ctx context.Context, sender agents.CollaborationInvocation, input json.RawMessage) (any, error) {
+        // If preparation or waiting occurred, check again immediately before
+        // admitting the resource operation. Honor cancellation throughout.
+        if err := agents.CheckCollaborationAccess(ctx); err != nil { return nil, err }
+        return "host-provided document", nil
+    },
+}, agents.HostAccessScope{Resource: "document:one", Action: "read"})
+if err != nil { return err }
+// Install read before Start. Initially enabled catalog names still need scope approval.
+_ = read
+```
+
+A `HostAccessRequest` names the target, installed scoped operation, exact resource,
+allowed actions and finite `ExpiresAt`. `CoordinatorOptions.ValidateGrants` must
+approve the complete copied decision outside SDK locks; a missing validator,
+denial, error, timeout or stale policy has no grant effect. Validation holds no
+native slot. The transaction rechecks source authority, revisions and expiry after
+acquiring its complete controller read set. Effective grants are work/instance
+scoped, bound to the host policy/catalog epochs, and retained with issuance, use,
+revocation and expiry history in `Snapshot().ParticipantPolicy`. Call
+`InvalidateCoordinatorPolicy` before relying on an external resource/policy change,
+or `RevokeHostAccess` to cancel one grant. Expiry is checked on each admission even
+before its timer runs. Revocation/expiry cancels admitted callback contexts; Go
+callbacks and external resource adapters must cooperate with cancellation.
+
+Scopes apply only to wrapped collaboration host operations. They do not authorize
+native built-ins or ordinary unwrapped Go tools. Static resource/action bindings
+are chosen by host code, not interpreted as filesystem paths or wildcard rights.
+Unknown operations or requests requiring different tool definitions return
+`ErrReplacementRequired`; the host must explicitly prepare a replacement instance.
+The SDK neither replaces the instance nor changes its toolset automatically.
+External filesystem/cloud transactions remain the host adapter's responsibility;
+a successful scope check does not make an external side effect atomic with SDK
+memory or retract an operation already admitted by that resource.
+
+Participant limits bound grant/permit count, audit history, view bytes and access
+lifetime in addition to coordinator effect/payload/worker limits. Grant lifetime
+cannot exceed its original work/root deadline. Complete terminal audit capacity is
+reserved before issuing capabilities. Unrecoverable history/output overflow fails
+the collaboration and retains terminal recovery records; oversized discovery fails
+explicitly rather than silently truncating. Tools never wait for coordinator/model
+replies. Existing cancellation, input ownership, borrowed-agent leases, serialized
+native turns and exactly-once work/accounting settlement remain in force.

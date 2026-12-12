@@ -10,7 +10,7 @@ import (
 )
 
 func coordinatorNoEffects(e CoordinatorEffects) bool {
-	return len(e.Metadata)+len(e.Groups)+len(e.Grants)+len(e.Membership) == 0
+	return len(e.Metadata)+len(e.Groups)+len(e.Grants)+len(e.Membership)+len(e.Patches)+len(e.Access)+len(e.SelfUpdates) == 0
 }
 
 // coordinatorCommitLocked stages every application effect before taking the
@@ -84,6 +84,9 @@ func (h *Collaboration) coordinatorCommitLocked(r *coordinatorRecord, d Coordina
 			metadata[m.Participant] = clone(m.Values)
 		}
 	}
+	if err := h.participantPatchLocked(metadata, members, seen, d.Effects.Patches); err != nil {
+		return err
+	}
 	for _, g := range d.Effects.Groups {
 		if !mark("group", g.Name) {
 			return ErrCoordinatorDecision
@@ -134,6 +137,10 @@ func (h *Collaboration) coordinatorCommitLocked(r *coordinatorRecord, d Coordina
 			return ErrCollaborationOverflow
 		}
 		plan = peerCommitPlan{aliases: []string{r.row.Request.Proposal.Participant}, leases: []*collaborationLease{r.route.source}, content: d.Guidance}
+	}
+	participantPlan, err := h.participantPrepareLocked(r, d, members)
+	if err != nil {
+		return err
 	}
 	controllers := make(map[string]*controller)
 	for _, lease := range h.leases {
@@ -208,6 +215,9 @@ func (h *Collaboration) coordinatorCommitLocked(r *coordinatorRecord, d Coordina
 	if !c.options.Clock.Now().Before(r.row.Request.Deadline) {
 		return context.DeadlineExceeded
 	}
+	if err := h.participantFinalLocked(r, participantPlan); err != nil {
+		return err
+	}
 	// All potential failures precede this point. No outside callback participates
 	// in the commit, and native intent goroutines cannot run until h.mu is released.
 	c.metadata = metadata
@@ -223,6 +233,7 @@ func (h *Collaboration) coordinatorCommitLocked(r *coordinatorRecord, d Coordina
 			target.lease, target.membership = nil, nil
 			target.collaborationTools.grantCancel()
 			lease.cancel()
+			h.participantRevokeLeaseLocked(lease)
 			close(lease.stop)
 			delete(h.leases, m.Participant)
 		} else {
@@ -240,11 +251,13 @@ func (h *Collaboration) coordinatorCommitLocked(r *coordinatorRecord, d Coordina
 	for alias, grants := range grantMaps {
 		lease := h.leases[alias]
 		state := lease.agent.c.collaborationTools
+		h.participantRevokeLeaseLocked(lease)
 		state.grantCancel()
 		state.grantRevision++
 		state.grants = grants
 		state.grantContext, state.grantCancel = context.WithCancel(lease.context)
 	}
+	h.participantApplyLocked(participantPlan)
 	c.revision++
 	r.row.State = d.Kind
 	switch d.Kind {

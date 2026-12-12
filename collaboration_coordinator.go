@@ -46,7 +46,7 @@ func (t collaborationTimer) C() <-chan time.Time { return t.Timer.C }
 // Decisions is caller-owned. Nil never approves; closure rejects pending work.
 // ValidateGrants is a pure host authorization callback, outside SDK locks. It
 // must honor cancellation and approve the complete copied decision or return an
-// error. Without it all coordinator grant changes are denied. Direct host
+// error. Without it all installed-operation and scoped access changes are denied. Direct host
 // SetToolGrants remains explicit host authority. Callbacks hold no native slots.
 type CoordinatorOptions struct {
 	Decisions                                                 <-chan CoordinatorDecision
@@ -63,8 +63,8 @@ type CoordinatorRevision struct {
 }
 
 // CoordinatorMetadata is a full replacement of a participant's bounded metadata.
-// These values are coordinator-visible data; they never confer authority. C3
-// exposes no participant metadata discovery or automatic visibility expansion.
+// Values never confer authority. With Participants enabled, visibility applies
+// to coordinator outputs; privileged host Snapshot retains the complete values.
 type CoordinatorMetadata struct {
 	Participant string            `json:"participant"`
 	Values      map[string]string `json:"values"`
@@ -86,14 +86,17 @@ type CoordinatorMembership struct {
 }
 type CoordinatorGroup struct {
 	Name         string   `json:"name"`
-	Participants []string `json:"participants"`
+	Participants []string `json:"participants,omitempty"`
 }
 
 type CoordinatorEffects struct {
-	Metadata   []CoordinatorMetadata   `json:"metadata,omitempty"`
-	Groups     []CoordinatorGroup      `json:"groups,omitempty"`
-	Grants     []CoordinatorGrant      `json:"grants,omitempty"`
-	Membership []CoordinatorMembership `json:"membership,omitempty"`
+	Metadata    []CoordinatorMetadata     `json:"metadata,omitempty"`
+	Groups      []CoordinatorGroup        `json:"groups,omitempty"`
+	Grants      []CoordinatorGrant        `json:"grants,omitempty"`
+	Membership  []CoordinatorMembership   `json:"membership,omitempty"`
+	Patches     []ParticipantPatch        `json:"patches,omitempty"`
+	Access      []HostAccessRequest       `json:"access,omitempty"`
+	SelfUpdates []SelfUpdateAuthorization `json:"selfUpdates,omitempty"`
 }
 
 // CoordinatorRequest is an immutable copied decision view. Proposal identity and
@@ -102,7 +105,9 @@ type CoordinatorEffects struct {
 // only relevant work plus approved room metadata/groups/participants, no native
 // conversation identifiers or private Agent configuration.
 type CoordinatorRequest struct {
-	ID, RootID, ParentID, Kind        string
+	ID, RootID, ParentID, Kind string
+	// Redacted means this view omits host-only data; host Snapshot retains originals.
+	Redacted                          bool
 	Attempt                           int
 	Proposal                          PeerProposal
 	Effects                           CoordinatorEffects
@@ -169,23 +174,25 @@ type coordinatorRecord struct {
 	done       chan struct{}
 	timer      CollaborationTimer
 	validating bool
+	selfPermit *participantSelfPermit
 	deadline   time.Time
 }
 type collaborationCoordinator struct {
-	options    CoordinatorOptions
-	requests   chan CoordinatorRequest
-	results    chan CoordinatorResult
-	metadata   map[string]map[string]string
-	revision   uint64
-	records    []*coordinatorRecord
-	byID       map[string]*coordinatorRecord
-	byProposal map[string]*coordinatorRecord
-	decisions  []CoordinatorResult
-	byDecision map[string]CoordinatorResult
-	inFlight   map[string]CoordinatorDecision
-	workers    int
-	closed     bool
-	stopped    map[string]bool
+	options      CoordinatorOptions
+	participants *collaborationParticipantPolicy
+	requests     chan CoordinatorRequest
+	results      chan CoordinatorResult
+	metadata     map[string]map[string]string
+	revision     uint64
+	records      []*coordinatorRecord
+	byID         map[string]*coordinatorRecord
+	byProposal   map[string]*coordinatorRecord
+	decisions    []CoordinatorResult
+	byDecision   map[string]CoordinatorResult
+	inFlight     map[string]CoordinatorDecision
+	workers      int
+	closed       bool
+	stopped      map[string]bool
 }
 
 func newCollaborationCoordinator(options *CoordinatorOptions, peers *collaborationPeers) (*collaborationCoordinator, error) {
@@ -246,6 +253,7 @@ func copyCoordinatorEffects(e CoordinatorEffects) CoordinatorEffects {
 		e.Grants[i].Operations = append([]string(nil), e.Grants[i].Operations...)
 	}
 	e.Membership = append([]CoordinatorMembership(nil), e.Membership...)
+	e = copyParticipantEffects(e)
 	return e
 }
 func copyCoordinatorDecision(d CoordinatorDecision) CoordinatorDecision {
@@ -363,7 +371,7 @@ func (h *Collaboration) coordinatorProposalLocked(route *peerRoute, effects Coor
 	c.byProposal[req.Proposal.ProposalID] = r
 	h.coordinatorArmLocked(r, deadline)
 	select {
-	case c.requests <- copyCoordinatorRequest(req):
+	case c.requests <- h.projectCoordinatorRequestLocked(req, participantAudience{coordinator: true}):
 	default:
 		h.stopLocked(ErrCollaborationOverflow)
 		return ErrCollaborationOverflow
@@ -391,7 +399,7 @@ func (h *Collaboration) coordinatorPublishLocked(result CoordinatorResult) {
 		return
 	}
 	select {
-	case h.coordinator.results <- copyCoordinatorResult(result):
+	case h.coordinator.results <- h.projectCoordinatorResultLocked(result, participantAudience{coordinator: true}):
 	default:
 		h.stopLocked(ErrCollaborationOverflow)
 	}
@@ -468,7 +476,7 @@ func (h *Collaboration) coordinatorDecision(input CoordinatorDecision) {
 	if err == nil {
 		err = h.coordinatorVariantLocked(r, d)
 	}
-	if err == nil && len(d.Effects.Grants) > 0 && c.options.ValidateGrants == nil {
+	if err == nil && (len(d.Effects.Grants) > 0 || len(d.Effects.Access) > 0) && c.options.ValidateGrants == nil {
 		err = ErrCoordinatorGrant
 	}
 	if err != nil {
@@ -476,7 +484,7 @@ func (h *Collaboration) coordinatorDecision(input CoordinatorDecision) {
 		h.mu.Unlock()
 		return
 	}
-	if len(d.Effects.Grants) == 0 {
+	if len(d.Effects.Grants) == 0 && len(d.Effects.Access) == 0 {
 		err = h.coordinatorCommitLocked(r, d)
 		if errors.Is(err, ErrCollaborationOverflow) {
 			h.stopLocked(err)
@@ -500,6 +508,8 @@ func (h *Collaboration) coordinatorDecision(input CoordinatorDecision) {
 	h.mu.Unlock()
 	go func() {
 		err := validator(callbackCtx, req, copyCoordinatorDecision(d))
+		// User-defined error Is methods are callbacks too; classify outside locks.
+		overflow := errors.Is(err, ErrCollaborationOverflow)
 		cancel()
 		stop()
 		h.mu.Lock()
@@ -509,8 +519,9 @@ func (h *Collaboration) coordinatorDecision(input CoordinatorDecision) {
 		delete(c.inFlight, d.ID)
 		if err == nil {
 			err = h.coordinatorCommitLocked(r, d)
+			overflow = errors.Is(err, ErrCollaborationOverflow)
 		}
-		if errors.Is(err, ErrCollaborationOverflow) {
+		if overflow {
 			h.stopLocked(err)
 		}
 		h.coordinatorRecordDecisionLocked(r, d, err)
@@ -565,7 +576,10 @@ func coordinatorStringsBounded(v []string, n int) bool {
 	return true
 }
 func coordinatorEffectsBounded(e CoordinatorEffects, o CoordinatorOptions) bool {
-	if len(e.Metadata)+len(e.Groups)+len(e.Grants)+len(e.Membership) > o.MaxEffects {
+	if !participantEffectsBounded(e, o) {
+		return false
+	}
+	if len(e.Metadata)+len(e.Groups)+len(e.Grants)+len(e.Membership)+len(e.Patches)+len(e.Access)+len(e.SelfUpdates) > o.MaxEffects {
 		return false
 	}
 	for _, m := range e.Metadata {
@@ -641,6 +655,7 @@ func (h *Collaboration) InvalidateCoordinatorPolicy() error {
 		return ErrCoordinatorDecision
 	}
 	h.coordinator.revision++
+	h.participantInvalidateLocked()
 	return nil
 }
 

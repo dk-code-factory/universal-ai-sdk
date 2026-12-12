@@ -60,6 +60,8 @@ type CollaborationOptions struct {
 	Peers *PeerOptions
 	// Coordinator optionally replaces peer decisions with transactional code ports.
 	Coordinator *CoordinatorOptions
+	// Participants enables controlled discovery, restricted updates and scoped access.
+	Participants *ParticipantOptions
 }
 
 // WorkAdmission is the separate admission receipt. Rejected proposals have Err
@@ -98,14 +100,15 @@ type CollaborationParticipant struct {
 // in admission order; participants are sorted by alias. Err is the first engine
 // failure (ordinary work failures do not fail the collaboration).
 type CollaborationSnapshot struct {
-	ID           string
-	Closed       bool // admission has stopped
-	Done         bool
-	Err          error
-	Participants []CollaborationParticipant
-	Work         []CollaborationWork
-	Peers        *PeerSnapshot
-	Coordinator  *CoordinatorSnapshot
+	ID                string
+	Closed            bool // admission has stopped
+	Done              bool
+	Err               error
+	Participants      []CollaborationParticipant
+	Work              []CollaborationWork
+	Peers             *PeerSnapshot
+	Coordinator       *CoordinatorSnapshot
+	ParticipantPolicy *ParticipantPolicySnapshot
 }
 
 type collaborationLease struct {
@@ -190,6 +193,9 @@ func NewCollaboration(ctx context.Context, options CollaborationOptions) (*Colla
 	}
 	coordinator, err := newCollaborationCoordinator(options.Coordinator, peers)
 	if err != nil {
+		return nil, err
+	}
+	if err := initParticipantPolicy(options.Participants, coordinator); err != nil {
 		return nil, err
 	}
 	h := &Collaboration{coordinator: coordinator, peers: peers, context: ctx, id: newID(), options: options, accepting: true, leases: make(map[string]*collaborationLease), byID: make(map[string]*collaborationWork), wake: make(chan struct{}, 1), admissions: make(chan WorkAdmission, options.AdmissionCapacity), outcomes: make(chan WorkOutcome, options.OutcomeCapacity), events: make(chan Event, options.EventCapacity), done: make(chan struct{})}
@@ -313,6 +319,7 @@ func (h *Collaboration) releaseLocked(participant string) {
 	}
 	c.mu.Unlock()
 	lease.cancel()
+	h.participantRevokeLeaseLocked(lease)
 	close(lease.stop)
 	delete(h.leases, participant)
 	if h.coordinator != nil {
@@ -346,6 +353,7 @@ func (h *Collaboration) signal() {
 }
 func (h *Collaboration) stopLocked(err error) {
 	h.peerStopLocked()
+	h.participantStopLocked()
 	for _, lease := range h.leases {
 		lease.cancel()
 	}
@@ -579,7 +587,7 @@ func copyWorkOutcome(o WorkOutcome) WorkOutcome {
 func (h *Collaboration) Snapshot() CollaborationSnapshot {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	snapshot := CollaborationSnapshot{ID: h.id, Closed: !h.accepting, Done: h.finished, Err: h.err, Peers: h.peerSnapshotLocked(), Coordinator: h.coordinatorSnapshotLocked()}
+	snapshot := CollaborationSnapshot{ID: h.id, Closed: !h.accepting, Done: h.finished, Err: h.err, Peers: h.peerSnapshotLocked(), Coordinator: h.coordinatorSnapshotLocked(), ParticipantPolicy: h.participantPolicySnapshotLocked()}
 	for alias, lease := range h.leases {
 		snapshot.Participants = append(snapshot.Participants, CollaborationParticipant{Participant: alias, AgentID: lease.agent.c.id})
 	}
