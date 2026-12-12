@@ -270,9 +270,10 @@ func (r *SDKRuntime) Run(ctx context.Context, request Request, emit func(Event))
 	}
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	// Only opted-in native content uses asynchronous delivery. Lifecycle and Go
-	// tool callbacks retain their existing contract. A failed delivery poisons
-	// this native instance below, so queued turns cannot create more workers.
+	// Opted-in native content uses asynchronous per-turn delivery. Active HTTP
+	// tool callbacks remain synchronous; lifetime observations use the separate
+	// instance observer. A failed content delivery poisons this native instance
+	// below, so queued turns cannot create more workers.
 	nativeEmit := func(Event) {}
 	var delivery *streamDelivery
 	if n.config.StreamOutput {

@@ -475,6 +475,28 @@ func (h *Collaboration) failNativeChildren(c *controller, err error) {
 	}
 }
 
+// Active HTTP transport delivery is distinct from originating-work authority.
+// Recognizing normalized native-tool scope only removes work association; it
+// never authenticates a sender or grants execution authority.
+func instanceNativeToolEvent(e Event) bool {
+	if e.Type != "tool.call" && e.Type != "tool.result" {
+		return false
+	}
+	var tool NativeChildToolEvent
+	if json.Unmarshal(e.Data, &tool) != nil {
+		return false
+	}
+	return tool.Origin == NativeToolUnknown || tool.Origin == NativeToolChild || tool.Origin == NativeToolMain
+}
+
+func (c *controller) emitNativeTool(e Event) {
+	e.TaskID, e.Correlation = "", Correlation{}
+	e.AgentID, e.Agent, e.Provider = c.id, c.name, c.config.Provider
+	if c.team.onEvent != nil {
+		c.team.onEvent(e)
+	}
+}
+
 // Ordinary registered HTTP tools use the connection/request lifetime, never the
 // current parent's work stamp. Input callbacks still require an active turn.
 func (e *toolEndpoint) externalCurrent(parent context.Context, name string, meta json.RawMessage) (context.Context, context.CancelFunc, func(Event), error) {
@@ -489,6 +511,7 @@ func (e *toolEndpoint) externalCurrent(parent context.Context, name string, meta
 	if interaction && err != nil {
 		return nil, nil, nil, err
 	}
+	activeEmit := emit
 	if !interaction {
 		// An ordinary native HTTP caller may be an older child, even while a
 		// different host message is active. Do not borrow that message's scope.
@@ -525,6 +548,13 @@ func (e *toolEndpoint) externalCurrent(parent context.Context, name string, meta
 		}
 		v.Origin = info.Origin
 		v.ChildID = info.ChildID
+		if activeEmit != nil {
+			// Preserve the established per-Run callback before HTTP completion.
+			// Do not also publish it to the optional lifetime observer.
+			event.Data, _ = json.Marshal(v)
+			activeEmit(event)
+			return
+		}
 		router.publish([]NativeChildEvent{{Kind: event.Type, Tool: &v}})
 	}
 	return ctx, cancel, emit, err

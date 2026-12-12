@@ -106,6 +106,10 @@ func (r *nativeRouter) codex(f wireFrame) ([]NativeChildEvent, bool, bool, error
 					c.originTurn = p.TurnID
 					r.origin(c, r.origins[p.TurnID])
 				} else if parent := r.children[p.Item.Sender]; parent != nil {
+					// This observed spawn carries the parent's original root-turn
+					// launch proof even when its RPC reply has not been bound yet.
+					// Ancestry-only thread observations do not inherit this key.
+					c.originTurn = parent.originTurn
 					r.origin(c, nativeOrigin{task: parent.value.TaskID, correlation: parent.value.Correlation})
 				}
 			}

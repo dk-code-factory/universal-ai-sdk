@@ -547,6 +547,10 @@ func (c *controller) execute(m *message) {
 	defer m.cancel()
 	defer m.stop()
 	emit := func(e Event) {
+		if instanceNativeToolEvent(e) {
+			c.emitNativeTool(e)
+			return
+		}
 		c.emit(m, e)
 	}
 	var response Response
