@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -686,5 +687,177 @@ func TestWorkDeliveryFIFOLegacyRoutingHoldsTokenAfterNativeAnswer(t *testing.T) 
 	collabDone(t, h.Done())
 	if len(o.Ledger().Entries()) != 3 || !deliveryWork(t, h, "source").Settled {
 		t.Fatal(h.Snapshot(), o.Ledger().Entries())
+	}
+}
+
+func TestWorkDeliveryNilLegacyLargeGoalCompatibility(t *testing.T) {
+	goal := strings.Repeat("x", (16<<20)+1)
+	for _, configured := range []bool{false, true} {
+		t.Run(fmt.Sprint(configured), func(t *testing.T) {
+			started := make(chan Request, 1)
+			o, a := collaborationFixture(t, backendFunc(func(_ context.Context, r Request, _ func(Event)) (Response, error) {
+				started <- r
+				return Response{Text: "large goal accepted", Accounting: testAccounting()}, nil
+			}))
+			defer runtime.KeepAlive(a)
+			input := make(chan Work, 1)
+			options := CollaborationOptions{Work: input}
+			if configured {
+				options.Delivery = &WorkDeliveryOptions{}
+			}
+			h := newCollaborationTest(t, options)
+			attachTest(t, h, "p", a)
+			input <- Work{ID: "large-goal", Goal: goal, Assignee: "p"}
+			receipt := collabReceive(t, h.Admissions())
+			if configured {
+				if receipt.Admitted || !errors.Is(receipt.Err, ErrWorkLimit) {
+					t.Fatalf("configured goal bound not enforced: admitted=%v err=%v", receipt.Admitted, receipt.Err)
+				}
+				close(input)
+				collabDone(t, h.Done())
+				if len(o.Ledger().Entries()) != 0 || len(h.Snapshot().Work) != 0 {
+					t.Fatal("rejected configured goal retained work or accounting")
+				}
+				select {
+				case <-started:
+					t.Fatal("rejected configured goal executed")
+				default:
+				}
+				return
+			}
+			if !receipt.Admitted {
+				t.Fatalf("nil Delivery rejected valid legacy goal of %d bytes: %v", len(goal), receipt.Err)
+			}
+			actual := collabReceive(t, started)
+			if actual.Prompt != goal || actual.Correlation != receipt.Correlation || actual.AgentID != a.Status().AgentID || actual.TaskID == "" {
+				t.Fatalf("large legacy task lost content or attribution: prompt bytes=%d work=%s task=%s", len(actual.Prompt), actual.WorkID, actual.TaskID)
+			}
+			outcome := collabReceive(t, h.Outcomes())
+			close(input)
+			collabDone(t, h.Done())
+			if outcome.State != "completed" || outcome.Outcome.Result.TaskID != actual.TaskID || outcome.Outcome.Result.Correlation != actual.Correlation || outcome.Outcome.Result.Text != "large goal accepted" {
+				t.Fatal(outcome)
+			}
+			entries := o.Ledger().Entries()
+			if len(entries) != 1 || entries[0].TaskID != actual.TaskID || entries[0].Correlation != actual.Correlation || entries[0].AgentID != actual.AgentID {
+				t.Fatal("large legacy task accounting was not correlated once", entries)
+			}
+		})
+	}
+}
+
+func TestWorkDeliveryLegacyQuotaWhileRoutePending(t *testing.T) {
+	for _, mode := range []string{"nil", "fifo", "overlap"} {
+		t.Run(mode, func(t *testing.T) {
+			sessions := make(chan collaborationToolSession, 8)
+			bridge := mustBridge(t, CollaborationPeerOperation())
+			o, ctx := workloadTeam(t, Options{Concurrency: 1, Agents: map[string]AgentConfig{"same": {Provider: Codex, Tools: []Tool{bridge.Tool()}}}, Backend: toolSessionBackend(sessions)})
+			input := make(chan Work, 4)
+			decisions := make(chan PeerDecision, 4)
+			options := CollaborationOptions{Work: input, MaxPending: 1, Peers: &PeerOptions{Decisions: decisions}}
+			if mode != "nil" {
+				options.Delivery = &WorkDeliveryOptions{Mode: WorkDeliveryMode(mode), MaxActive: 1}
+			}
+			h := newCollaborationTest(t, options)
+			var owners []*Agent
+			defer func() { runtime.KeepAlive(owners) }()
+			for _, alias := range []string{"a", "b"} {
+				a, err := o.Start(ctx, "same")
+				if err != nil {
+					t.Fatal(err)
+				}
+				owners = append(owners, a)
+				if err := bridge.Bind(h, alias, a); err != nil {
+					t.Fatal(err)
+				}
+				if err := h.Attach(alias, a); err != nil {
+					t.Fatal(err)
+				}
+			}
+			input <- Work{ID: "source", Goal: "source", Assignee: "a"}
+			collabReceive(t, h.Admissions())
+			source := collabReceive(t, sessions)
+			peerPropose(t, source, "pending-route", "b")
+			proposal := collabReceive(t, h.PeerProposals())
+			close(source.finish)
+			original := collabReceive(t, h.Outcomes())
+			if original.WorkID != "source" || original.State != "completed" || original.Outcome.Result.TaskID != source.request.TaskID {
+				t.Fatal(original)
+			}
+			route := peerRouteSnapshot(t, h, proposal.ProposalID, false)
+			if route.State != "pending" || deliveryWork(t, h, "source").Settled {
+				t.Fatal("fixture did not retain actual pending routing", route)
+			}
+			input <- Work{ID: "next", Goal: "next", Assignee: "b"}
+			admission := collabReceive(t, h.Admissions())
+			if !admission.Admitted {
+				t.Fatalf("%s Delivery rejected next legacy work after published native outcome with pending routing: %v", mode, admission.Err)
+			}
+			if mode == "nil" {
+				next := collabReceive(t, sessions)
+				if next.request.WorkID != "next" || next.request.TaskID == source.request.TaskID {
+					t.Fatal(next)
+				}
+				if deliveryWork(t, h, "source").Settled {
+					t.Fatal("next legacy activation discarded pending routing")
+				}
+				close(next.finish)
+				collabReceive(t, h.Outcomes())
+			} else {
+				snapshot := h.Snapshot().Delivery
+				if snapshot.Active != 1 || snapshot.Pending != 1 || deliveryWork(t, h, "next").ActivationSequence != 0 {
+					t.Fatal("configured work did not retain full-settlement token", snapshot)
+				}
+				input <- Work{ID: "saturated", Goal: "saturated", Assignee: "b"}
+				rejected := collabReceive(t, h.Admissions())
+				if rejected.Admitted || !errors.Is(rejected.Err, ErrWorkLimit) {
+					t.Fatal("configured pending bound did not saturate", rejected)
+				}
+			}
+			// Closing intake must still wait for the original route's real task, even
+			// though the nil-mode native admission quota has already been released.
+			close(input)
+			decisions <- peerDecisionFor(proposal, "approve", "approve")
+			recipient := collabReceive(t, sessions)
+			if recipient.request.WorkID != "source" || recipient.request.Participant != "b" {
+				t.Fatal(recipient)
+			}
+			if deliveryWork(t, h, "source").Settled {
+				t.Fatal("routing task was treated as already settled")
+			}
+			select {
+			case <-h.Done():
+				t.Fatal("completion discarded a live route")
+			default:
+			}
+			close(recipient.finish)
+			if mode != "nil" {
+				next := collabReceive(t, sessions)
+				if next.request.WorkID != "next" {
+					t.Fatal(next)
+				}
+				close(next.finish)
+				collabReceive(t, h.Outcomes())
+			}
+			collabDone(t, h.Done())
+			snapshot := h.Snapshot()
+			if snapshot.Delivery.Active != 0 || snapshot.Delivery.Pending != 0 || snapshot.Delivery.OutstandingIntents != 0 || len(snapshot.Work) != 2 {
+				t.Fatal(snapshot.Delivery)
+			}
+			for _, work := range snapshot.Delivery.Work {
+				if !work.Settled {
+					t.Fatal(work)
+				}
+			}
+			if len(o.Ledger().Entries()) != 3 {
+				t.Fatal("native/route accounting not recorded once", o.Ledger().Entries())
+			}
+			h.mu.Lock()
+			active, nativeActive := h.active, h.nativeActive
+			h.mu.Unlock()
+			if active != 0 || nativeActive != 0 {
+				t.Fatal("full-settlement counters did not release exactly once", active, nativeActive)
+			}
+		})
 	}
 }

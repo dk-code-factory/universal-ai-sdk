@@ -518,7 +518,11 @@ remains pending. With configured delivery, `MaxPending` separately bounds admitt
 work waiting for activation, and `MaxWork` bounds retained history. `MaxActive`
 cannot exceed `MaxPending`; FIFO accepts only zero or one. Snapshots expose active,
 pending and outstanding intent counts. Nil delivery retains the existing
-`MaxPending` unfinished-work bound.
+`MaxPending` admission bound: legacy work releases that quota when its original
+native outcome is published, while assigned work requires host-authoritative
+settlement. With nil delivery, pending routes still appear in active recovery
+lifetimes and must settle before shutdown, but do not delay new legacy activation;
+`MaxActive` applies only to configured delivery.
 
 Configured delivery rotates ready WorkIDs for each exact SDK instance, retaining
 FIFO order within each work. At most one submitting or accepted unsettled native
@@ -534,11 +538,12 @@ turns use this common dispatcher with their original correlation and deadlines.
 `MaxIntents` and `MaxIntentBytes` bound configured outstanding native intents and
 their content (defaults 4096 and 16 MiB). Exhaustion fails with `ErrWorkLimit`,
 stops intake, cancels obligations and retains terminal recovery records. Original
-admission deadlines include FIFO and ready-queue waits. Cancellation before native
-acceptance creates no task or ledger entry; accepted tasks preserve the existing
-once-only accounting, including known no-model spending under a spending policy
-and unknown incurred usage. Cancellation invalidates ready intents but holds an
-active token until real accepted work settles. Input closure drains pending work;
+admission deadlines include FIFO and ready-queue waits. Cancellation observed by
+the dispatcher before submission creates no task or ledger entry. Cancellation
+can race with controller acceptance after that check; an accepted task still
+settles and records accounting once, including known no-model spending under a
+spending policy and unknown incurred usage. Cancellation invalidates ready intents
+but holds an active token until real accepted work settles. Input closure drains pending work;
 Close, overflow and external instance closure cancel it. Borrowed agents remain
 caller-owned, and SDK shutdown never waits for output consumers. Native privileged
 collaboration calls retain the documented provider-origin restrictions.

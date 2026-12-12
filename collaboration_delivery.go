@@ -54,6 +54,9 @@ type WorkDeliveryRecord struct {
 	Settled                               bool
 	Err                                   error
 }
+
+// WorkDeliverySnapshot retains full delivery lifetimes in Active even with nil
+// delivery configuration. MaxActive limits activation only when Configured is true.
 type WorkDeliverySnapshot struct {
 	Configured                                                     bool
 	Mode                                                           WorkDeliveryMode
@@ -124,7 +127,20 @@ func (h *Collaboration) deliveryPendingLocked() int {
 }
 func (h *Collaboration) deliveryFullLocked() bool {
 	if !h.deliveryConfigured {
-		return h.active >= h.options.MaxPending
+		// Legacy admission capacity ends at the original native outcome. Routing
+		// still holds the separate full-settlement lifetime used by recovery and
+		// shutdown. Assigned work retains its host-authoritative settlement bound.
+		unfinished := 0
+		for _, w := range h.work {
+			if w.assigned != nil {
+				if !w.assigned.row.Settled {
+					unfinished++
+				}
+			} else if w.row.Outcome == nil {
+				unfinished++
+			}
+		}
+		return unfinished >= h.options.MaxPending
 	}
 	return h.deliveryPendingLocked() >= h.options.MaxPending
 }
@@ -173,7 +189,7 @@ func (h *Collaboration) advanceDeliveryLocked() {
 		}
 	}
 	for _, w := range h.work {
-		if h.deliveryActive >= h.options.Delivery.MaxActive {
+		if h.deliveryConfigured && h.deliveryActive >= h.options.Delivery.MaxActive {
 			break
 		}
 		if w.delivery.Phase != "pending" {

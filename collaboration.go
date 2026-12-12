@@ -587,7 +587,7 @@ func (h *Collaboration) admit(proposal Work) {
 	if err == nil && strings.TrimSpace(proposal.Goal) == "" {
 		err = errors.New("work goal cannot be empty")
 	}
-	if err == nil && len(proposal.Goal) > h.options.Delivery.MaxIntentBytes {
+	if err == nil && h.deliveryConfigured && len(proposal.Goal) > h.options.Delivery.MaxIntentBytes {
 		err = ErrWorkLimit
 	}
 	if err == nil && lease == nil {
