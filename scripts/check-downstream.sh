@@ -11,6 +11,7 @@ cat > main.go <<'GO'
 package main
 import (
  "context"
+ "encoding/json"
  "errors"
  "time"
  agents "github.com/dkropachev/universal-ai-sdk"
@@ -97,6 +98,18 @@ func main(){
  child,receipt,err:=forks.Fork(ctx,source,agents.NativeForkOptions{SourceAgentID:source.Status().AgentID,Authorize:func(context.Context,agents.NativeForkAuthorization)(bool,error){return true,nil}});if err!=nil{panic(err)};defer closeWithin(cancel,child.Close)
  if receipt.State!=agents.ForkCreated||child.DetailedStatus().SourceAgentID!=source.Status().AgentID||child.Status().AgentID==source.Status().AgentID{panic("invalid fork identity")}
  if _,err:=child.Message(ctx,"forked work");err!=nil{panic(err)};if err:=child.Wait(ctx);err!=nil{panic(err)}
+ participantCtx,participantCancel:=context.WithCancel(context.Background())
+ participants,err:=agents.NewCollaboration(participantCtx,agents.CollaborationOptions{Peers:&agents.PeerOptions{},Coordinator:&agents.CoordinatorOptions{},Participants:&agents.ParticipantOptions{MetadataVisibility:map[string]agents.ParticipantVisibility{"status":{Self:true,Coordinator:true}},SelfUpdates:map[string]agents.RestrictedSelfUpdatePolicy{"builder":{Keys:[]string{"status"},MaxUses:2,MaxValueBytes:128,MaxLifetime:time.Minute}}}})
+ if err!=nil{panic(err)}
+ defer closeWithin(participantCancel,func()error{err:=participants.Close();if errors.Is(err,context.Canceled){return nil};return err})
+ if _,err:=participants.CoordinatorView();err!=nil{panic(err)}
+ if participants.Snapshot().ParticipantPolicy==nil{panic("participant recovery unavailable")}
+ if _,err:=agents.NewCollaborationBridge(agents.CollaborationParticipantOperation());err!=nil{panic(err)}
+ _=agents.CoordinatorEffects{Patches:[]agents.ParticipantPatch{{Participant:"builder",Set:map[string]string{"status":"ready"}}},Access:[]agents.HostAccessRequest{{Participant:"builder",Operation:"read",Resource:"document:one",Actions:[]string{"read"},ExpiresAt:time.Now().Add(time.Second)}},SelfUpdates:[]agents.SelfUpdateAuthorization{{Participant:"builder",Keys:[]string{"status"},MaxUses:1,ExpiresAt:time.Now().Add(time.Second)}}}
+ if !errors.Is(agents.CheckCollaborationAccess(context.Background()),agents.ErrHostAccess){panic("access accepted an untrusted context")}
+ scoped,err:=agents.ScopedCollaborationOperation(agents.CollaborationOperation{Name:"read",InputSchema:map[string]any{"type":"object"},Execute:func(context.Context,agents.CollaborationInvocation,json.RawMessage)(any,error){return "read",nil}},agents.HostAccessScope{Resource:"document:one",Action:"read"})
+ if err!=nil{panic(err)}
+ if _,err:=agents.NewCollaborationBridge(scoped);err!=nil{panic(err)}
  _=agents.Task{"builder","positional compatibility"}
 }
 GO

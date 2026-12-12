@@ -43,6 +43,7 @@ type CollaborationOperation struct {
 	Description string
 	InputSchema map[string]any
 	Execute     func(context.Context, CollaborationInvocation, json.RawMessage) (any, error)
+	scope       *HostAccessScope
 }
 
 // CollaborationInvocation is SDK-owned sender attribution, never read from model
@@ -314,6 +315,7 @@ func (h *Collaboration) SetToolGrants(participant string, operations ...string) 
 		}
 		grants[name] = true
 	}
+	h.participantRevokeLeaseLocked(lease)
 	state.grantCancel()
 	state.grantRevision++
 	state.grants = grants
@@ -386,6 +388,18 @@ func (b *CollaborationToolBinding) execute(ctx context.Context, input json.RawMe
 	stop := context.AfterFunc(state.grantContext, cancel)
 	// The state lock defines operation admission. Never call host code here.
 	c.mu.Unlock()
+	if definition.definition.scope != nil {
+		grant, err := h.participantAccessLocked(invocation, operation, *definition.definition.scope)
+		if err != nil {
+			h.mu.Unlock()
+			cancel()
+			stop()
+			return nil, err
+		}
+		callCtx = context.WithValue(callCtx, participantAccessKey{}, participantAccessExecution{grant: grant, invocation: invocation, operation: operation, scope: *definition.definition.scope})
+		grantStop := context.AfterFunc(grant.context, cancel)
+		defer grantStop()
+	}
 	h.mu.Unlock()
 	defer cancel()
 	defer stop()
