@@ -2,7 +2,23 @@
 
 `Agent.Interrupt(ctx)` requests a graceful stop of its current message. For a borrowed agent, use `Collaboration.Interrupt(ctx, workID)` instead: direct Agent control returns `ErrAgentLeased`, and the collaboration method targets only that admitted work item. Neither call closes the Agent or stops collaboration admission. Calls use the earlier of the caller deadline and five seconds. Custom optional backends must honor their context.
 
-Check `agent.Capabilities().Lookup(FeatureInterrupt)` before native work: both `SupportSupported` and `AvailabilityAvailable` are required. Missing optional backend operations and reviewed unsupported mappings return `ErrUnsupportedFeature`. Unknown or unavailable runtime availability returns `ErrUnavailable`. These rejections do not cancel the active message. An idle or already-settled target is unavailable. Competing active interruption requests return `ErrOwnershipConflict`.
+Before native work, read cached capabilities and require both supported and available interruption:
+
+```go
+snapshot, err := agent.Capabilities()
+if err != nil {
+    return err
+}
+interrupt := snapshot.Lookup(agents.FeatureInterrupt)
+if interrupt.Support == agents.SupportUnsupported {
+    return agents.ErrUnsupportedFeature
+}
+if interrupt.Support != agents.SupportSupported || interrupt.Availability != agents.AvailabilityAvailable {
+    return agents.ErrUnavailable
+}
+```
+
+Missing optional backend operations and reviewed unsupported mappings return `ErrUnsupportedFeature`. Unknown or unavailable runtime availability returns `ErrUnavailable`. These rejections do not cancel the active message. An idle or already-settled target is unavailable. Competing active interruption requests return `ErrOwnershipConflict`.
 
 With peer routing enabled, `Collaboration.Interrupt(ctx, workID)` still targets the original admitted work's TaskHandle. Approved peer deliveries have separate task identities and continue under their existing routing policy and deadlines. Repeating a control for settled source work returns `ErrUnavailable`; it cannot select a peer turn that shares the WorkID. Pending peer activity continues to retain participant leases. Use collaboration stop to cancel the room's unfinished work and peer deliveries.
 
