@@ -24,7 +24,11 @@ func TestReviewedCapabilitiesPureAndOwned(t *testing.T) {
 				t.Fatal(c)
 			}
 		}
-		if s.Lookup(FeatureInterrupt).Support != SupportUnsupported || s.Lookup("future").Support != SupportUnknown {
+		wantInterrupt := SupportUnsupported
+		if p == Codex {
+			wantInterrupt = SupportSupported
+		}
+		if s.Lookup(FeatureInterrupt).Support != wantInterrupt || s.Lookup("future").Support != SupportUnknown {
 			t.Fatal(s)
 		}
 		s.Features[0].Support = SupportUnknown

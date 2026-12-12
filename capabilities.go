@@ -106,7 +106,9 @@ func ReviewedCapabilities(p Provider) (CapabilitySnapshot, error) {
 			supported = p == Antigravity
 		case FeatureStructuredOutput, FeatureQuestions:
 			supported = p != Antigravity
-		case FeatureInterrupt, FeatureFork, FeatureResume, FeatureWorkspaceIsolation:
+		case FeatureInterrupt:
+			supported = p == Codex
+		case FeatureFork, FeatureResume, FeatureWorkspaceIsolation:
 			supported = false
 		}
 		support := SupportSupported
@@ -145,7 +147,21 @@ func (a *Agent) Capabilities() (CapabilitySnapshot, error) {
 		return CapabilitySnapshot{}, ErrClosed
 	}
 	if b, ok := c.team.backend.(BackendCapabilities); ok {
-		return b.Capabilities(c.id)
+		snapshot, err := b.Capabilities(c.id)
+		c.mu.Lock()
+		lost := c.interruptLost
+		c.mu.Unlock()
+		if lost {
+			snapshot = cloneCapabilities(snapshot)
+			snapshot.State = "lost"
+			for i := range snapshot.Features {
+				if snapshot.Features[i].Support == SupportSupported {
+					snapshot.Features[i].Availability = AvailabilityUnavailable
+					snapshot.Features[i].RuntimeEvidence = "interruption left conversation uncertain"
+				}
+			}
+		}
+		return snapshot, err
 	}
 	return CapabilitySnapshot{Provider: c.config.Provider, State: "unknown"}, nil
 }

@@ -227,6 +227,10 @@ func (r *SDKRuntime) Start(ctx context.Context, request Request) (err error) {
 		return err
 	}
 	n.router.setRoot(n.conversation)
+	if request.Agent.Provider == Codex {
+		available := true
+		n.observeCapability(FeatureInterrupt, &available, "initialized pinned Codex turn/interrupt and correlated turn/completed contract")
+	}
 	n.capabilityState("initialized")
 	r.agents[request.AgentID] = n
 	return nil
@@ -239,6 +243,13 @@ func (r *SDKRuntime) Run(ctx context.Context, request Request, emit func(Event))
 		return Response{}, &Error{Kind: ErrUnavailable, Operation: "run"}
 	}
 	n.gate.Lock()
+	var turnScope *nativeTurnScope
+	// Publish completion after cleanup and releasing the native serialization gate.
+	defer func() {
+		if turnScope != nil {
+			close(turnScope.runDone)
+		}
+	}()
 	defer n.gate.Unlock()
 	if n.failed {
 		return Response{}, &Error{Kind: ErrConversationLost, Provider: n.config.Provider, Operation: "run"}
@@ -282,11 +293,14 @@ func (r *SDKRuntime) Run(ctx context.Context, request Request, emit func(Event))
 	}
 	callbackCtx, cancelCallbacks := context.WithCancel(runCtx)
 	defer cancelCallbacks()
-	turnScope, err := n.router.begin(request)
+	turnScope, err = n.router.begin(request)
 	if err != nil {
 		return Response{}, nativeFailure(n.config.Provider, "run", err)
 	}
 	defer n.router.end(turnScope)
+	n.router.mu.Lock()
+	turnScope.cancel = cancel
+	n.router.mu.Unlock()
 	n.tools.begin(callbackCtx, emit)
 	n.conn.beginMessageCallbacks(callbackCtx)
 	defer func() { n.conn.endMessageCallbacks(callbackCtx); n.tools.end() }()
@@ -308,19 +322,25 @@ func (r *SDKRuntime) Run(ctx context.Context, request Request, emit func(Event))
 	n.tools.end()
 	if delivery != nil {
 		// Native failure must also release completion from a blocked callback.
-		if err != nil {
+		if err != nil && err != errSettledInterrupt {
 			cancel()
 		}
-		err = errors.Join(err, delivery.finish())
+		if deliveryErr := delivery.finish(); deliveryErr != nil {
+			err = errors.Join(err, deliveryErr)
+		}
 	}
 	if ctx.Err() != nil {
 		err = errors.Join(err, ctx.Err())
 	}
-	if err != nil {
+	err, reusableInterrupt := n.interruptSettlement(runCtx, turnScope, err)
+	if err != nil && !reusableInterrupt {
 		n.failed = true
 		n.capabilityState("lost")
 		n.conn.close()
 	}
+	n.router.mu.Lock()
+	turnScope.reusable = (err == nil || reusableInterrupt) && ctx.Err() == nil && n.conn.ctx.Err() == nil
+	n.router.mu.Unlock()
 	return response, nativeFailure(n.config.Provider, "run", err)
 }
 func (r *SDKRuntime) CloseAgent(ctx context.Context, id string) error {

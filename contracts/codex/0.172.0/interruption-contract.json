@@ -1,0 +1,27 @@
+{
+  "version": "0.172.0",
+  "source": "codex app-server generate-json-schema from the checksum-pinned official release",
+  "methods": {
+    "turn/interrupt": {
+      "params": "TurnInterruptParams.json",
+      "response": "TurnInterruptResponse.json",
+      "acknowledgement": "Empty success response establishes request acceptance only; never reusable settlement."
+    },
+    "turn/completed": {
+      "notification": "TurnCompletedNotification.json",
+      "settlement": "Match exact private threadId and turn.id. Only interrupted/completed terminal status plus the original Run return and successful interrupt request permit reuse. Failed, malformed, wrong/missing IDs, EOF or timeout remain uncertain."
+    }
+  },
+  "schemaSha256": {
+    "TurnInterruptParams.json": "6dff382dae73d1dbc58406ed045605f647e7a49660e2540fbd2c6c24d60c5f2b",
+    "TurnInterruptResponse.json": "531de6be06fe979b5963f249bab82498a175e614bf65ac12fb2e849dfe60bcf1",
+    "TurnCompletedNotification.json": "2396e8b74110357fc1186f4d8299e0104ecc88cd9819f47dd3fd094ee5b25f2e"
+  },
+  "exclusions": [
+    "Immediate interruption",
+    "Tool rollback",
+    "Background child termination",
+    "Automatic replay or replacement",
+    "Claude UUID-less or ACP interruption without a verified reusable-settlement mapping"
+  ]
+}
