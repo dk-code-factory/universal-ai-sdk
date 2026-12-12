@@ -89,7 +89,8 @@ type PeerDelivery struct {
 	Correlation
 	ID, ProposalID, AgentID, Sender, SenderAgentID, SenderTaskID string
 	Content, State, Mode, TaskID                                 string
-	Purpose                                                      string // empty for peer delivery; repair for host revision guidance
+	Purpose                                                      string             // empty for peer delivery; repair for host revision guidance
+	Repair                                                       *CoordinatorRepair // SDK lineage for repair guidance only
 	Outcome                                                      Outcome
 }
 
@@ -206,7 +207,7 @@ func CollaborationPeerOperation() CollaborationOperation {
 		h := stamp.membership.handle
 		h.mu.Lock()
 		defer h.mu.Unlock()
-		if err := h.peerInvocationLocked(ctx, inv, stamp); err != nil {
+		if err := h.collaborationInvocationLocked(ctx, inv, stamp, "peer"); err != nil {
 			return nil, err
 		}
 		if args.Action == "receive" {
@@ -326,7 +327,7 @@ func (h *Collaboration) peerRevisionLocked() PeerRevision {
 	revision.Grants = hex.EncodeToString(hash.Sum(nil))
 	return revision
 }
-func (h *Collaboration) peerInvocationLocked(ctx context.Context, inv CollaborationInvocation, stamp collaborationExecution) error {
+func (h *Collaboration) collaborationInvocationLocked(ctx context.Context, inv CollaborationInvocation, stamp collaborationExecution, operation string) error {
 	if h.peers == nil {
 		return errors.New("peer routing is disabled")
 	}
@@ -344,7 +345,7 @@ func (h *Collaboration) peerInvocationLocked(ctx context.Context, inv Collaborat
 	defer c.mu.Unlock()
 	lease := stamp.membership
 	state := c.collaborationTools
-	if c.closed || c.running == nil || c.running.id != inv.TaskID || c.running.ctx.Err() != nil || c.membership != lease || h.leases[inv.Participant] != lease || lease.context.Err() != nil || state == nil || !state.grants["peer"] || state.grantRevision != inv.GrantRevision || lease.revision != inv.MembershipRevision || c.id != inv.AgentID || stamp.correlation != inv.Correlation || inv.CollaborationID != h.id {
+	if c.closed || c.running == nil || c.running.id != inv.TaskID || c.running.ctx.Err() != nil || c.membership != lease || h.leases[inv.Participant] != lease || lease.context.Err() != nil || state == nil || !state.grants[operation] || state.grantRevision != inv.GrantRevision || lease.revision != inv.MembershipRevision || c.id != inv.AgentID || stamp.correlation != inv.Correlation || inv.CollaborationID != h.id {
 		return ErrCollaborationTools
 	}
 	if len(inv.WorkID) > 256 || !peerName(inv.Participant) {
@@ -490,6 +491,10 @@ func copyPeerDecisionResult(r PeerDecisionResult) PeerDecisionResult {
 	return r
 }
 func copyPeerDelivery(d PeerDelivery) PeerDelivery {
+	if d.Repair != nil {
+		repair := *d.Repair
+		d.Repair = &repair
+	}
 	d.Outcome.Result = copyResult(d.Outcome.Result)
 	return d
 }
@@ -661,6 +666,9 @@ func (h *Collaboration) peerApplyLocked(route *peerRoute, plan peerCommitPlan) {
 		delivery := &peerDelivery{lease: lease, claimed: make(chan struct{}), row: PeerDelivery{Correlation: Correlation{CollaborationID: h.id, WorkID: proposal.WorkID, Participant: aliases[i]}, ID: newID(), ProposalID: proposal.ProposalID, AgentID: lease.agent.c.id, Sender: proposal.Participant, SenderAgentID: proposal.AgentID, SenderTaskID: proposal.TaskID, Content: content, State: "approved"}}
 		if route.repairWaiting {
 			delivery.row.Purpose = "repair"
+			r := h.coordinator.byProposal[proposal.ProposalID]
+			req := r.row.Request
+			delivery.row.Repair = &CoordinatorRepair{RequestID: req.ID, RootID: req.RootID, ParentID: req.ParentID, Attempt: req.Attempt, Deadline: r.deadline, RootDeadline: req.RootDeadline}
 		}
 		route.deliveries = append(route.deliveries, delivery)
 		go h.peerDeliver(route, delivery)

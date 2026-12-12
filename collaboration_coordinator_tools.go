@@ -46,7 +46,7 @@ func CollaborationCoordinatorOperation() CollaborationOperation {
 		if h.coordinator == nil {
 			return nil, ErrUnsupportedFeature
 		}
-		if err := h.peerInvocationLocked(ctx, inv, stamp); err != nil {
+		if err := h.collaborationInvocationLocked(ctx, inv, stamp, "coordinate"); err != nil {
 			return nil, err
 		}
 		if !coordinatorEffectsBounded(args.Effects, h.coordinator.options) || len(input) > h.coordinator.options.MaxBytes {

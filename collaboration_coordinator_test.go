@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"reflect"
 	"runtime"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -474,10 +475,13 @@ func TestCoordinatorRepairNativeBoundaryAndLineage(t *testing.T) {
 		t.Fatal(repairTurn.request)
 	}
 	var delivery PeerDelivery
-	if err := json.Unmarshal([]byte(repairTurn.request.Prompt), &delivery); err != nil || delivery.Content != guidance.Guidance {
+	if err := json.Unmarshal([]byte(repairTurn.request.Prompt), &delivery); err != nil || delivery.Content != guidance.Guidance || delivery.Purpose != "repair" || delivery.Repair == nil {
 		t.Fatal(delivery, err)
 	}
-	repaired, err := coordinateCall(t, repairTurn, map[string]any{"action": "repair", "key": "repaired", "request": root.ID, "content": "repaired evidence", "recipients": []string{"b"}})
+	if delivery.Repair.RequestID != root.ID || delivery.Repair.RootID != root.RootID || delivery.Repair.ParentID != root.ParentID || delivery.Repair.Attempt != root.Attempt || !delivery.Repair.RootDeadline.Equal(root.RootDeadline) || delivery.Repair.Deadline.After(root.RootDeadline) {
+		t.Fatal("delivered repair correlation lost lineage", delivery.Repair)
+	}
+	repaired, err := coordinateCall(t, repairTurn, map[string]any{"action": "repair", "key": "repaired", "request": delivery.Repair.RequestID, "content": "repaired evidence", "recipients": []string{"b"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -514,6 +518,7 @@ func TestCoordinatorRepairToolBoundaryLimitsAndTimeout(t *testing.T) {
 	s := f.start(t, "bounded-repair", "a")
 	peerPropose(t, s, "root", "b")
 	root := collabReceive(t, f.h.CoordinatorRequests())
+	clock.Advance(500 * time.Millisecond)
 	d := coordinatorDecisionFor(root, "revise", "revise")
 	d.Guidance = "bounded guidance"
 	f.decisions <- d
@@ -525,10 +530,19 @@ func TestCoordinatorRepairToolBoundaryLimitsAndTimeout(t *testing.T) {
 		return len(routes[0].Deliveries) == 1 && routes[0].Deliveries[0].State == "waiting"
 	})
 	inbox, err := peerCall(t, s, map[string]any{"action": "receive"})
-	if err != nil || len(inbox.Deliveries) != 1 || inbox.Deliveries[0].Content != d.Guidance {
+	if err != nil || len(inbox.Deliveries) != 1 || inbox.Deliveries[0].Content != d.Guidance || inbox.Deliveries[0].Repair == nil {
 		t.Fatal(inbox, err)
 	}
-	if _, err = coordinateCall(t, s, map[string]any{"action": "repair", "key": "child", "request": root.ID, "content": "corrected", "recipients": []string{"b"}}); err != nil {
+	descriptor := *inbox.Deliveries[0].Repair
+	if descriptor.RequestID != root.ID || descriptor.RootID != root.RootID || descriptor.ParentID != root.ParentID || descriptor.Attempt != root.Attempt || !descriptor.RootDeadline.Equal(root.RootDeadline) || !descriptor.Deadline.Equal(clock.Now().Add(time.Second)) {
+		t.Fatal("inbox lost exact repair correlation or current wait deadline", descriptor)
+	}
+	inbox.Deliveries[0].Repair.RootID = "caller mutation"
+	retained := f.h.Snapshot().Peers.Routes[0].Deliveries[0].Repair
+	if retained.RootID != descriptor.RootID {
+		t.Fatal("guidance descriptor aliases retained state", retained)
+	}
+	if _, err = coordinateCall(t, s, map[string]any{"action": "repair", "key": "child", "request": inbox.Deliveries[0].Repair.RequestID, "content": "corrected", "recipients": []string{"b"}}); err != nil {
 		t.Fatal(err)
 	}
 	child := collabReceive(t, f.h.CoordinatorRequests())
@@ -794,7 +808,7 @@ func TestCoordinatorPendingRepairExpirationWaitsForActualSettlement(t *testing.T
 		t.Fatal("close preceded repair settlement", snap)
 	}
 }
-func TestCoordinatorRepairDuplicateAndWrongAuthor(t *testing.T) {
+func TestCoordinatorRepairDuplicateAndUnknownRequest(t *testing.T) {
 	f := newCoordinatorFixture(t, false, nil)
 	s := f.start(t, "retry-repair", "a")
 	peerPropose(t, s, "root", "b")
@@ -805,7 +819,15 @@ func TestCoordinatorRepairDuplicateAndWrongAuthor(t *testing.T) {
 	if r := coordinatorResultFor(t, f.h, d.ID); !r.Applied {
 		t.Fatal(r)
 	}
-	args := map[string]any{"action": "repair", "key": "same", "request": root.ID, "content": "new", "recipients": []string{"b"}}
+	collabEventually(t, func() bool {
+		routes := f.h.Snapshot().Peers.Routes
+		return len(routes[0].Deliveries) == 1 && routes[0].Deliveries[0].State == "waiting"
+	})
+	inbox, err := peerCall(t, s, map[string]any{"action": "receive"})
+	if err != nil || len(inbox.Deliveries) != 1 || inbox.Deliveries[0].Repair == nil {
+		t.Fatal(inbox, err)
+	}
+	args := map[string]any{"action": "repair", "key": "same", "request": inbox.Deliveries[0].Repair.RequestID, "content": "new", "recipients": []string{"b"}}
 	first, err := coordinateCall(t, s, args)
 	if err != nil {
 		t.Fatal(err)
@@ -896,7 +918,11 @@ func TestCoordinatorSnapshotSizingDoesNotInvokeHostErrorCode(t *testing.T) {
 		t.Fatal(r)
 	}
 	repair := collabReceive(t, f.sessions)
-	if _, err := coordinateCall(t, repair, map[string]any{"action": "repair", "key": "child", "request": root.ID, "content": "corrected", "recipients": []string{"b"}}); err != nil {
+	var delivery PeerDelivery
+	if err := json.Unmarshal([]byte(repair.request.Prompt), &delivery); err != nil || delivery.Repair == nil {
+		t.Fatal(delivery, err)
+	}
+	if _, err := coordinateCall(t, repair, map[string]any{"action": "repair", "key": "child", "request": delivery.Repair.RequestID, "content": "corrected", "recipients": []string{"b"}}); err != nil {
 		t.Fatal(err)
 	}
 	child := collabReceive(t, f.h.CoordinatorRequests())
@@ -1052,4 +1078,187 @@ func TestCoordinatorOriginalRejectedSubmissionPublishesReady(t *testing.T) {
 	}
 	delete(f.h.byID, "rejected")
 	f.h.mu.Unlock()
+}
+
+func TestCoordinatorRepairRejectsDifferentSDKAuthor(t *testing.T) {
+	f := newCoordinatorFixture(t, false, nil)
+	source := f.start(t, "author-work", "a")
+	peerPropose(t, source, "root", "b")
+	root := collabReceive(t, f.h.CoordinatorRequests())
+	finishPeerSession(source)
+	collabReceive(t, f.h.Outcomes())
+	other := f.start(t, "other-work", "b")
+	d := coordinatorDecisionFor(root, "guidance", "revise")
+	d.Guidance = "repair as original author"
+	f.decisions <- d
+	if r := coordinatorResultFor(t, f.h, d.ID); !r.Applied {
+		t.Fatal(r)
+	}
+	// This is a real current SDK invocation from another attached author,
+	// using an existing live repair request rather than an unknown label.
+	before := f.h.Snapshot()
+	args := map[string]any{"action": "repair", "key": "attempt", "request": root.ID, "content": "corrected", "recipients": []string{"b"}}
+	if _, err := coordinateCall(t, other, args); !errors.Is(err, ErrCoordinatorRepair) {
+		t.Fatal("different author used original repair capability", err)
+	}
+	after := f.h.Snapshot()
+	if len(after.Coordinator.Records) != len(before.Coordinator.Records) || after.Coordinator.Records[0].State != "repair" {
+		t.Fatal("wrong author changed repair lineage", after.Coordinator)
+	}
+	finishPeerSession(other)
+	collabReceive(t, f.h.Outcomes())
+	original := collabReceive(t, f.sessions)
+	var delivery PeerDelivery
+	if err := json.Unmarshal([]byte(original.request.Prompt), &delivery); err != nil || delivery.Repair == nil || original.request.AgentID != source.request.AgentID {
+		t.Fatal(original.request, delivery, err)
+	}
+	args["request"] = delivery.Repair.RequestID
+	if _, err := coordinateCall(t, original, args); err != nil {
+		t.Fatal("negative control: original author could not repair", err)
+	}
+	child := collabReceive(t, f.h.CoordinatorRequests())
+	if child.ParentID != delivery.Repair.RequestID || child.Proposal.AgentID != source.request.AgentID || child.Proposal.AgentID == other.request.AgentID {
+		t.Fatal("repair author was restamped", child)
+	}
+}
+
+func TestCoordinatorStateUsesIndependentCurrentGrant(t *testing.T) {
+	for _, prebound := range []bool{false, true} {
+		t.Run(fmt.Sprint(prebound), func(t *testing.T) {
+			f := newCoordinatorFixture(t, prebound, nil)
+			s := f.start(t, "independent-grant", "a")
+			if err := f.h.SetToolGrants("a", "coordinate"); err != nil {
+				t.Fatal(err)
+			}
+			effects := CoordinatorEffects{Metadata: []CoordinatorMetadata{{Participant: "a", Values: map[string]string{"role": "state-only"}}}}
+			if _, err := coordinateCall(t, s, map[string]any{"action": "state", "key": "first", "effects": effects}); err != nil {
+				t.Fatal("coordinate grant depended on peer permission", err)
+			}
+			req := collabReceive(t, f.h.CoordinatorRequests())
+			if _, err := peerCall(t, s, map[string]any{"action": "receive"}); !errors.Is(err, ErrCollaborationTools) {
+				t.Fatal("peer used unrelated coordinate grant", err)
+			}
+			inv := CollaborationInvocation{Correlation: s.request.Correlation, AgentID: s.request.AgentID, TaskID: s.request.TaskID, MembershipRevision: req.Proposal.MembershipRevision, GrantRevision: req.Proposal.GrantRevision}
+			if err := f.h.SetToolGrants("a", "coordinate"); err != nil {
+				t.Fatal(err)
+			}
+			// Even the fixed handler rechecks the original operation admission's
+			// exact grant revision; payload IDs cannot refresh that authority.
+			raw, _ := json.Marshal(map[string]any{"action": "state", "key": "stale", "effects": effects})
+			if _, err := CollaborationCoordinatorOperation().Execute(s.ctx, inv, raw); !errors.Is(err, ErrCollaborationTools) {
+				t.Fatal("stale coordinate invocation accepted", err)
+			}
+			d := coordinatorDecisionFor(req, "stale", "update")
+			d.Effects = effects
+			before := f.h.Snapshot()
+			f.decisions <- d
+			// Grant cancellation and final revision validation may win in either
+			// order. Both must reject without changing any approved state.
+			if r := coordinatorResultFor(t, f.h, d.ID); r.Applied || r.Err == nil {
+				t.Fatal("stale grant decision applied", r)
+			}
+			assertCoordinatorUnchanged(t, before, f.h.Snapshot())
+			if _, err := coordinateCall(t, s, map[string]any{"action": "state", "key": "current", "effects": effects}); err != nil {
+				t.Fatal(err)
+			}
+			current := collabReceive(t, f.h.CoordinatorRequests())
+			d = coordinatorDecisionFor(current, "current", "update")
+			d.Effects = effects
+			f.decisions <- d
+			if r := coordinatorResultFor(t, f.h, d.ID); !r.Applied {
+				t.Fatal("current independently granted state failed", r)
+			}
+		})
+	}
+}
+
+func TestCoordinatorConflictingRetryRespectsValidatorHistoryReservation(t *testing.T) {
+	entered := make(chan struct{}, 1)
+	f := newCoordinatorFixture(t, false, func(o *CoordinatorOptions) {
+		o.MaxDecisions = 2
+		o.ValidateGrants = func(ctx context.Context, _ CoordinatorRequest, _ CoordinatorDecision) error {
+			entered <- struct{}{}
+			<-ctx.Done()
+			return ctx.Err()
+		}
+	})
+	s := f.start(t, "reserved-history", "a")
+	peerPropose(t, s, "first", "b")
+	first := collabReceive(t, f.h.CoordinatorRequests())
+	completed := coordinatorDecisionFor(first, "completed", "reject")
+	f.decisions <- completed
+	if r := coordinatorResultFor(t, f.h, completed.ID); !r.Applied {
+		t.Fatal(r)
+	}
+	peerPropose(t, s, "second", "b")
+	second := collabReceive(t, f.h.CoordinatorRequests())
+	pending := coordinatorDecisionFor(second, "pending", "accept")
+	pending.Effects.Grants = []CoordinatorGrant{{Participant: "b", Operations: []string{"peer"}}}
+	f.decisions <- pending
+	collabReceive(t, entered)
+	completed.Reason = "changed retry while the last slot is reserved"
+	f.decisions <- completed
+	collabDone(t, f.h.Done())
+	snap := f.h.Snapshot()
+	if !errors.Is(snap.Err, ErrCollaborationOverflow) || len(snap.Coordinator.Decisions) != 2 {
+		t.Fatal("decision history exceeded reservation bound", snap.Coordinator, snap.Err)
+	}
+	if snap.Coordinator.Decisions[0].Decision.ID != "completed" || snap.Coordinator.Decisions[1].Decision.ID != "pending" || snap.Coordinator.Decisions[1].Applied {
+		t.Fatal("reserved terminal results were lost", snap.Coordinator.Decisions)
+	}
+	if len(snap.Coordinator.Records[0].Decisions) != 1 || len(snap.Coordinator.Records[1].Decisions) != 1 {
+		t.Fatal("per-request history retained overflow retry", snap.Coordinator.Records)
+	}
+}
+
+func TestCoordinatorUnavailableDiagnosticMatchesState(t *testing.T) {
+	for _, mode := range []string{"work-stopped", "admission-stopped", "input-closed"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newCoordinatorFixture(t, false, nil)
+			s := f.start(t, "diagnostic", "a")
+			switch mode {
+			case "work-stopped":
+				peerPropose(t, s, "stop", "b")
+				req := collabReceive(t, f.h.CoordinatorRequests())
+				d := coordinatorDecisionFor(req, "stop", "stop")
+				f.decisions <- d
+				if r := coordinatorResultFor(t, f.h, d.ID); !r.Applied {
+					t.Fatal(r)
+				}
+			case "admission-stopped":
+				close(f.work)
+				collabEventually(t, func() bool { return f.h.Snapshot().Closed })
+			case "input-closed":
+				close(f.decisions)
+				collabEventually(t, func() bool {
+					f.h.mu.Lock()
+					defer f.h.mu.Unlock()
+					return f.h.coordinator.closed
+				})
+			}
+			effects := CoordinatorEffects{Metadata: []CoordinatorMetadata{{Participant: "a", Values: map[string]string{"value": "unapproved"}}}}
+			_, stateErr := coordinateCall(t, s, map[string]any{"action": "state", "key": "after", "effects": effects})
+			_, peerErr := peerCall(t, s, map[string]any{"action": "propose", "key": "after", "content": "unapproved", "recipients": []string{"b"}})
+			for _, err := range []error{stateErr, peerErr} {
+				if !errors.Is(err, ErrCoordinatorClosed) || !errors.Is(err, ErrUnavailable) || strings.Contains(err.Error(), "input") || !strings.Contains(err.Error(), "operation is unavailable") {
+					t.Fatal("unavailable classification lost", err)
+				}
+			}
+			f.h.mu.Lock()
+			inputClosed := f.h.coordinator.closed
+			f.h.mu.Unlock()
+			if inputClosed != (mode == "input-closed") || f.h.Snapshot().Work[0].Outcome != nil {
+				t.Fatal("diagnostic changed unrelated input or work lifecycle")
+			}
+			if mode == "work-stopped" {
+				finishPeerSession(s)
+				collabReceive(t, f.h.Outcomes())
+				other := f.start(t, "unaffected", "b")
+				if _, err := coordinateCall(t, other, map[string]any{"action": "state", "key": "allowed", "effects": effects}); err != nil {
+					t.Fatal("stopped work closed coordinator for other work", err)
+				}
+				collabReceive(t, f.h.CoordinatorRequests())
+			}
+		})
+	}
 }

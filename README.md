@@ -745,15 +745,20 @@ After a host `revise` decision, the original author can repair through the same
 operation using `{"action":"repair","key":"repair-1","request":"original-request-id","content":"corrected message","recipients":["reviewer"]}`.
 Guidance reaches that author through an eligible same-work peer inbox boundary
 or one ordinary serialized follow-up turn, with `PeerDelivery.Purpose` set to
-`repair`. Tools always return bounded receipts immediately. Each child request
+`repair`. Its SDK-stamped `PeerDelivery.Repair.RequestID` supplies the repair
+argument; the same descriptor carries root/parent IDs, attempt and repair/root
+deadlines on both inbox and native-turn paths. Guidance content remains plain
+text. Tools always return bounded receipts immediately. Each child request
 retains its original root deadline, author identity and guidance lineage; it
 cannot reset the repair budget. The repair has SDK-stamped current task identity,
 not a coordinator-supplied author stamp. Follow-up turns use ordinary provider,
 concurrency and spending admission/accounting once.
 
 `CoordinatorOptions` bounds requests/results, validation workers, effects,
-metadata/input/snapshot bytes, decision history, repair attempts and wait time.
-Peer limits also bound the shared routing history and root lifetime. An identical
+metadata bytes, each input/request view's bytes, decision history, repair attempts
+and wait time. Retained request views are also bounded by proposal count; the
+aggregate recovery snapshot can exceed the per-view byte limit. Peer limits bound
+the shared routing history and root lifetime. An identical
 decision ID/payload returns the original result without repeating effects; a
 changed retry conflicts. Invalid or stale decisions never approve, and a repair
 beyond its budget returns `ErrCoordinatorRepair`. The root still expires under

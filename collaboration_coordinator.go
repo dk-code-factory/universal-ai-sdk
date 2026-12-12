@@ -12,9 +12,10 @@ import (
 
 var (
 	ErrCoordinatorDecision = typed(ErrOwnershipConflict, "coordinator decision is invalid or stale")
-	ErrCoordinatorClosed   = typed(ErrUnavailable, "coordinator decision input is closed")
-	ErrCoordinatorRepair   = typed(ErrOwnershipConflict, "coordinator repair lineage or attempt limit is invalid")
-	ErrCoordinatorGrant    = typed(ErrOwnershipConflict, "coordinator grant changes require host approval")
+	// ErrCoordinatorClosed covers closed input, stopped work, or stopped admission.
+	ErrCoordinatorClosed = typed(ErrUnavailable, "coordinator operation is unavailable")
+	ErrCoordinatorRepair = typed(ErrOwnershipConflict, "coordinator repair lineage or attempt limit is invalid")
+	ErrCoordinatorGrant  = typed(ErrOwnershipConflict, "coordinator grant changes require host approval")
 )
 
 // CollaborationClock supplies time for coordination waits, never native execution.
@@ -39,7 +40,7 @@ func (t collaborationTimer) C() <-chan time.Time { return t.Timer.C }
 // CoordinatorOptions enables transactional peer/state decisions. Peers must be
 // enabled with a nil Decisions input: only these ports then approve peer routes.
 // Defaults: 32 requests, 128 results, 1024 decisions, 32 validation workers,
-// 32 effects/decision, 64 KiB input and snapshot, 16 KiB metadata per participant,
+// 32 effects/decision, 64 KiB per input/request view, 16 KiB metadata per participant,
 // three repairs per root, and 30 seconds per decision/repair wait. Peer limits
 // still bound proposals, root lifetime, recipients, routing and content.
 // Decisions is caller-owned. Nil never approves; closure rejects pending work.
@@ -113,6 +114,17 @@ type CoordinatorRequest struct {
 	Work                              CollaborationWork
 }
 
+// CoordinatorRepair is SDK-stamped correlation delivered with revision guidance.
+// RequestID is the repair tool's request argument. Attempt identifies the request
+// being repaired; a child increments it. Deadline bounds this repair wait and
+// RootDeadline preserves the original lifetime. Delivery source fields retain
+// the original author identity; these labels never replace SDK source checks.
+type CoordinatorRepair struct {
+	RequestID, RootID, ParentID string
+	Attempt                     int
+	Deadline, RootDeadline      time.Time
+}
+
 // CoordinatorDecision is host input for an exact request. Kind is accept,
 // reject, redirect, revise, update, or stop. Accept uses the original peer content
 // and candidate recipients; redirect requires exact recipients and content.
@@ -157,6 +169,7 @@ type coordinatorRecord struct {
 	done       chan struct{}
 	timer      CollaborationTimer
 	validating bool
+	deadline   time.Time
 }
 type collaborationCoordinator struct {
 	options    CoordinatorOptions
@@ -393,6 +406,11 @@ func (h *Collaboration) coordinatorClosedLocked() {
 }
 func (h *Collaboration) coordinatorRecordDecisionLocked(r *coordinatorRecord, d CoordinatorDecision, err error) {
 	c := h.coordinator
+	// In-flight validators reserve their eventual terminal history slots.
+	if len(c.decisions)+c.workers >= c.options.MaxDecisions {
+		h.stopLocked(ErrCollaborationOverflow)
+		return
+	}
 	result := CoordinatorResult{Decision: copyCoordinatorDecision(d), RequestID: d.RequestID, ProposalID: d.ProposalID, State: "decision_rejected", Applied: err == nil, Err: err}
 	if err == nil {
 		result.State = d.Kind
@@ -425,7 +443,7 @@ func (h *Collaboration) coordinatorDecision(input CoordinatorDecision) {
 			h.mu.Unlock()
 			return
 		}
-		if len(c.decisions) >= c.options.MaxDecisions {
+		if len(c.decisions)+c.workers >= c.options.MaxDecisions {
 			h.stopLocked(ErrCollaborationOverflow)
 		} else {
 			h.coordinatorRecordDecisionLocked(c.byID[d.RequestID], d, ErrPeerConflict)
@@ -589,6 +607,7 @@ func (h *Collaboration) coordinatorEndRequestLocked(r *coordinatorRecord) {
 }
 func (h *Collaboration) coordinatorArmLocked(r *coordinatorRecord, deadline time.Time) {
 	h.coordinatorEndRequestLocked(r)
+	r.deadline = deadline
 	r.done = make(chan struct{})
 	timer := h.coordinator.options.Clock.NewTimer(deadline.Sub(h.coordinator.options.Clock.Now()))
 	r.timer = timer
