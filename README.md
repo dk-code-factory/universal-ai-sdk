@@ -842,6 +842,89 @@ timers for coordination tests. There is no default speaker scheduler or implicit
 approval on timeout or coordinator failure.
 Native history forks require an exact idle, unleased source and explicit caller authorization. The child is independently caller-owned, uses fresh tool bindings, and retains SDK-only ancestry. Unsupported providers and cross-provider requests never replay history. Inherited cumulative cost starts unknown. See [native history forks](sdks/forks.md) for capabilities, ownership, provider limits and optional backend contracts.
 
+### Dedicated supervisor agent
+
+Configure `CoordinatorOutputSchema()` on a separate agent before `Start`, then
+borrow that idle instance with `AttachSupervisor`. The initial attachment must
+precede the first coordinator request. Leave `CoordinatorOptions.Decisions` nil;
+the agent adapter and a code decision input cannot both own that policy.
+
+```go
+team, err := agents.New(agents.Options{
+    Concurrency: 1,
+    Agents: map[string]agents.AgentConfig{
+        "supervisor": {Provider: agents.Codex,
+            OutputSchema: agents.CoordinatorOutputSchema()},
+    },
+})
+if err != nil { return err }
+supervisor, err := team.Start(ctx, "supervisor")
+if err != nil { return err }
+// handle was created with Peers and Coordinator enabled.
+err = handle.AttachSupervisor("coordinator", supervisor, agents.SupervisorOptions{
+    MaxPending: 8, MaxTurns: 64, MaxRepairs: 1, TurnTimeout: 20 * time.Second,
+    AllowStatusSuggestions: true,
+})
+if err != nil { return err }
+// Drain the bounded output concurrently with work, or recover copied records
+// from handle.Snapshot().Supervisor after cancellation or overflow.
+for result := range handle.SupervisorResults() {
+    // Turns contain real task outcomes; Decision is the original C3 receipt.
+    _ = result
+}
+```
+
+The supervisor receives a copied `SupervisorRequest` and returns a
+`SupervisorResponse` through `Result.Structured`. It must echo the exact version,
+request/root/parent/proposal/work IDs, attempt, deadlines and revision. Plain text
+JSON is never a fallback. The stable schema accepts all six coordinator variants
+and pure-data effects. `SupervisorOptions.Candidates` maps opaque membership
+candidate keys to caller-prepared agents; model output contains no agent pointer.
+Effects still use the original atomic coordinator transaction, current lease and
+revision checks, participant visibility and host grant authorization. Grants
+cannot install tools. Stale output is rejected without refreshing its authority.
+
+The role has an exclusive lease distinct from participant membership. It cannot
+use participant collaboration tools, even if those tools were prepared on its
+agent. Ordinary tools and schema remain unchanged. Every turn, including a schema
+repair, uses ordinary agent queues, provider/global concurrency and spending
+admission, with actual collaboration/work/alias/instance/task attribution and one
+ledger entry. Use the same `Orchestrator` as participants to share those limits;
+separate orchestrators retain separate scheduling and budget domains. Proposal
+tools return their receipts immediately, so concurrency one can yield the source
+slot before starting a supervisor. Decision and host-policy waits use no native
+slot. Configured work delivery includes supervisor processing and accepted status
+policies in its physical settlement boundary.
+
+Options bound pending requests, retained requests, submission attempts, attempts
+per root, repairs, prompt/response bytes, result capacity and lifetime. Zero values
+use the documented finite defaults. Queueing and repairs share the admission
+deadline, which never exceeds the original C3 deadline. The schema also bounds
+strings, arrays and maps. An oversized prompt fails explicitly rather than
+dropping authority-relevant fields; response checks occur after the backend
+returns. Only local schema/envelope failures after successful native execution
+can receive bounded repair. Native failure, cancellation, closure or timeout
+never approves effects; actual partial output and unknown cost remain recorded.
+
+An optional status suggestion has its own receipt in `SupervisorResult.Status`.
+It requires `AllowStatusSuggestions` and assigned work with a Go `StatusPolicy`.
+The SDK stamps it as a non-assignee supervisor report with a fresh role ID/epoch
+and actual task identity. Only that host policy may commit aggregate status.
+`StatusResult` in the recovery snapshot and `WorkStatusResults()` retain the final
+policy result separately from the C3 decision. A successful routing decision can
+therefore coexist with a rejected status suggestion.
+
+Idle `DetachSupervisor()` releases the borrowed agent without closing it. The
+same handle may reattach it under a fresh epoch; old requests, tasks and native
+child origins gain no new authority. History and turn budgets survive
+reattachment, and result capacity must stay unchanged. Detach remains busy during
+queued turns, decision recording or accepted status policy calls. Close, external
+agent closure and output overflow cancel pending work and retain actual accepted
+tasks until settlement; snapshots preserve terminal records and outputs close
+once. Optional trusted-backend native child observation requires exact SDK task
+provenance. Bundled native HTTP collaboration-tool provenance limits remain
+unchanged.
+
 ### Participant metadata and scoped host access
 
 Enable `CollaborationOptions.Participants` alongside `Peers` and `Coordinator`
@@ -975,7 +1058,7 @@ Use the additive `CollaborationOptions.AssignedWork` input for work that needs
 aggregate status. Legacy `Work` keeps its single-assignee behavior. Every aggregate
 admission requires a caller-supplied Go `StatusPolicy`; missing policy returns
 `ErrWorkStatusPolicy` before any native task is accepted. Prepare
-`CollaborationWorkOperation()` before starting every assignee or supervisor, using
+`CollaborationWorkOperation()` before starting every assignee or assignment-based supervisor, using
 ordinary `handle.Tools` or a `NewCollaborationBridge`. Both construction orders
 use the same fixed schema and trusted custom-backend origin checks. Bundled native
 HTTP collaboration operations remain unsupported with `ErrCollaborationOrigin`.
@@ -1047,7 +1130,8 @@ Terminal status commits once and requests cancellation of unfinished execution
 and routing. Explicit caller cancellation, context/lifetime limits, external
 agent closure and collaboration shutdown can cancel unfinished work; they never
 infer success or overwrite a committed terminal status. `Settled` stays false
-until original tasks, accepted peer/repair turns and policy callbacks actually
+until original tasks, accepted peer/repair/supervisor turns, supervisor result
+processing and policy callbacks actually
 return. `AssignedOutcomes()` publishes once after that settlement and retains
 actual partial results and unknown spending. The aggregate itself adds no ledger
 row. `InterruptAssignment(ctx, workID, assignmentID)` targets only that assignment's

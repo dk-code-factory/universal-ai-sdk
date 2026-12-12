@@ -26,6 +26,14 @@ type outputValidator struct {
 	document map[string]any
 }
 
+// structuredValidationFailure attests that native execution succeeded and only
+// local structured validation failed. A native error joined with validation,
+// cancellation or an accounting error never supplies this exact repair proof.
+type structuredValidationFailure struct{ cause error }
+
+func (e *structuredValidationFailure) Error() string { return e.cause.Error() }
+func (e *structuredValidationFailure) Unwrap() error { return e.cause }
+
 type outputSchemaLoader struct{}
 
 func (outputSchemaLoader) Load(string) (any, error) {

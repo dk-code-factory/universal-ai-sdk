@@ -413,7 +413,14 @@ func sortedChildren(rows map[string]*nativeChildRecord) []NativeChild {
 // but must never enter a later lease, even for the same instance and alias.
 func (c *controller) rememberChildOrigin(m *message) error {
 	stamp, ok := m.ctx.Value(collaborationExecutionKey{}).(collaborationExecution)
-	if !ok || stamp.controller != c || stamp.membership == nil || stamp.taskID != m.id || stamp.correlation != m.correlation {
+	if !ok || stamp.controller != c || stamp.taskID != m.id || stamp.correlation != m.correlation {
+		return nil
+	}
+	origin := stamp.membership
+	if origin == nil {
+		origin, _ = m.ctx.Value(supervisorObservationKey{}).(*collaborationLease)
+	}
+	if origin == nil {
 		return nil
 	}
 	c.children.mu.Lock()
@@ -432,7 +439,7 @@ func (c *controller) rememberChildOrigin(m *message) error {
 	if len(c.children.origins) >= nativeOriginLimit {
 		return ErrNativeChildOverflow
 	}
-	c.children.origins[m.id] = childOriginLease{lease: stamp.membership, correlation: stamp.correlation}
+	c.children.origins[m.id] = childOriginLease{lease: origin, correlation: stamp.correlation}
 	return nil
 }
 func (c *controller) childEventLease(e Event) *collaborationLease {
@@ -453,12 +460,16 @@ func (h *Collaboration) nativeChildEvent(c *controller, e Event) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	lease := h.leases[e.Participant]
+	supervisor := h.supervisorOwnsEventLocked(c, e, origin)
+	if supervisor {
+		lease = origin
+	}
 	work := h.byID[e.WorkID]
 	if h.finished || e.CollaborationID != h.id || lease == nil || origin != lease || lease.agent.c != c || work == nil {
 		return
 	}
 	originalOwner := work.row.AgentID == c.id && work.row.Participant == e.Participant
-	if !originalOwner && !h.assignedOwnsEventLocked(c, e, origin) && !h.peerOwnsEventLocked(c, e) {
+	if !originalOwner && !supervisor && !h.assignedOwnsEventLocked(c, e, origin) && !h.peerOwnsEventLocked(c, e) {
 		return
 	}
 	e.Data = append([]byte(nil), e.Data...)
@@ -471,6 +482,10 @@ func (h *Collaboration) nativeChildEvent(c *controller, e Event) {
 func (h *Collaboration) failNativeChildren(c *controller, err error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.supervisor != nil && h.supervisor.attached && h.supervisor.lease.agent.c == c {
+		h.stopLocked(err)
+		return
+	}
 	for _, lease := range h.leases {
 		if lease.agent.c == c {
 			h.stopLocked(err)

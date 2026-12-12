@@ -93,6 +93,21 @@ func main(){
  if _,err:=agents.NewCollaborationBridge(agents.CollaborationPeerOperation(),agents.CollaborationCoordinatorOperation());err!=nil{panic(err)}
  if err:=coordinator.InvalidateCoordinatorPolicy();err!=nil{panic(err)}
  _=agents.CoordinatorDecision{Kind:"update",Effects:agents.CoordinatorEffects{Metadata:[]agents.CoordinatorMetadata{{Participant:"builder",Values:map[string]string{"role":"reviewer"}}},Groups:[]agents.CoordinatorGroup{{Name:"reviewers",Participants:[]string{"builder"}}},Grants:[]agents.CoordinatorGrant{{Participant:"builder",Operations:[]string{"peer"}}},Membership:[]agents.CoordinatorMembership{{Participant:"builder",Detach:true}}}}
+ supervisorCtx,supervisorCancel:=context.WithCancel(context.Background())
+ supervised,err:=agents.NewCollaboration(supervisorCtx,agents.CollaborationOptions{Peers:&agents.PeerOptions{},Coordinator:&agents.CoordinatorOptions{},Delivery:&agents.WorkDeliveryOptions{}})
+ if err!=nil{panic(err)}
+ defer closeWithin(supervisorCancel,func()error{err:=supervised.Close();if errors.Is(err,context.Canceled){return nil};return err})
+ supervisorTeam,err:=agents.New(agents.Options{Backend:backend{},Agents:map[string]agents.AgentConfig{"supervisor":{Provider:agents.Codex,OutputSchema:agents.CoordinatorOutputSchema()}}})
+ if err!=nil{panic(err)};defer closeWithin(supervisorCancel,supervisorTeam.Close)
+ supervisorAgent,err:=supervisorTeam.Start(supervisorCtx,"supervisor");if err!=nil{panic(err)};defer closeWithin(supervisorCancel,supervisorAgent.Close)
+ if err:=supervised.AttachSupervisor("coordinator",supervisorAgent,agents.SupervisorOptions{MaxPending:4,MaxTurns:8,MaxRepairs:1,TurnTimeout:time.Second,AllowStatusSuggestions:true});err!=nil{panic(err)}
+ if s:=supervised.Snapshot().Supervisor;s==nil||!s.Attached||s.AgentID!=supervisorAgent.Status().AgentID||supervised.SupervisorResults()==nil{panic("supervisor recovery unavailable")}
+ if err:=supervised.DetachSupervisor();err!=nil{panic(err)}
+ if err:=supervised.AttachSupervisor("coordinator",supervisorAgent,agents.SupervisorOptions{});err!=nil{panic(err)}
+ if supervised.Snapshot().Supervisor.Epoch!=2{panic("supervisor epoch reused")}
+ _=agents.SupervisorRequest{Status:&agents.SupervisorWorkView{WorkID:"work",Revision:1},Candidates:[]string{"prepared"}}
+ _=agents.SupervisorResponse{Version:1,Decision:agents.SupervisorDecision{ID:"decision",Kind:"update",Effects:agents.SupervisorEffects{Membership:[]agents.SupervisorMembership{{Participant:"builder",Candidate:"prepared"}}}},Status:&agents.SupervisorStatusSuggestion{Key:"claim",Kind:"completion",Content:"verify",Revision:1}}
+ _=agents.SupervisorResult{Turns:[]agents.SupervisorTurn{{Attempt:0}},StatusResult:&agents.WorkStatusResult{State:"rejected"}}
  forks,err:=agents.New(agents.Options{Backend:forkBackend{},Agents:map[string]agents.AgentConfig{"builder":{Provider:agents.Codex}}});if err!=nil{panic(err)};defer closeWithin(cancel,forks.Close)
  source,err:=forks.Start(ctx,"builder");if err!=nil{panic(err)};defer closeWithin(cancel,source.Close)
  child,receipt,err:=forks.Fork(ctx,source,agents.NativeForkOptions{SourceAgentID:source.Status().AgentID,Authorize:func(context.Context,agents.NativeForkAuthorization)(bool,error){return true,nil}});if err!=nil{panic(err)};defer closeWithin(cancel,child.Close)

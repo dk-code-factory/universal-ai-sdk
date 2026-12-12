@@ -121,6 +121,7 @@ type CollaborationSnapshot struct {
 	ParticipantPolicy *ParticipantPolicySnapshot
 	AssignedWork      []AssignedWorkSnapshot
 	Delivery          WorkDeliverySnapshot
+	Supervisor        *SupervisorSnapshot
 }
 
 type collaborationLease struct {
@@ -132,20 +133,21 @@ type collaborationLease struct {
 	revision uint64
 }
 type collaborationWork struct {
-	assigned     *assignedWorkRecord
-	row          CollaborationWork
-	cancel       context.CancelFunc
-	routeContext context.Context
-	routeCancel  context.CancelFunc
-	peerActive   int
-	ready        chan struct{}
-	task         *TaskHandle // Protected by Collaboration.mu; ready closes after submission.
-	nativeActive int
-	context      context.Context
-	lease        *collaborationLease
-	initial      *collaborationIntentRequest
-	delivery     WorkDeliveryRecord
-	stopWake     func() bool
+	assigned         *assignedWorkRecord
+	row              CollaborationWork
+	cancel           context.CancelFunc
+	routeContext     context.Context
+	routeCancel      context.CancelFunc
+	peerActive       int
+	ready            chan struct{}
+	task             *TaskHandle // Protected by Collaboration.mu; ready closes after submission.
+	nativeActive     int
+	supervisorActive int // Queued supervisor requests through copied receipts.
+	context          context.Context
+	lease            *collaborationLease
+	initial          *collaborationIntentRequest
+	delivery         WorkDeliveryRecord
+	stopWake         func() bool
 }
 
 // Collaboration borrows agents exclusively without closing them. All outputs
@@ -178,6 +180,7 @@ type Collaboration struct {
 	membershipRevision uint64
 	peers              *collaborationPeers
 	coordinator        *collaborationCoordinator
+	supervisor         *collaborationSupervisor
 	assigned           *collaborationAssigned
 	wake               chan struct{}
 	admissions         chan WorkAdmission
@@ -268,6 +271,9 @@ func (h *Collaboration) Attach(participant string, agent *Agent) error {
 		return err
 	}
 	if _, ok := h.leases[participant]; ok {
+		return ErrAgentLeased
+	}
+	if h.supervisor != nil && h.supervisor.attached && h.supervisor.alias == participant {
 		return ErrAgentLeased
 	}
 	if len(h.leases) >= h.options.MaxParticipants {
@@ -398,6 +404,7 @@ func (h *Collaboration) signal() {
 	}
 }
 func (h *Collaboration) stopLocked(err error) {
+	h.supervisorStopLocked()
 	h.stopping = true
 	h.peerStopLocked()
 	h.participantStopLocked()
@@ -465,10 +472,11 @@ func (h *Collaboration) loop(ctx context.Context) {
 			work = nil
 			assignedWork = nil
 		}
-		if !h.accepting && h.active == 0 && h.nativeActive == 0 && (h.peers == nil || h.peers.pending == 0) && (h.coordinator == nil || h.coordinator.workers == 0) {
+		if !h.accepting && h.active == 0 && h.nativeActive == 0 && !h.supervisorBusyLocked() && (h.peers == nil || h.peers.pending == 0) && (h.coordinator == nil || h.coordinator.workers == 0) {
 			for alias := range h.leases {
 				h.releaseLocked(alias)
 			}
+			h.supervisorReleaseLocked()
 			h.finished = true
 			close(h.admissions)
 			close(h.outcomes)
@@ -485,6 +493,9 @@ func (h *Collaboration) loop(ctx context.Context) {
 				close(h.assigned.admissions)
 				close(h.assigned.outcomes)
 				close(h.assigned.results)
+			}
+			if h.supervisor != nil {
+				close(h.supervisor.results)
 			}
 			close(h.done)
 			h.mu.Unlock()
@@ -686,7 +697,7 @@ func copyWorkOutcome(o WorkOutcome) WorkOutcome {
 func (h *Collaboration) Snapshot() CollaborationSnapshot {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	snapshot := CollaborationSnapshot{ID: h.id, Closed: !h.accepting, Done: h.finished, Err: h.err, Peers: h.peerSnapshotLocked(), Coordinator: h.coordinatorSnapshotLocked(), ParticipantPolicy: h.participantPolicySnapshotLocked(), Delivery: h.deliverySnapshotLocked()}
+	snapshot := CollaborationSnapshot{ID: h.id, Closed: !h.accepting, Done: h.finished, Err: h.err, Peers: h.peerSnapshotLocked(), Coordinator: h.coordinatorSnapshotLocked(), ParticipantPolicy: h.participantPolicySnapshotLocked(), Delivery: h.deliverySnapshotLocked(), Supervisor: h.supervisorSnapshotLocked()}
 	for alias, lease := range h.leases {
 		snapshot.Participants = append(snapshot.Participants, CollaborationParticipant{Participant: alias, AgentID: lease.agent.c.id})
 	}
