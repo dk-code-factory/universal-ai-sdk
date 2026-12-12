@@ -119,6 +119,8 @@ type collaborationWork struct {
 	routeContext context.Context
 	routeCancel  context.CancelFunc
 	peerActive   int
+	ready        chan struct{}
+	task         *TaskHandle // Protected by Collaboration.mu; ready closes after submission.
 }
 
 // Collaboration borrows agents exclusively without closing them. All outputs
@@ -463,7 +465,7 @@ func (h *Collaboration) admit(proposal Work) {
 			timeout = h.options.WorkTimeout
 		}
 		workCtx, cancel := context.WithTimeout(parent, timeout)
-		w := &collaborationWork{row: CollaborationWork{Correlation: correlation, Goal: proposal.Goal, AgentID: lease.agent.c.id, State: "admitted"}, cancel: cancel}
+		w := &collaborationWork{row: CollaborationWork{Correlation: correlation, Goal: proposal.Goal, AgentID: lease.agent.c.id, State: "admitted"}, cancel: cancel, ready: make(chan struct{})}
 		if h.peers != nil {
 			deadline, _ := workCtx.Deadline()
 			w.routeContext, w.routeCancel = context.WithDeadline(parent, deadline)
@@ -498,6 +500,10 @@ func (h *Collaboration) execute(ctx context.Context, w *collaborationWork, lease
 	// The lease keeps the public owner reachable until final accounting completes.
 	defer runtime.KeepAlive(lease.agent)
 	task, err := lease.agent.c.submitOwned(ctx, w.row.Goal, nil, MessageOptions{Correlation: w.row.Correlation}, h, h.emit)
+	h.mu.Lock()
+	w.task = task
+	close(w.ready)
+	h.mu.Unlock()
 	var result Result
 	if err == nil {
 		select {
@@ -514,7 +520,7 @@ func (h *Collaboration) execute(ctx context.Context, w *collaborationWork, lease
 	if err != nil {
 		terminal.State = "failed"
 	}
-	if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+	if errors.Is(err, ErrInterrupted) || ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		terminal.State = "cancelled"
 		terminal.Outcome.Err = errors.Join(err, ctx.Err())
 	}

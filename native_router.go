@@ -18,12 +18,18 @@ type nativeOrigin struct {
 	task        string
 }
 type nativeTurnScope struct {
-	request Request
-	turn    string
-	events  chan wireFrame
-	settled chan struct{} // Exact native parent terminal has passed through intake.
-	ended   bool
-	closed  bool
+	request        Request
+	turn           string
+	events         chan wireFrame
+	settled        chan struct{} // Exact native parent terminal has passed through intake.
+	ended          bool
+	closed         bool
+	finishing      bool
+	interrupt      *nativeInterrupt
+	interruptState InterruptState
+	reusable       bool
+	runDone        chan struct{}
+	cancel         context.CancelFunc
 }
 type nativeChildRecord struct {
 	value                                    NativeChild
@@ -75,7 +81,7 @@ func (r *nativeRouter) begin(request Request) (*nativeTurnScope, error) {
 	if r.active != nil {
 		return nil, typed(ErrOwnershipConflict, "native turn already registered")
 	}
-	s := &nativeTurnScope{request: Request{AgentID: request.AgentID, TaskID: request.TaskID, Correlation: request.Correlation}, events: make(chan wireFrame, streamEventLimit), settled: make(chan struct{})}
+	s := &nativeTurnScope{request: Request{AgentID: request.AgentID, TaskID: request.TaskID, Correlation: request.Correlation}, events: make(chan wireFrame, streamEventLimit), settled: make(chan struct{}), runDone: make(chan struct{})}
 	r.active = s
 	return s, nil
 }

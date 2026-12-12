@@ -31,6 +31,10 @@ func TestNativeFixture(t *testing.T) {
 		return
 	}
 	defer os.Exit(0)
+	if os.Getenv("FIXTURE_INTERRUPT") == "1" {
+		nativeInterruptFixture()
+		return
+	}
 	p := Provider(os.Getenv("FIXTURE_PROVIDER"))
 	args := os.Args
 	if contains(args, "--version") {

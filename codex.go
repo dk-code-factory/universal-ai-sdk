@@ -205,7 +205,7 @@ func (n *nativeAgent) runCodex(ctx context.Context, input []map[string]any, emit
 				response.Usage = codexCumulativeUsage(p.TokenUsage.Total)
 				response.Accounting = &NativeAccounting{Provider: Codex, Model: n.model, Usage: response.Usage, Cumulative: true}
 			case "turn/completed":
-				if p.Turn.ID != started.Turn.ID {
+				if p.ThreadID != n.conversation || p.Turn.ID != started.Turn.ID {
 					continue
 				}
 				if p.Turn.Status == "completed" || response.Text == "" {
@@ -217,7 +217,8 @@ func (n *nativeAgent) runCodex(ctx context.Context, input []map[string]any, emit
 				if p.Turn.Status != "completed" {
 					kind := ErrNativeFailure
 					if p.Turn.Status == "interrupted" {
-						kind = ErrInterrupted
+						n.terminalInterrupt(turnScope, InterruptInterrupted)
+						return response, errSettledInterrupt
 					} else {
 						var failure struct {
 							Info json.RawMessage `json:"codexErrorInfo"`
@@ -228,6 +229,7 @@ func (n *nativeAgent) runCodex(ctx context.Context, input []map[string]any, emit
 					}
 					return response, typed(kind, "native turn failed or was interrupted; inspect the native application locally")
 				}
+				n.terminalInterrupt(turnScope, InterruptCompleted)
 				if n.config.OutputSchema != nil {
 					response.Structured = json.RawMessage(response.Text)
 				}

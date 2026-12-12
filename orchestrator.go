@@ -49,17 +49,21 @@ type TaskHandle struct {
 }
 
 type message struct {
-	correlation Correlation
-	ctx         context.Context
-	cancel      context.CancelFunc
-	stop        func() bool
-	prompt      string
-	content     []ContentBlock
-	id          string
-	accepted    time.Time
-	handle      *TaskHandle
-	queued      chan struct{} // Closed after the synchronous acceptance callback returns.
-	event       func(Event)
+	correlation       Correlation
+	ctx               context.Context
+	cancel            context.CancelFunc
+	stop              func() bool
+	prompt            string
+	content           []ContentBlock
+	id                string
+	accepted          time.Time
+	handle            *TaskHandle
+	queued            chan struct{} // Closed after the synchronous acceptance callback returns.
+	event             func(Event)
+	invoked, returned bool // Protected by controller.mu.
+	runDone           chan struct{}
+	runErr            error
+	interrupt         *interruptAttempt
 }
 
 type controller struct {
@@ -83,6 +87,7 @@ type controller struct {
 	membership         *collaborationLease
 	collaborationTools *collaborationToolState
 	retiring           sync.WaitGroup
+	interruptLost      bool
 	children           controllerChildren
 }
 
@@ -348,7 +353,7 @@ func (c *controller) submitOwned(ctx context.Context, prompt string, blocks []Co
 	workCtx = context.WithValue(workCtx, collaborationExecutionKey{}, collaborationExecution{controller: c, membership: c.membership, taskID: id, correlation: options.Correlation})
 	stop := context.AfterFunc(c.ctx, cancel)
 	h := &TaskHandle{done: make(chan struct{})}
-	m := &message{ctx: workCtx, cancel: cancel, stop: stop, prompt: prompt, content: content, id: id, correlation: options.Correlation, accepted: time.Now().UTC(), handle: h, queued: make(chan struct{}), event: event}
+	m := &message{ctx: workCtx, cancel: cancel, stop: stop, prompt: prompt, content: content, id: id, correlation: options.Correlation, accepted: time.Now().UTC(), handle: h, queued: make(chan struct{}), runDone: make(chan struct{}), event: event}
 	c.handles = append(c.handles, h)
 	c.queue = append(c.queue, m)
 	select {
@@ -582,8 +587,22 @@ func (c *controller) execute(m *message) {
 				c.failChildObservation(runErr)
 				return
 			}
+			c.mu.Lock()
+			if c.interruptLost {
+				runErr = typed(ErrConversationLost, "interruption left this conversation uncertain")
+			} else {
+				runErr = m.ctx.Err()
+			}
+			if runErr == nil {
+				m.invoked = true
+			}
+			c.mu.Unlock()
+			if runErr != nil {
+				return
+			}
 			invoked = true
 			response, runErr = c.team.backend.Run(m.ctx, Request{Correlation: m.correlation, TaskID: m.id, AgentID: c.id, Agent: copyConfig(c.config), Prompt: m.prompt, Content: copyContent(m.content)}, emit)
+			c.backendReturned(m, runErr)
 			cost = estimate(response.Accounting, c.baseline, c.ran, c.config, c.team.prices)
 			c.baseline = clone(response.Accounting)
 			c.ran = true
@@ -600,6 +619,7 @@ func (c *controller) execute(m *message) {
 	} else {
 		c.team.work.finalize(c.work, m.id, false, nil, cost, false)
 	}
+	c.waitInterrupt(m)
 	// Cancelled queue entries may finalize beside a native turn. They never
 	// inspect or update that turn's cumulative accounting baseline.
 	if cost.AppliedRates == nil {
@@ -620,7 +640,7 @@ func (c *controller) execute(m *message) {
 	if !invoked && (errors.Is(runErr, ErrBudgetExhausted) || errors.Is(runErr, ErrBudgetUnknownCost)) {
 		status = "budget_denied"
 	}
-	if m.ctx.Err() != nil {
+	if m.ctx.Err() != nil || errors.Is(runErr, ErrInterrupted) {
 		status = "cancelled"
 	}
 	cost.Correlation, cost.AgentID = m.correlation, c.id

@@ -106,7 +106,9 @@ func ReviewedCapabilities(p Provider) (CapabilitySnapshot, error) {
 			supported = p == Antigravity
 		case FeatureStructuredOutput, FeatureQuestions:
 			supported = p != Antigravity
-		case FeatureInterrupt, FeatureFork, FeatureResume, FeatureWorkspaceIsolation:
+		case FeatureInterrupt:
+			supported = p == Codex
+		case FeatureFork, FeatureResume, FeatureWorkspaceIsolation:
 			supported = false
 		}
 		support := SupportSupported
