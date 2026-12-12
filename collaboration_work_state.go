@@ -379,7 +379,7 @@ func (h *Collaboration) validateAssignedLocked(w AssignedWork) error {
 		return ErrWorkLimit
 	}
 	if h.byID[w.ID] != nil {
-		return ErrWorkReportConflict
+		return typed(ErrOwnershipConflict, "duplicate work ID")
 	}
 	if len(h.work) >= h.options.MaxWork || h.active >= h.options.MaxPending {
 		return ErrWorkLimit

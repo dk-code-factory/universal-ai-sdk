@@ -576,6 +576,46 @@ func TestAssignedWorkCompletionCancellationRace(t *testing.T) {
 	}
 }
 
+func TestAssignedWorkDuplicateAdmissionRetainsOriginalExecution(t *testing.T) {
+	f := newAssignedFixture(t, false, 2, rejectWorkPolicy, nil)
+	ss := f.start(t, "duplicate", false)
+	original := assignedSnapshot(t, f)
+	if len(original.Reports) != 0 || len(f.team.Ledger().Entries()) != 0 {
+		t.Fatal("duplicate stimulus must precede reports and native settlement")
+	}
+	// Resubmit the identical work, before any report key or changed payload exists.
+	f.input <- assignedInput("duplicate", false)
+	rejected := collabReceive(t, f.h.AssignedAdmissions())
+	if rejected.Admitted || rejected.WorkID != original.WorkID || !errors.Is(rejected.Err, ErrOwnershipConflict) || rejected.Err.Error() != "duplicate work ID" || errors.Is(rejected.Err, ErrWorkReportConflict) {
+		t.Fatal("duplicate work admission diagnostic is inaccurate", rejected)
+	}
+	snapshot := f.h.Snapshot()
+	if len(snapshot.AssignedWork) != 1 || !reflect.DeepEqual(snapshot.AssignedWork[0], original) {
+		t.Fatal("duplicate admission changed the retained original work")
+	}
+	finishPeerSession(ss["a"])
+	finishPeerSession(ss["b"])
+	close(f.input)
+	collabEventually(t, func() bool {
+		s := assignedSnapshot(t, f)
+		return s.Assignments[0].Outcome != nil && s.Assignments[1].Outcome != nil
+	})
+	f.control <- CollaborationControl{CancelWorkID: "duplicate"}
+	end := collabReceive(t, f.h.AssignedOutcomes())
+	collabDone(t, f.h.Done())
+	if !end.Work.Settled || len(f.team.Ledger().Entries()) != 2 || len(f.h.Snapshot().AssignedWork) != 1 {
+		t.Fatal("duplicate created work or accounting", end)
+	}
+	select {
+	case <-f.sessions:
+		t.Fatal("duplicate admission submitted another backend task")
+	default:
+	}
+	if _, ok := <-f.h.AssignedOutcomes(); ok {
+		t.Fatal("duplicate admission published another aggregate outcome")
+	}
+}
+
 func TestAssignedWorkBackpressureTimeoutAndInputClosure(t *testing.T) {
 	t.Run("reports", func(t *testing.T) {
 		f := newAssignedFixture(t, false, 2, rejectWorkPolicy, func(o *CollaborationOptions) { o.AssignedWork.MaxReports = 1 })
@@ -643,6 +683,45 @@ func TestAssignedWorkBackpressureTimeoutAndInputClosure(t *testing.T) {
 		}
 	})
 	t.Run("drain_until_work_deadline", func(t *testing.T) {
+		f := newAssignedFixture(t, false, 2, rejectWorkPolicy, func(o *CollaborationOptions) { o.WorkTimeout = time.Second })
+		ss := f.start(t, "deadline", false)
+		finishPeerSession(ss["a"])
+		finishPeerSession(ss["b"])
+		close(f.input)
+		close(f.proposals)
+		collabEventually(t, func() bool {
+			s := assignedSnapshot(t, f)
+			return s.Assignments[0].Outcome != nil && s.Assignments[1].Outcome != nil
+		})
+		if s := assignedSnapshot(t, f); s.Status != WorkPending || s.Settled {
+			t.Fatal("native answers or input closure completed aggregate before its deadline", s)
+		}
+		select {
+		case x := <-f.h.AssignedOutcomes():
+			t.Fatal("premature deadline outcome", x)
+		default:
+		}
+		// No caller cancellation or policy transition: the configured admitted-work
+		// lifetime itself must terminate the pending aggregate and drain the engine.
+		select {
+		case <-f.h.Done():
+		case <-time.After(3 * time.Second):
+			t.Fatal("configured work lifetime did not expire after input closure")
+		}
+		end := collabReceive(t, f.h.AssignedOutcomes())
+		if end.Work.Status != WorkCancelled || !end.Work.Settled || !end.Work.CancellationRequested || !errors.Is(end.Work.Err, context.DeadlineExceeded) || errors.Is(end.Work.Err, context.Canceled) || len(f.team.Ledger().Entries()) != 2 {
+			t.Fatal("work deadline lost terminal settlement or cause", end)
+		}
+		for _, a := range end.Work.Assignments {
+			if a.Outcome == nil || a.Outcome.Err != nil || a.Outcome.Result.TaskID == "" {
+				t.Fatal("deadline overwrote completed individual native evidence", a)
+			}
+		}
+		if _, ok := <-f.h.AssignedOutcomes(); ok {
+			t.Fatal("deadline published duplicate aggregate outcome")
+		}
+	})
+	t.Run("drain_until_caller_cancellation", func(t *testing.T) {
 		f := newAssignedFixture(t, false, 2, rejectWorkPolicy, nil)
 		w := assignedInput("deadline", false)
 		ctx, cancel := context.WithCancel(context.Background())
