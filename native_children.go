@@ -454,7 +454,11 @@ func (h *Collaboration) nativeChildEvent(c *controller, e Event) {
 	defer h.mu.Unlock()
 	lease := h.leases[e.Participant]
 	work := h.byID[e.WorkID]
-	if h.finished || e.CollaborationID != h.id || lease == nil || origin != lease || lease.agent.c != c || work == nil || work.row.AgentID != c.id || work.row.Participant != e.Participant {
+	if h.finished || e.CollaborationID != h.id || lease == nil || origin != lease || lease.agent.c != c || work == nil {
+		return
+	}
+	originalOwner := work.row.AgentID == c.id && work.row.Participant == e.Participant
+	if !originalOwner && !h.peerOwnsEventLocked(c, e) {
 		return
 	}
 	e.Data = append([]byte(nil), e.Data...)
