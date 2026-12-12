@@ -407,7 +407,7 @@ func (r *SDKRuntime) CloseAgentWithNativeChildren(ctx context.Context, id string
 		select {
 		case <-pending.done:
 		case <-ctx.Done():
-			return NativeChildSnapshot{}, ctx.Err()
+			return lostChildSnapshot(NativeChildSnapshot{}, ctx.Err()), ctx.Err()
 		}
 		return r.CloseAgentWithNativeChildren(ctx, id)
 	}

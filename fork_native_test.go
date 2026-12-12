@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -365,6 +366,85 @@ func TestNativeForkRuntimePendingStartClose(t *testing.T) {
 				t.Fatal(e)
 			}
 			closeWithinPhase()
+		})
+	}
+}
+
+func TestNativeForkRuntimePendingCloseLostRecovery(t *testing.T) {
+	for _, expired := range []bool{false, true} {
+		t.Run(fmt.Sprintf("expired=%v", expired), func(t *testing.T) {
+			b := fixtureRuntime(t, Codex, "FIXTURE_FORK=1")
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			startup, cancelStartup := context.WithCancel(ctx)
+			pending := &nativeStartup{cancel: cancelStartup, done: make(chan struct{})}
+			// A synthetic startup record controls cleanup without timing a native
+			// process exit or adding a production hook. The real closer owns cancellation;
+			// the startup record cannot quiesce until this cleanup barrier opens.
+			b.initializing = map[string]*nativeStartup{"pending": pending}
+			release, joined := make(chan struct{}), make(chan struct{})
+			var once sync.Once
+			unblock := func() { once.Do(func() { close(release) }) }
+			go func() {
+				defer close(joined)
+				<-startup.Done()
+				<-release
+				b.mu.Lock()
+				delete(b.initializing, "pending")
+				close(pending.done)
+				b.mu.Unlock()
+			}()
+			t.Cleanup(func() {
+				cancel()
+				cancelStartup()
+				unblock()
+				collabDone(t, joined)
+				closeCtx, stop := context.WithTimeout(context.Background(), 3*time.Second)
+				defer stop()
+				if err := b.CloseAgent(closeCtx, "pending"); err != nil {
+					t.Error("pending close cleanup", err)
+				}
+			})
+			closeCtx, stop := context.WithCancel(ctx)
+			want := error(context.Canceled)
+			if expired {
+				stop()
+				closeCtx, stop = context.WithDeadline(ctx, time.Now().Add(-time.Second))
+				want = context.DeadlineExceeded
+			} else {
+				stop()
+			}
+			defer stop()
+			snapshot, err := b.CloseAgentWithNativeChildren(closeCtx, "pending")
+			if !errors.Is(err, want) || !snapshot.ObservationLost || snapshot.Availability != AvailabilityUnavailable || snapshot.Complete || !errors.Is(snapshot.Err, want) {
+				t.Fatalf("pending close claimed quiescence: snapshot=%+v err=%v", snapshot, err)
+			}
+			collabDone(t, startup.Done())
+			select {
+			case <-pending.done:
+				t.Fatal("pending initialization cleanup was not held")
+			default:
+			}
+			request := Request{AgentID: "pending", Agent: AgentConfig{Provider: Codex}}
+			if err := b.Start(ctx, request); !errors.Is(err, ErrOwnershipConflict) {
+				t.Fatal("pending identity released before cleanup", err)
+			}
+			unblock()
+			collabDone(t, joined)
+			// After cleanup completes the actual native startup path can reuse ID.
+			if err := b.Start(ctx, request); err != nil {
+				t.Fatal("pending identity not reusable", err)
+			}
+			closeCtx, closeStop := context.WithTimeout(ctx, 3*time.Second)
+			defer closeStop()
+			if _, err := b.CloseAgentWithNativeChildren(closeCtx, "pending"); err != nil {
+				t.Fatal(err)
+			}
+			b.mu.Lock()
+			left, initializing := len(b.agents), len(b.initializing)
+			b.mu.Unlock()
+			if left != 0 || initializing != 0 {
+				t.Fatal("startup ownership leaked", left, initializing)
+			}
 		})
 	}
 }
