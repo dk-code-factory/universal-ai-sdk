@@ -236,6 +236,14 @@ func TestCollaborationSpendingSupervisorLedgerRecoveryAndFailure(t *testing.T) {
 			})
 		})
 	}
+	closeTeam := func(f *supervisorFixture) {
+		t.Helper()
+		finished := make(chan error, 1)
+		go func() { finished <- f.team.Close() }()
+		if err := collabReceive(t, finished); err != nil {
+			t.Fatal(err)
+		}
+	}
 	first := newFixture(ledger, 2)
 	source := first.start(t, "durable-repair")
 	peerPropose(t, source, "root", "b")
@@ -267,9 +275,7 @@ func TestCollaborationSpendingSupervisorLedgerRecoveryAndFailure(t *testing.T) {
 	}
 	first.cancel()
 	collabClose(t, first.h)
-	if err := first.team.Close(); err != nil {
-		t.Fatal(err)
-	}
+	closeTeam(first)
 	if err := ledger.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -334,9 +340,7 @@ func TestCollaborationSpendingSupervisorLedgerRecoveryAndFailure(t *testing.T) {
 	}
 	second.cancel()
 	collabClose(t, second.h)
-	if err := second.team.Close(); err != nil {
-		t.Fatal(err)
-	}
+	closeTeam(second)
 	_ = reopened.Close() // The injected already-closed descriptor reports failure.
 	disk, err := OpenLedger(path)
 	if err != nil {
