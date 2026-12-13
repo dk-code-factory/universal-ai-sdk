@@ -373,8 +373,9 @@ func (l *collaborationLiveness) stopLocked(reason string) {
 	l.stopTimerLocked()
 }
 
-// advanceLocked performs at most one issuance/timeout transition per assignment
-// per wake. It returns reserved claims for the existing W2 native-intent owner.
+// advanceLocked performs at most one reminder issuance or reminder-response timeout
+// per assignment per wake. Handler timeouts are processed independently.
+// It returns reserved claims for the existing W2 native-intent owner.
 // Integration must enqueue each claim under this same lock, never Message it.
 func (l *collaborationLiveness) advanceLocked() []*workLivenessPing {
 	if l == nil {

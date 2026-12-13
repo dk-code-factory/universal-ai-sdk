@@ -67,7 +67,9 @@ type CollaborationOptions struct {
 	// Delivery enables activation policy and fair native delivery. With work
 	// liveness disabled, nil preserves immediate controller queuing; a nonnil zero value selects bounded overlap.
 	Delivery *WorkDeliveryOptions
-	// WorkLiveness enables bounded explicit-update monitoring and fair overlap delivery.
+	// WorkLiveness enables bounded explicit-update monitoring. When enabled with
+	// nil Delivery, it selects default fair overlap; explicit Delivery governs mode
+	// and limits.
 	WorkLiveness *WorkLivenessOptions
 }
 

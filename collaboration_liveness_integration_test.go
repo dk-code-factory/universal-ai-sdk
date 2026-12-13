@@ -175,21 +175,41 @@ func TestWorkLivenessFIFOAndAcceptedProviderBlockedBaseline(t *testing.T) {
 	f.input <- assignedInput("first", false)
 	collabReceive(t, f.h.AssignedAdmissions())
 	first := collabReceive(t, f.sessions)
-	// At concurrency one B is actually controller-accepted even before model run.
-	livenessEvent(t, f, "task.queued", "first", "b")
+	if first.request.WorkID != "first" || (first.request.Participant != "a" && first.request.Participant != "b") || first.request.TaskID == "" {
+		t.Fatal(first.request)
+	}
+	blocked := "a"
+	if first.request.Participant == "a" {
+		blocked = "b"
+	}
+	t.Logf("first native assignee=%s; blocked accepted assignee=%s", first.request.Participant, blocked)
+	// The observed first native turn holds the sole provider permit. The other
+	// original assignee is actually controller-accepted but cannot run yet.
+	queued := livenessEvent(t, f, "task.queued", "first", blocked)
+	baseline := livenessRow(t, f.h, "first", blocked)
+	if queued.TaskID == "" || queued.TaskID == first.request.TaskID || !baseline.Armed || baseline.AnnouncementTaskID != queued.TaskID || baseline.AgentID != queued.AgentID || !baseline.LastUpdate.Equal(clock.Now()) {
+		t.Fatal("blocked assignee did not arm at actual acceptance", baseline, queued)
+	}
 	f.input <- assignedInput("second", false)
 	collabReceive(t, f.h.AssignedAdmissions())
 	livenessTick(f.h, clock, 100*time.Millisecond)
-	if r := livenessRow(t, f.h, "second", "a"); r.Armed || r.PingsIssued != 0 {
-		t.Fatal(r)
+	for _, alias := range []string{"a", "b"} {
+		if r := livenessRow(t, f.h, "second", alias); r.Armed || r.PingsIssued != 0 {
+			t.Fatal(r)
+		}
 	}
-	if r := livenessRow(t, f.h, "first", "b"); !r.Armed || r.PingsIssued != 1 {
-		t.Fatal(r)
+	if r := livenessRow(t, f.h, "first", blocked); !r.Armed || r.PingsIssued != 1 || r.AnnouncementTaskID != queued.TaskID || !r.LastUpdate.Equal(baseline.LastUpdate) {
+		t.Fatal("blocked assignee did not issue from its accepted baseline", r)
+	}
+	select {
+	case unexpected := <-f.sessions:
+		t.Fatal("another native turn bypassed the held provider permit", unexpected.request)
+	default:
 	}
 	close(first.finish)
 	// No slot was acquired by coordination; the other original task progresses.
 	next := collabReceive(t, f.sessions)
-	if next.request.WorkID != "first" || next.request.Participant == first.request.Participant {
+	if next.request.WorkID != "first" || next.request.Participant != blocked || next.request.TaskID != queued.TaskID {
 		t.Fatal(next.request)
 	}
 	f.control <- CollaborationControl{CancelWorkID: "first"}
@@ -324,7 +344,12 @@ func TestWorkLivenessInternalGuardBothOrdersAndRejectedWorkload(t *testing.T) {
 				if !a.lease.agent.c.cancelQueued(task) {
 					t.Fatal("expected actual queued task")
 				}
-				result, taskErr := task.Wait(context.Background())
+				waitCtx, waitCancel := context.WithTimeout(context.Background(), 2*time.Second)
+				defer waitCancel()
+				result, taskErr := task.Wait(waitCtx)
+				if !errors.Is(taskErr, context.Canceled) || errors.Is(taskErr, context.DeadlineExceeded) {
+					t.Fatal("accepted queued task did not publish cancellation", result, taskErr)
+				}
 				f.h.mu.Lock()
 				f.h.liveness.pingSettledLocked(p, result, taskErr)
 				f.h.mu.Unlock()
@@ -574,7 +599,12 @@ func TestWorkLivenessGuardPermitDoesNotInventAcceptedTask(t *testing.T) {
 	if !a.lease.agent.c.cancelQueued(filler) {
 		t.Fatal("filler not queued")
 	}
-	_, _ = filler.Wait(context.Background())
+	waitCtx, waitCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer waitCancel()
+	result, fillerErr := filler.Wait(waitCtx)
+	if !errors.Is(fillerErr, context.Canceled) || errors.Is(fillerErr, context.DeadlineExceeded) {
+		t.Fatal("queued filler did not publish cancellation", result, fillerErr)
+	}
 	if len(f.team.Ledger().Entries()) != 1 {
 		t.Fatal("permit rejection created accounting", f.team.Ledger().Entries())
 	}
@@ -628,7 +658,11 @@ func TestWorkLivenessReplacementKeepsHistoricalInstance(t *testing.T) {
 	f := newAssignedFixture(t, false, 2, rejectWorkPolicy, func(o *CollaborationOptions) { o.WorkLiveness = livenessOptions(clock) })
 	ss := f.start(t, "old", false)
 	oldID := ss["a"].request.AgentID
-	if err := f.agents[0].Close(); err != nil {
+	oldAgent := f.agents[0]
+	defer runtime.KeepAlive(oldAgent)
+	closed := make(chan error, 1)
+	go func() { closed <- oldAgent.Close() }()
+	if err := collabReceive(t, closed); err != nil {
 		t.Fatal(err)
 	}
 	collabReceive(t, f.h.AssignedOutcomes())
@@ -650,7 +684,11 @@ func TestWorkLivenessReplacementKeepsHistoricalInstance(t *testing.T) {
 	replacement, err := team.Start(ctx, "same")
 	if err != nil {
 		cancel()
-		team.Close()
+		closed := make(chan error, 1)
+		go func() { closed <- team.Close() }()
+		if closeErr := collabReceive(t, closed); closeErr != nil {
+			t.Error(closeErr)
+		}
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {

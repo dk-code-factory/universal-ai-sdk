@@ -605,9 +605,10 @@ Defaults are one minute inactivity, thirty seconds per response and handler,
 three lifetime pings and escalations per assignment, 64 retained history entries
 per assignment, 32768 assignment records, 128 records per output and eight active
 handlers. Zero fields select these defaults; negative bounds/durations reject.
-Updates replenish no budget or original deadline. A clock jump performs one
-transition per assignment per wake, without a catch-up burst. `Clock` uses the
-same synchronized, nondecreasing `CollaborationClock`/`CollaborationTimer`
+Updates replenish no budget or original deadline. A clock jump performs at most
+one reminder issuance or reminder-response timeout per assignment per wake,
+without a catch-up burst. Handler timeouts are processed independently. `Clock`
+uses the same synchronized, nondecreasing `CollaborationClock`/`CollaborationTimer`
 contract as coordination; nil inherits the configured coordinator clock or Go
 time. The engine selects one nearest liveness deadline timer.
 
