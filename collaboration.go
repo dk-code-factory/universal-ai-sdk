@@ -781,6 +781,15 @@ func (h *Collaboration) execute(ctx context.Context, w *collaborationWork, lease
 	// SDK locks and retain its safe result alongside the privileged original.
 	terminal.participantErr = classifyParticipantError(terminal.Outcome.Err)
 	h.mu.Lock()
+	// Final submission can observe expiry before the core timer runs. Reconcile
+	// this work under its existing limit owner before publishing its sole outcome.
+	if h.limits != nil {
+		row := h.limits.works[w.row.WorkID]
+		if row != nil && !row.row.Retired && !h.limitClock.Now().Before(row.row.Deadline) {
+			err := h.limits.exhaustionLocked(row, CollaborationWorkLifetime, CollaborationLimitWork, 0, 0, 0, collaborationLimitTarget{})
+			h.exhaustLimitWorkLocked(w, err)
+		}
+	}
 	if w.limitErr != nil {
 		terminal.Outcome.Err = errors.Join(terminal.Outcome.Err, w.limitErr)
 		terminal.State = "cancelled"

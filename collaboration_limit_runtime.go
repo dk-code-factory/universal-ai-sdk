@@ -348,23 +348,7 @@ func (h *Collaboration) deadlineTimerChannelLocked() <-chan time.Time {
 			}
 		}
 	}
-	if l := h.liveness; l != nil {
-		for _, r := range l.rows {
-			if r.row.Armed && !r.row.Retired {
-				include(r.row.Deadline)
-				if r.logical != nil {
-					include(r.row.Pings[r.logical.index].ResponseDeadline)
-				} else if r.physical == nil {
-					include(r.row.NextDeadline)
-				}
-			}
-		}
-		for e := range l.handlers {
-			if !e.timedOut && e.context.Err() == nil {
-				include(e.deadline)
-			}
-		}
-	}
+	include(h.liveness.nextDeadlineLocked())
 	if next.IsZero() {
 		h.stopLimitTimerLocked()
 		return nil
@@ -395,7 +379,11 @@ func (h *Collaboration) rootLimitDeadlineLocked(w *collaborationWork, parent *co
 	if parent != nil {
 		return now, parent.row.Request.RootDeadline, nil
 	}
-	d, err := limitDeadline(now, h.peers.options.Timeout)
+	duration := h.peers.options.Timeout
+	if remaining := w.limitDeadline.Sub(now); duration > 0 && remaining < duration {
+		duration = remaining
+	}
+	d, err := limitDeadline(now, duration)
 	if err != nil {
 		return now, time.Time{}, err
 	}

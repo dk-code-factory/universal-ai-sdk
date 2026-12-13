@@ -484,20 +484,18 @@ func (s *collaborationLimitState) waitDeadlineLocked(workID string, rootDeadline
 	if err := s.liveLocked(w, now, collaborationLimitTarget{}); err != nil {
 		return time.Time{}, err
 	}
-	deadline, err := limitDeadline(now, w.row.Effective.CoordinationTimeout)
-	if err != nil {
-		return time.Time{}, err
-	}
-	if deadline.After(w.row.Deadline) {
-		deadline = w.row.Deadline
-	}
+	deadline := w.row.Deadline
 	if !rootDeadline.IsZero() && deadline.After(rootDeadline) {
 		deadline = rootDeadline
 	}
 	if !deadline.After(now) {
 		return time.Time{}, ErrCoordinatorClosed
 	}
-	return deadline, nil
+	duration := w.row.Effective.CoordinationTimeout
+	if remaining := deadline.Sub(now); duration > 0 && remaining < duration {
+		duration = remaining
+	}
+	return limitDeadline(now, duration)
 }
 func copyCollaborationLimitError(e *CollaborationLimitError) *CollaborationLimitError {
 	if e == nil {
