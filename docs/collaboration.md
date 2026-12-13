@@ -50,6 +50,13 @@ install a new one. New definitions require a separately prepared replacement.
 Native prompt caches may depend on definitions, so treat schema changes as an
 explicit startup decision, not a grant update.
 
+Agents without an explicit `AgentConfig.Directory` receive separate SDK-managed
+workspaces. Agent/Orchestrator closure cleans these up after backend shutdown;
+pattern closure alone does not close borrowed Agents or release their workspaces.
+An explicit directory remains caller-owned. Native-history forks do not copy
+workspace contents. See [workspace ownership and recovery](../sdks/workspaces.md)
+for preservation, recovery and native-child lease limits.
+
 ## Inputs, outputs and work lifetime
 
 The caller owns Work and Control channels. A send proposes work; read the
