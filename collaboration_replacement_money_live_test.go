@@ -316,6 +316,16 @@ func TestReplacementLiveMoneyAcceptedQueueDenialAndPreacceptRejection(t *testing
 		t.Fatal(rejected)
 	}
 
+	// The rejected task's outcome is published before its delivery retirement.
+	// Wait for that real owner transition before capturing the full H1 readset;
+	// the two accepted old tasks remain held at their actual barriers.
+	collabEventually(t, func() bool {
+		f.h.mu.Lock()
+		defer f.h.mu.Unlock()
+		w := f.h.byID["queue-rejected"]
+		return w != nil && w.delivery.Settled && f.h.workSettledLocked(w)
+	})
+
 	f.replace(t)
 	if handle, err := f.old.MessageContent(f.ctx, ContentBlock{Type: ContentImage}); handle != nil || !errors.Is(err, ErrInvalidContent) {
 		t.Fatal("invalid content became accepted", handle, err)
