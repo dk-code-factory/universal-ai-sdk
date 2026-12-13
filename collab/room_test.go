@@ -233,8 +233,14 @@ func invoke(t *testing.T, s session, name string, input any) (any, error) {
 	return nil, nil
 }
 
-func TestRoomPublicConformance(t *testing.T)       { runPublicConformance(t, "room") }
-func TestConnectionPublicConformance(t *testing.T) { runPublicConformance(t, "connection") }
+func TestRoomPublicConformance(t *testing.T) {
+	t.Parallel()
+	runPublicConformance(t, "room")
+}
+func TestConnectionPublicConformance(t *testing.T) {
+	t.Parallel()
+	runPublicConformance(t, "connection")
+}
 func runPublicConformance(t *testing.T, pattern string) {
 	for _, bounded := range []bool{false, true} {
 		for _, prebound := range []bool{false, true} {
@@ -322,8 +328,14 @@ func runPublicConformance(t *testing.T, pattern string) {
 	}
 }
 
-func TestRoomPublicLifetimeParity(t *testing.T)       { runPublicLifetimeParity(t, "room") }
-func TestConnectionPublicLifetimeParity(t *testing.T) { runPublicLifetimeParity(t, "connection") }
+func TestRoomPublicLifetimeParity(t *testing.T) {
+	t.Parallel()
+	runPublicLifetimeParity(t, "room")
+}
+func TestConnectionPublicLifetimeParity(t *testing.T) {
+	t.Parallel()
+	runPublicLifetimeParity(t, "connection")
+}
 func runPublicLifetimeParity(t *testing.T, pattern string) {
 	for _, bounded := range []bool{false, true} {
 		for _, action := range []string{"cancel", "stop", "close", "external", "context", "overflow"} {
@@ -392,8 +404,13 @@ func runPublicLifetimeParity(t *testing.T, pattern string) {
 	}
 }
 
-func TestRoomPublicCallbackSettlement(t *testing.T) { runPublicCallbackSettlement(t, "room") }
+func TestRoomPublicCallbackSettlement(t *testing.T) {
+	t.Parallel()
+	runPublicCallbackSettlement(t, "room")
+}
 func TestConnectionPublicCallbackSettlement(t *testing.T) {
+	t.Parallel()
+
 	runPublicCallbackSettlement(t, "connection")
 }
 func runPublicCallbackSettlement(t *testing.T, pattern string) {
@@ -460,6 +477,8 @@ func runPublicCallbackSettlement(t *testing.T, pattern string) {
 }
 
 func TestRoomPublicConfiguration(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	retain := func(r *collab.Room) {

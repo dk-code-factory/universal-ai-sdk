@@ -8,6 +8,8 @@ import (
 )
 
 func TestSupervisorAdapterQueuedRequestPreservesTerminalCause(t *testing.T) {
+	t.Parallel()
+
 	for _, mode := range []string{"cancel-work", "original-deadline", "deadline-before-recorder", "custom-cause"} {
 		t.Run(mode, func(t *testing.T) {
 			clock := newCoordinatorClock()

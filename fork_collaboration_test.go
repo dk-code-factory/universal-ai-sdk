@@ -21,6 +21,8 @@ func (b *coordinatorForkBackend) Run(ctx context.Context, r Request, emit func(E
 // The coordinator's direct membership commit must honor the same controller
 // reservation as public Attach, including after outside-lock host validation.
 func TestNativeForkCoordinatorMembershipReservation(t *testing.T) {
+	t.Parallel()
+
 	for _, phase := range []string{"authorization", "initialization", "grant_recheck"} {
 		t.Run(phase, func(t *testing.T) {
 			entered, release := make(chan struct{}), make(chan struct{})

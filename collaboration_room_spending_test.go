@@ -13,6 +13,8 @@ import (
 // reservation owner after their real controller acceptance. Room count sealing
 // neither cancels the accepted supervisor nor turns its suggestion into status.
 func TestRoomSpendingConcurrentParticipantsAndSupervisor(t *testing.T) {
+	t.Parallel()
+
 	queued, running := make(chan Event, 3), make(chan Request, 2)
 	grant := make(chan struct{})
 	var once sync.Once

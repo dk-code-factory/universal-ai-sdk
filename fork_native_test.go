@@ -203,6 +203,8 @@ func nativeForkTeam(t *testing.T, p Provider, mode string) (*Orchestrator, *Agen
 }
 
 func TestOfflineNativeForkPinnedSuccess(t *testing.T) {
+	t.Parallel()
+
 	for _, p := range []Provider{Codex, Claude} {
 		t.Run(string(p), func(t *testing.T) {
 			o, a, b, ctx, log := nativeForkTeam(t, p, "success")
@@ -262,6 +264,8 @@ func TestOfflineNativeForkPinnedSuccess(t *testing.T) {
 }
 
 func TestOfflineNativeForkFailureAndCancellation(t *testing.T) {
+	t.Parallel()
+
 	for _, p := range []Provider{Codex, Claude} {
 		for _, mode := range []string{"malformed", "rpc_error", "hang", "partial", "sameid", "nonidle"} {
 			if p == Claude && (mode == "partial" || mode == "sameid") {
@@ -322,6 +326,8 @@ func TestOfflineNativeForkFailureAndCancellation(t *testing.T) {
 }
 
 func TestNativeForkRuntimePendingStartClose(t *testing.T) {
+	t.Parallel()
+
 	for _, p := range []Provider{Codex, Claude} {
 		t.Run(string(p), func(t *testing.T) {
 			ready := filepath.Join(t.TempDir(), "ready")
@@ -371,6 +377,8 @@ func TestNativeForkRuntimePendingStartClose(t *testing.T) {
 }
 
 func TestNativeForkRuntimePendingCloseLostRecovery(t *testing.T) {
+	t.Parallel()
+
 	for _, expired := range []bool{false, true} {
 		t.Run(fmt.Sprintf("expired=%v", expired), func(t *testing.T) {
 			b := fixtureRuntime(t, Codex, "FIXTURE_FORK=1")
@@ -450,6 +458,8 @@ func TestNativeForkRuntimePendingCloseLostRecovery(t *testing.T) {
 }
 
 func TestNativeForkRuntimeIdentityAndBusyGuards(t *testing.T) {
+	t.Parallel()
+
 	o, a, b, ctx, log := nativeForkTeam(t, Codex, "success")
 	_ = o
 	id := a.Status().AgentID

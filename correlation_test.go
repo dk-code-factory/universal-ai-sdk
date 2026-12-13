@@ -14,6 +14,8 @@ import (
 )
 
 func TestCorrelationConcurrentInstancesAndSnapshots(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := contentTestContext(t)
 	ready := make(chan Request, 2)
 	release := make(chan struct{})
@@ -126,6 +128,8 @@ func TestCorrelationConcurrentInstancesAndSnapshots(t *testing.T) {
 }
 
 func TestCorrelationReplacementAndLegacyLedger(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := contentTestContext(t)
 	path := filepath.Join(t.TempDir(), "ledger.jsonl")
 	legacy := []byte(`{"taskId":"legacy","agent":"same","runId":"old","estimatedUsd":null,"reportedUsd":null}` + "\n")
@@ -211,6 +215,8 @@ func TestCorrelationReplacementAndLegacyLedger(t *testing.T) {
 }
 
 func TestCorrelationCancellationFailureAndRejection(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := contentTestContext(t)
 	team, err := New(Options{Agents: map[string]AgentConfig{"a": {Provider: Codex}}, Backend: backendFunc(func(_ context.Context, r Request, _ func(Event)) (Response, error) {
 		return Response{Accounting: testAccounting()}, errors.New("partial turn failed")
@@ -261,6 +267,8 @@ type correlationContentBackend struct{ backendFunc }
 func (correlationContentBackend) ValidateContent(Request) error { return nil }
 
 func TestCorrelationContentQueuedAndFinalizing(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := contentTestContext(t)
 	started := make(chan struct{}, 1)
 	release := make(chan struct{})
@@ -351,6 +359,8 @@ func TestCorrelationContentQueuedAndFinalizing(t *testing.T) {
 }
 
 func TestCorrelationRejectsMalformedUTF8BeforeAcceptance(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := contentTestContext(t)
 	var runs, events atomic.Int32
 	team, err := New(Options{Agents: map[string]AgentConfig{"a": {Provider: Codex}},
@@ -400,6 +410,8 @@ func TestCorrelationRejectsMalformedUTF8BeforeAcceptance(t *testing.T) {
 }
 
 func TestCorrelationUnicodeRoundTrip(t *testing.T) {
+	t.Parallel()
+
 	for _, content := range []bool{false, true} {
 		name := "text"
 		if content {

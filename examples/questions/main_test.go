@@ -134,6 +134,8 @@ func terminalChoice(id, text string) agents.QuestionRequest {
 }
 
 func TestTerminalConcurrentDialogsStayTogether(t *testing.T) {
+	t.Parallel()
+
 	e := newTerminalFixture(t)
 	request := terminalChoice("a1", "alpha-first")
 	request.Questions[0].AllowNotes = true
@@ -170,6 +172,8 @@ func TestTerminalConcurrentDialogsStayTogether(t *testing.T) {
 }
 
 func TestTerminalCanceledWaiterDoesNotRenderOrConsume(t *testing.T) {
+	t.Parallel()
+
 	e := newTerminalFixture(t)
 	first := e.start(e.ctx, terminalChoice("active", "active-dialog"))
 	e.waitText(t, "active-dialog")
@@ -198,6 +202,8 @@ func TestTerminalCanceledWaiterDoesNotRenderOrConsume(t *testing.T) {
 }
 
 func TestTerminalActiveCancellationReleasesOwnership(t *testing.T) {
+	t.Parallel()
+
 	for _, stage := range []string{"selection", "notes"} {
 		t.Run(stage, func(t *testing.T) {
 			e := newTerminalFixture(t)
@@ -228,6 +234,8 @@ func TestTerminalActiveCancellationReleasesOwnership(t *testing.T) {
 }
 
 func TestTerminalAlreadyCanceledLeavesInputAvailable(t *testing.T) {
+	t.Parallel()
+
 	e := newTerminalFixture(t)
 	// Queue a line with the scanner before calling the canceled dialog. It must
 	// remain available for the subsequent healthy owner.
@@ -245,6 +253,8 @@ func TestTerminalAlreadyCanceledLeavesInputAvailable(t *testing.T) {
 }
 
 func TestTerminalLifetimeCancellationReleasesActiveDialog(t *testing.T) {
+	t.Parallel()
+
 	e := newTerminalFixture(t)
 	active := e.start(context.Background(), terminalChoice("active", "lifetime-dialog"))
 	e.waitText(t, "lifetime-dialog")
@@ -260,6 +270,8 @@ func TestTerminalLifetimeCancellationReleasesActiveDialog(t *testing.T) {
 }
 
 func TestTerminalUserCancellationReleasesOwnership(t *testing.T) {
+	t.Parallel()
+
 	e := newTerminalFixture(t)
 	request := terminalChoice("active", "user-cancel-dialog")
 	request.Questions[0].AllowNotes = true

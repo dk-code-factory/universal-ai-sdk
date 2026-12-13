@@ -199,6 +199,8 @@ func waitAssignedResults(t *testing.T, f *assignedFixture, n int) {
 }
 
 func TestAssignedWorkReportsRemainSeparateFromHostStatus(t *testing.T) {
+	t.Parallel()
+
 	for _, prebound := range []bool{false, true} {
 		t.Run(fmt.Sprint(prebound), func(t *testing.T) {
 			f := newAssignedFixture(t, prebound, 3, rejectWorkPolicy, nil)
@@ -285,6 +287,8 @@ func TestAssignedWorkReportsRemainSeparateFromHostStatus(t *testing.T) {
 	}
 }
 func TestAssignedWorkDifferentPolicies(t *testing.T) {
+	t.Parallel()
+
 	for _, accept := range []bool{false, true} {
 		t.Run(fmt.Sprint(accept), func(t *testing.T) {
 			policy := rejectWorkPolicy
@@ -319,6 +323,8 @@ func TestAssignedWorkDifferentPolicies(t *testing.T) {
 	}
 }
 func TestAssignedWorkMissingPolicyAndPreparedOperationRejectAdmission(t *testing.T) {
+	t.Parallel()
+
 	f := newAssignedFixture(t, false, 2, nil, nil)
 	f.input <- assignedInput("missing", false)
 	if a := collabReceive(t, f.h.AssignedAdmissions()); a.Admitted || !errors.Is(a.Err, ErrWorkStatusPolicy) {
@@ -342,6 +348,8 @@ func TestAssignedWorkMissingPolicyAndPreparedOperationRejectAdmission(t *testing
 	}
 }
 func TestAssignedWorkPolicyOutsideLocksAndStaleReadSet(t *testing.T) {
+	t.Parallel()
+
 	for _, change := range []string{"report", "room", "native"} {
 		t.Run(change, func(t *testing.T) {
 			entered := make(chan struct{}, 1)
@@ -394,6 +402,8 @@ func TestAssignedWorkPolicyOutsideLocksAndStaleReadSet(t *testing.T) {
 }
 
 func TestAssignedWorkReceiptsIdentityAndStableSchema(t *testing.T) {
+	t.Parallel()
+
 	f := newAssignedFixture(t, false, 2, rejectWorkPolicy, nil)
 	ss := f.start(t, "identity", false)
 	a, b := ss["a"], ss["b"]
@@ -450,6 +460,8 @@ func TestAssignedWorkReceiptsIdentityAndStableSchema(t *testing.T) {
 }
 
 func TestAssignedWorkTerminalWaitsForActualNativeAndPolicySettlement(t *testing.T) {
+	t.Parallel()
+
 	sessions := make(chan collaborationToolSession, 8)
 	nativeCancelled := make(chan struct{}, 2)
 	releaseNative := make(chan struct{})
@@ -552,6 +564,8 @@ func TestAssignedWorkTerminalWaitsForActualNativeAndPolicySettlement(t *testing.
 }
 
 func TestAssignedWorkCompletionCancellationRace(t *testing.T) {
+	t.Parallel()
+
 	for i := 0; i < 12; i++ {
 		entered := make(chan struct{}, 1)
 		release := make(chan struct{})
@@ -597,6 +611,8 @@ func TestAssignedWorkCompletionCancellationRace(t *testing.T) {
 }
 
 func TestAssignedWorkDuplicateAdmissionRetainsOriginalExecution(t *testing.T) {
+	t.Parallel()
+
 	f := newAssignedFixture(t, false, 2, rejectWorkPolicy, nil)
 	ss := f.start(t, "duplicate", false)
 	original := assignedSnapshot(t, f)
@@ -637,6 +653,8 @@ func TestAssignedWorkDuplicateAdmissionRetainsOriginalExecution(t *testing.T) {
 }
 
 func TestAssignedWorkBackpressureTimeoutAndInputClosure(t *testing.T) {
+	t.Parallel()
+
 	t.Run("reports", func(t *testing.T) {
 		f := newAssignedFixture(t, false, 2, rejectWorkPolicy, func(o *CollaborationOptions) { o.AssignedWork.MaxReports = 1 })
 		ss := f.start(t, "full", false)
@@ -799,6 +817,8 @@ func TestAssignedWorkBackpressureTimeoutAndInputClosure(t *testing.T) {
 }
 
 func TestAssignedWorkCoordinatorStopAndRoutesDoNotCompleteStatus(t *testing.T) {
+	t.Parallel()
+
 	var decisions chan CoordinatorDecision
 	f := newAssignedFixture(t, false, 2, rejectWorkPolicy, func(o *CollaborationOptions) {
 		decisions = make(chan CoordinatorDecision, 8)
@@ -844,6 +864,8 @@ func TestAssignedWorkCoordinatorStopAndRoutesDoNotCompleteStatus(t *testing.T) {
 }
 
 func TestAssignedWorkConcurrencyOneImmediateReportsAndLateRouting(t *testing.T) {
+	t.Parallel()
+
 	decisions := make(chan PeerDecision, 8)
 	f := newAssignedFixture(t, false, 1, rejectWorkPolicy, func(o *CollaborationOptions) { o.Peers = &PeerOptions{Decisions: decisions, Timeout: 5 * time.Second} })
 	f.input <- assignedInput("one", false)
@@ -904,6 +926,8 @@ func TestAssignedWorkConcurrencyOneImmediateReportsAndLateRouting(t *testing.T) 
 }
 
 func TestAssignedWorkOriginalTaskIsNotReplacedByPeerTurn(t *testing.T) {
+	t.Parallel()
+
 	backend := newInterruptBackend()
 	decisions := make(chan PeerDecision, 8)
 	f := newAssignedFixture(t, false, 2, rejectWorkPolicy, func(o *CollaborationOptions) { o.Peers = &PeerOptions{Decisions: decisions, Timeout: 5 * time.Second} }, backend)
@@ -972,6 +996,8 @@ func TestAssignedWorkOriginalTaskIsNotReplacedByPeerTurn(t *testing.T) {
 }
 
 func TestAssignedWorkFailedOriginalSubmissionClosesReady(t *testing.T) {
+	t.Parallel()
+
 	f := newAssignedFixture(t, false, 2, rejectWorkPolicy, nil)
 	f.h.mu.Lock()
 	lease := f.h.leases["a"]
@@ -998,6 +1024,8 @@ func TestAssignedWorkFailedOriginalSubmissionClosesReady(t *testing.T) {
 	}
 }
 func TestAssignedWorkRejectsInvalidPolicyTransitionsAndRevisionExhaustion(t *testing.T) {
+	t.Parallel()
+
 	for _, status := range []WorkStatus{WorkPending, "unknown"} {
 		t.Run(string(status), func(t *testing.T) {
 			policy := func(_ context.Context, _ WorkReport, s AssignedWorkSnapshot) (WorkStatusDecision, error) {
@@ -1034,6 +1062,8 @@ func TestAssignedWorkRejectsInvalidPolicyTransitionsAndRevisionExhaustion(t *tes
 }
 
 func TestAssignedWorkParticipantProjectionPreservesCompletedNativeErrors(t *testing.T) {
+	t.Parallel()
+
 	for _, prebound := range []bool{false, true} {
 		for _, mode := range participantProjectionErrorModes() {
 			t.Run(fmt.Sprintf("%t/%s", prebound, mode), func(t *testing.T) {
@@ -1145,6 +1175,8 @@ func TestAssignedWorkParticipantProjectionPreservesCompletedNativeErrors(t *test
 }
 
 func TestAssignedWorkPolicyErrorReceiptsRetainSafeClassification(t *testing.T) {
+	t.Parallel()
+
 	for _, prebound := range []bool{false, true} {
 		for _, mode := range append(participantProjectionErrorModes(), "work-errors") {
 			t.Run(fmt.Sprintf("%t/%s", prebound, mode), func(t *testing.T) {
@@ -1213,6 +1245,8 @@ func TestAssignedWorkPolicyErrorReceiptsRetainSafeClassification(t *testing.T) {
 }
 
 func TestAssignedWorkParticipantPolicyChangeInvalidatesStatusReadSet(t *testing.T) {
+	t.Parallel()
+
 	entered, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
 	unblock := func() { once.Do(func() { close(release) }) }
@@ -1264,6 +1298,8 @@ func (b *assignedOriginalChildBackend) Run(ctx context.Context, r Request, emit 
 }
 
 func TestAssignedWorkOriginalNativeChildEventsKeepExactOrigin(t *testing.T) {
+	t.Parallel()
+
 	b := &assignedOriginalChildBackend{peerChildBackend: &peerChildBackend{childBackend: newChildBackend()}}
 	f := newAssignedFixture(t, true, 2, rejectWorkPolicy, nil, b)
 	b.sessions = f.sessions

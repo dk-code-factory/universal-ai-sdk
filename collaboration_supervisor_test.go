@@ -168,6 +168,8 @@ func supervisorSend(call supervisorTestCall, r SupervisorResponse) {
 	call.reply <- supervisorTestReply{response: Response{Structured: data, Accounting: testAccounting()}}
 }
 func TestSupervisorEveryDecisionUsesC3(t *testing.T) {
+	t.Parallel()
+
 	for _, kind := range []string{"accept", "reject", "redirect", "revise", "update", "stop"} {
 		t.Run(kind, func(t *testing.T) {
 			f := newSupervisorFixture(t, 1, SupervisorOptions{}, nil)
@@ -226,6 +228,8 @@ func TestSupervisorEveryDecisionUsesC3(t *testing.T) {
 	}
 }
 func TestSupervisorSchemaAndEnvelopeRepair(t *testing.T) {
+	t.Parallel()
+
 	for _, mode := range []string{"malformed", "unknown", "text", "wrong-request", "wrong-root", "wrong-parent", "wrong-work", "wrong-proposal", "wrong-attempt", "wrong-revision", "wrong-deadline", "wrong-root-deadline", "finalize"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newSupervisorFixture(t, 1, SupervisorOptions{}, nil)
@@ -295,6 +299,8 @@ func TestSupervisorSchemaAndEnvelopeRepair(t *testing.T) {
 }
 
 func TestSupervisorNativeFailureCannotRepairOrApprove(t *testing.T) {
+	t.Parallel()
+
 	for _, valid := range []bool{false, true} {
 		t.Run(fmt.Sprint(valid), func(t *testing.T) {
 			f := newSupervisorFixture(t, 1, SupervisorOptions{}, nil)
@@ -324,6 +330,8 @@ func TestSupervisorNativeFailureCannotRepairOrApprove(t *testing.T) {
 	}
 }
 func TestSupervisorStaleDecisionAndHostGrantDenial(t *testing.T) {
+	t.Parallel()
+
 	for _, mode := range []string{"stale", "grant"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newSupervisorFixture(t, 1, SupervisorOptions{}, nil)
@@ -354,6 +362,8 @@ func TestSupervisorStaleDecisionAndHostGrantDenial(t *testing.T) {
 	}
 }
 func TestSupervisorStatusSuggestionsRemainHostPolicy(t *testing.T) {
+	t.Parallel()
+
 	for _, approve := range []bool{false, true} {
 		t.Run(fmt.Sprint(approve), func(t *testing.T) {
 			reports := make(chan WorkReport, 1)
@@ -406,6 +416,8 @@ func TestSupervisorStatusSuggestionsRemainHostPolicy(t *testing.T) {
 	}
 }
 func TestSupervisorFailureCancellationAndOwnership(t *testing.T) {
+	t.Parallel()
+
 	for _, mode := range []string{"failure", "cancel", "external-close", "close"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newSupervisorFixture(t, 1, SupervisorOptions{}, nil)
@@ -463,6 +475,8 @@ func TestSupervisorFailureCancellationAndOwnership(t *testing.T) {
 }
 
 func TestCoordinatorOutputSchemaStableIndependentAndStrict(t *testing.T) {
+	t.Parallel()
+
 	a, b := CoordinatorOutputSchema(), CoordinatorOutputSchema()
 	if !reflect.DeepEqual(a, b) {
 		t.Fatal("unstable schema")

@@ -58,6 +58,8 @@ func assertLimitCounts(t *testing.T, s *collaborationLimitState, accepted, reser
 	}
 }
 func TestCollaborationLimitStateNormalization(t *testing.T) {
+	t.Parallel()
+
 	if o, err := normalizeCollaborationLimits(nil, collaborationLimitAliases{}); err != nil || o != nil {
 		t.Fatalf("nil changed behavior: %v %v", o, err)
 	}
@@ -123,6 +125,8 @@ func TestCollaborationLimitStateNormalization(t *testing.T) {
 	}
 }
 func TestCollaborationLimitStateNarrowingAndAdmission(t *testing.T) {
+	t.Parallel()
+
 	s, _ := limitTestState(t, CollaborationLimits{MaxNativeAttempts: 4})
 	base := s.effective
 	for _, input := range []WorkLimitOverrides{{}, {MaxNativeAttempts: 1, MaxRepairsPerRoot: 1, Timeout: time.Second}, {MaxNativeAttempts: 4, MaxRepairsPerRoot: 3, Timeout: time.Minute}} {
@@ -174,6 +178,8 @@ func TestCollaborationLimitStateNarrowingAndAdmission(t *testing.T) {
 	}
 }
 func TestCollaborationLimitStateAttemptLifecycle(t *testing.T) {
+	t.Parallel()
+
 	s, target := limitTestState(t, CollaborationLimits{MaxNativeAttempts: 1})
 	c := limitTestReserve(t, s, target)
 	assertLimitCounts(t, s, 0, 1, 1)
@@ -228,6 +234,8 @@ func TestCollaborationLimitStateAttemptLifecycle(t *testing.T) {
 	}
 }
 func TestCollaborationLimitStateInvalidationRetainsUncertainty(t *testing.T) {
+	t.Parallel()
+
 	for _, retire := range []bool{false, true} {
 		t.Run(fmt.Sprint(retire), func(t *testing.T) {
 			s, target := limitTestState(t, CollaborationLimits{MaxNativeAttempts: 2})
@@ -274,6 +282,8 @@ func TestCollaborationLimitStateInvalidationRetainsUncertainty(t *testing.T) {
 	assertLimitCounts(t, s, 0, 0, 0)
 }
 func TestCollaborationLimitStateGlobalBoundaryAndConcurrency(t *testing.T) {
+	t.Parallel()
+
 	s, target := limitTestState(t, CollaborationLimits{MaxNativeAttempts: 7, MaxTotalNativeAttempts: 7})
 	if err := s.admitWorkLocked("other", limitTestNow, time.Time{}, WorkLimitOverrides{}); err != nil {
 		t.Fatal(err)
@@ -331,6 +341,8 @@ func TestCollaborationLimitStateGlobalBoundaryAndConcurrency(t *testing.T) {
 	}
 }
 func TestCollaborationLimitStateHistoryAndIdentity(t *testing.T) {
+	t.Parallel()
+
 	s, target := limitTestState(t, CollaborationLimits{MaxClaimRecords: 2})
 	for i := 0; i < 2; i++ {
 		c := limitTestReserve(t, s, target)
@@ -381,6 +393,8 @@ func TestCollaborationLimitStateHistoryAndIdentity(t *testing.T) {
 	}
 }
 func TestCollaborationLimitStateOriginalDeadlinesAndRepairs(t *testing.T) {
+	t.Parallel()
+
 	s, target := limitTestState(t, CollaborationLimits{MaxRepairsPerRoot: 2})
 	original := s.works["work"].row.Deadline
 	root := limitTestNow.Add(20 * time.Second)
@@ -447,6 +461,8 @@ func TestCollaborationLimitStateOriginalDeadlinesAndRepairs(t *testing.T) {
 	}
 }
 func TestCollaborationLimitStateCopiedRecovery(t *testing.T) {
+	t.Parallel()
+
 	s, target := limitTestState(t, CollaborationLimits{MaxNativeAttempts: 1, MaxTotalNativeAttempts: 1})
 	c := limitTestReserve(t, s, target)
 	if err := s.recordRepairLocked("work", "root", "r1", "schema", limitTestNow.Add(time.Second), limitTestNow); err != nil {
@@ -477,6 +493,8 @@ func TestCollaborationLimitStateCopiedRecovery(t *testing.T) {
 }
 
 func TestCollaborationLimitStateElapsedBoundaries(t *testing.T) {
+	t.Parallel()
+
 	for _, delta := range []time.Duration{-1, 0, 1} {
 		t.Run(fmt.Sprint(delta), func(t *testing.T) {
 			s, target := limitTestState(t, CollaborationLimits{})

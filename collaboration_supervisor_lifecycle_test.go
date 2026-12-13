@@ -14,6 +14,8 @@ import (
 )
 
 func TestSupervisorDetachReattachRetainsHistoryFreshAuthority(t *testing.T) {
+	t.Parallel()
+
 	f := newSupervisorFixture(t, 1, SupervisorOptions{}, nil)
 	source := f.start(t, "first")
 	peerPropose(t, source, "first", "b")
@@ -76,6 +78,8 @@ func TestSupervisorDetachReattachRetainsHistoryFreshAuthority(t *testing.T) {
 }
 
 func TestSupervisorRoleConfigurationAndAttachmentOrders(t *testing.T) {
+	t.Parallel()
+
 	for _, mode := range []string{"schema", "busy", "closed", "leased", "code-input", "alias", "same-name"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
@@ -169,6 +173,8 @@ func TestSupervisorRoleConfigurationAndAttachmentOrders(t *testing.T) {
 }
 
 func TestSupervisorInjectedClockQueueTurnAndRootDeadlines(t *testing.T) {
+	t.Parallel()
+
 	for _, mode := range []string{"queue", "turn", "root"} {
 		t.Run(mode, func(t *testing.T) {
 			clock := newCoordinatorClock()
@@ -180,6 +186,9 @@ func TestSupervisorInjectedClockQueueTurnAndRootDeadlines(t *testing.T) {
 				call := collabReceive(t, f.calls)
 				if mode == "root" {
 					clock.Advance(6 * time.Second)
+					// Observe expiry before releasing the model response. Advancing
+					// the clock alone does not schedule its cancellation observer.
+					collabDone(t, call.ctx.Done())
 					supervisorSend(call, supervisorReplyFor(call, "accept"))
 				} else {
 					clock.Advance(time.Second)
@@ -218,6 +227,8 @@ func TestSupervisorInjectedClockQueueTurnAndRootDeadlines(t *testing.T) {
 }
 
 func TestSupervisorFiniteRepairTurnPromptResponseAndOutputBounds(t *testing.T) {
+	t.Parallel()
+
 	for _, mode := range []string{"repairs", "root-turns", "turns", "requests", "pending", "prompt", "response", "output"} {
 		t.Run(mode, func(t *testing.T) {
 			o := SupervisorOptions{}
@@ -325,6 +336,8 @@ func TestSupervisorFiniteRepairTurnPromptResponseAndOutputBounds(t *testing.T) {
 }
 
 func TestSupervisorSerializedQueueAndRepairsKeepAdmissionDeadline(t *testing.T) {
+	t.Parallel()
+
 	for _, mode := range []string{"queue", "repair", "stale-repair"} {
 		t.Run(mode, func(t *testing.T) {
 			clock := newCoordinatorClock()
@@ -381,6 +394,8 @@ func TestSupervisorSerializedQueueAndRepairsKeepAdmissionDeadline(t *testing.T) 
 }
 
 func TestSupervisorCallbackClosureReadSetsAndFIFOProcessing(t *testing.T) {
+	t.Parallel()
+
 	for _, mode := range []string{"validator-close", "fifo"} {
 		t.Run(mode, func(t *testing.T) {
 			entered, release := make(chan struct{}), make(chan struct{})
@@ -452,6 +467,8 @@ func TestSupervisorCallbackClosureReadSetsAndFIFOProcessing(t *testing.T) {
 }
 
 func TestSupervisorSeparateStatusReceiptsUnauthorizedStaleAndPolicyClosure(t *testing.T) {
+	t.Parallel()
+
 	for _, mode := range []string{"unauthorized", "stale", "stale-room", "policy-close"} {
 		t.Run(mode, func(t *testing.T) {
 			entered, release := make(chan struct{}), make(chan struct{})
@@ -525,6 +542,8 @@ func TestSupervisorSeparateStatusReceiptsUnauthorizedStaleAndPolicyClosure(t *te
 }
 
 func TestSupervisorConfiguredOverlapAndPartialUnknownSpending(t *testing.T) {
+	t.Parallel()
+
 	f := newSupervisorFixture(t, 1, SupervisorOptions{}, func(o *CollaborationOptions) { o.Delivery = &WorkDeliveryOptions{MaxActive: 2} }, func(_ *supervisorFixture, o *Options, _ *SupervisorOptions) {
 		o.SpendingLimits = &SpendingLimits{Agents: map[string]SpendingLimit{"supervisor": {LimitUSD: 1, ReservationUSD: 1, Valuation: EstimatedValuation, UnknownCost: ReserveUnknownCost}}}
 	})
@@ -569,6 +588,8 @@ func TestSupervisorConfiguredOverlapAndPartialUnknownSpending(t *testing.T) {
 }
 
 func TestSupervisorMissingStatusPolicyRejectsBeforeNativeWork(t *testing.T) {
+	t.Parallel()
+
 	f := newSupervisorFixture(t, 1, SupervisorOptions{AllowStatusSuggestions: true}, func(o *CollaborationOptions) {
 		o.Work = nil
 		o.AssignedWork = &AssignedWorkOptions{}
@@ -581,6 +602,8 @@ func TestSupervisorMissingStatusPolicyRejectsBeforeNativeWork(t *testing.T) {
 }
 
 func TestSupervisorLateStatusCannotReopenTerminalWork(t *testing.T) {
+	t.Parallel()
+
 	clock := &supervisorStopGateClock{coordinatorFakeClock: newCoordinatorClock(), entered: make(chan struct{}), release: make(chan struct{})}
 	proposals := make(chan WorkStatusProposal, 1)
 	f := newSupervisorFixture(t, 2, SupervisorOptions{AllowStatusSuggestions: true, TurnTimeout: time.Second}, func(o *CollaborationOptions) {

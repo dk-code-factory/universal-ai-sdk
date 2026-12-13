@@ -6,6 +6,8 @@ import (
 )
 
 func TestNativeCodexNestedSpawnBeforeBindingRetainsLaunch(t *testing.T) {
+	t.Parallel()
+
 	correlation := Correlation{CollaborationID: "original-collaboration", WorkID: "original-work", Participant: "original-member"}
 	for _, bindFirst := range []bool{false, true} {
 		name := "spawn-before-binding"

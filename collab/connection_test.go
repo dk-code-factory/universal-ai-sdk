@@ -11,6 +11,8 @@ import (
 )
 
 func TestConnectionPublicConfigurationAndRequiredCatalog(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	retain := func(c *collab.Connection) {

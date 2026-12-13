@@ -48,6 +48,8 @@ func (b *gatedChildCloseBackend) CloseAgentWithNativeChildren(ctx context.Contex
 }
 
 func TestNativeChildrenCloseRetainsQueuedTerminalAfterEarlierRead(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	b := &gatedChildCloseBackend{SDKRuntime: fixtureRuntime(t, Codex), entered: make(chan struct{}), release: make(chan struct{})}
@@ -175,6 +177,8 @@ func (b *finalChildBackend) CloseAgentWithNativeChildren(context.Context, string
 	return copyChildSnapshot(b.final), b.closeErr
 }
 func TestNativeChildrenFinalHandoffFailureAndFrozenRecovery(t *testing.T) {
+	t.Parallel()
+
 	for _, failure := range []bool{false, true} {
 		t.Run(map[bool]string{false: "quiescent", true: "failed"}[failure], func(t *testing.T) {
 			b := &finalChildBackend{childBackend: newChildBackend(), final: NativeChildSnapshot{Support: SupportSupported, Availability: AvailabilityAvailable, Children: []NativeChild{{ChildID: "a-terminal", RunID: "run", State: NativeChildCompleted, Terminal: true}, {ChildID: "b-pending", State: NativeChildRunning}}}}
@@ -238,6 +242,8 @@ func (b *legacyChildCloseBackend) CloseAgent(_ context.Context, id string) error
 	return nil
 }
 func TestNativeChildrenLegacyCloseUsesLastAvailableSnapshot(t *testing.T) {
+	t.Parallel()
+
 	for _, hide := range []bool{false, true} {
 		t.Run(map[bool]string{false: "available", true: "unavailable"}[hide], func(t *testing.T) {
 			b := &legacyChildCloseBackend{childBackend: newChildBackend(), hideFinal: hide}
@@ -272,6 +278,8 @@ func TestNativeChildrenLegacyCloseUsesLastAvailableSnapshot(t *testing.T) {
 }
 
 func TestNativeChildrenOptionalBackpressureLeavesBorrowedInstanceUsable(t *testing.T) {
+	t.Parallel()
+
 	b := newChildBackend()
 	o, a := collaborationFixture(t, b)
 	_ = o

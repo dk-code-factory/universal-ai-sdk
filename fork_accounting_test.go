@@ -12,6 +12,8 @@ import (
 )
 
 func TestNativeForkPartialClaudeAccounting(t *testing.T) {
+	t.Parallel()
+
 	row := func(input float64, output bool) json.RawMessage {
 		v := map[string]any{"inputTokens": input * 1e6, "cacheReadInputTokens": 0, "cacheCreationInputTokens": 0, "webSearchRequests": 0}
 		if output {
@@ -105,6 +107,8 @@ func TestNativeForkPartialClaudeAccounting(t *testing.T) {
 }
 
 func TestNativeForkCapabilityErrorsAreTypedAndRedacted(t *testing.T) {
+	t.Parallel()
+
 	for _, read := range []int{1, 2} {
 		for _, kind := range []error{ErrNativeFailure, ErrUnavailable, context.Canceled, context.DeadlineExceeded} {
 			t.Run(fmt.Sprintf("read%d/%s", read, kind), func(t *testing.T) {
@@ -141,6 +145,8 @@ func TestNativeForkCapabilityErrorsAreTypedAndRedacted(t *testing.T) {
 }
 
 func TestNativeForkAbsentAccountingRetainsUnknownModels(t *testing.T) {
+	t.Parallel()
+
 	row := func(tokens int) json.RawMessage {
 		return json.RawMessage(fmt.Sprintf(`{"inputTokens":%d,"outputTokens":0,"cacheReadInputTokens":0,"cacheCreationInputTokens":0,"webSearchRequests":0}`, tokens*1_000_000))
 	}

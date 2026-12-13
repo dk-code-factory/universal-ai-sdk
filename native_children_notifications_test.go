@@ -41,6 +41,8 @@ func fixtureCodexStringStatuses(root string, send func(any)) {
 }
 
 func TestNativeCodexStringStatusNotifications(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	release := filepath.Join(t.TempDir(), "release")
@@ -154,6 +156,8 @@ func TestNativeCodexStringStatusNotifications(t *testing.T) {
 }
 
 func TestNativeCodexStatusPayloadsStayMethodScoped(t *testing.T) {
+	t.Parallel()
+
 	r := parserRouter(Codex)
 	var frames []wireFrame
 	if err := json.Unmarshal(codexStringStatusFixture, &frames); err != nil {

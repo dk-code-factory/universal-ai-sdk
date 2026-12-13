@@ -36,6 +36,8 @@ func queueTaskEvents(events []Event) map[string][]string {
 }
 
 func TestQueueEventsAtAcceptanceAndRejectedAccounting(t *testing.T) {
+	t.Parallel()
+
 	entered := make(chan Request, 1)
 	release := make(chan struct{})
 	var events queueEventLog
@@ -131,6 +133,8 @@ func TestQueueEventsAtAcceptanceAndRejectedAccounting(t *testing.T) {
 }
 
 func TestQueueCallbackCompletesBeforeExecutionAndShutdown(t *testing.T) {
+	t.Parallel()
+
 	for _, action := range []string{"execute", "cancel", "agent close", "team close"} {
 		t.Run(action, func(t *testing.T) {
 			var events queueEventLog
@@ -240,6 +244,8 @@ func TestQueueCallbackCompletesBeforeExecutionAndShutdown(t *testing.T) {
 }
 
 func TestQueueEventsConcurrentSubmissionShutdownRace(t *testing.T) {
+	t.Parallel()
+
 	for _, closeTeam := range []bool{false, true} {
 		t.Run(fmt.Sprintf("team=%t", closeTeam), func(t *testing.T) {
 			var events queueEventLog

@@ -16,6 +16,8 @@ import (
 // money. Two participant instances share a name; the dedicated supervisor has
 // its own name and shares their run. Capacity allows all three to execute.
 func TestCollaborationSpendingConcurrentParticipantsAndSupervisor(t *testing.T) {
+	t.Parallel()
+
 	queued, running := make(chan Event, 3), make(chan Request, 2)
 	grant := make(chan struct{})
 	var release sync.Once
@@ -140,6 +142,8 @@ func TestCollaborationSpendingConcurrentParticipantsAndSupervisor(t *testing.T) 
 }
 
 func TestCollaborationSpendingSupervisorValuationsAndUnknowns(t *testing.T) {
+	t.Parallel()
+
 	for _, test := range []struct {
 		name      string
 		valuation SpendingValuation
@@ -210,6 +214,8 @@ func TestCollaborationSpendingSupervisorValuationsAndUnknowns(t *testing.T) {
 }
 
 func TestCollaborationSpendingSupervisorLedgerRecoveryAndFailure(t *testing.T) {
+	t.Parallel()
+
 	path := filepath.Join(t.TempDir(), "spending.jsonl")
 	ledger, err := OpenLedger(path)
 	if err != nil {
@@ -361,6 +367,8 @@ func TestCollaborationSpendingSupervisorLedgerRecoveryAndFailure(t *testing.T) {
 }
 
 func TestCollaborationSpendingSupervisorCancelledAfterReservation(t *testing.T) {
+	t.Parallel()
+
 	type observed struct {
 		event Event
 		query CollaborationEligibility
@@ -439,6 +447,8 @@ func TestCollaborationSpendingSupervisorCancelledAfterReservation(t *testing.T) 
 }
 
 func TestCollaborationSpendingUnlimitedQueryLifecycle(t *testing.T) {
+	t.Parallel()
+
 	type observed struct {
 		event Event
 		query CollaborationEligibility

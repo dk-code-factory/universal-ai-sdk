@@ -66,6 +66,8 @@ func manualClockWait(t *testing.T, done <-chan struct{}) {
 }
 
 func TestManualCollaborationClockConstructorAndInvalidReceivers(t *testing.T) {
+	t.Parallel()
+
 	for _, initial := range []time.Time{
 		{}, time.Date(0, 12, 31, 23, 59, 59, 0, time.UTC), time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC),
 		time.Date(1, 1, 1, 0, 0, 0, 0, time.FixedZone("east", 3600)),
@@ -101,6 +103,8 @@ func TestManualCollaborationClockConstructorAndInvalidReceivers(t *testing.T) {
 }
 
 func TestManualCollaborationClockThresholdsAndJump(t *testing.T) {
+	t.Parallel()
+
 	clock := manualClockForTest(t, manualClockTestTime)
 	early := clock.NewTimer(time.Second)
 	equal := clock.NewTimer(2 * time.Second)
@@ -149,6 +153,8 @@ func TestManualCollaborationClockThresholdsAndJump(t *testing.T) {
 }
 
 func TestManualCollaborationClockImmediateTimersAndStop(t *testing.T) {
+	t.Parallel()
+
 	clock := manualClockForTest(t, manualClockTestTime)
 	for _, d := range []time.Duration{0, -1, time.Duration(math.MinInt64)} {
 		timer := clock.NewTimer(d)
@@ -178,6 +184,8 @@ func TestManualCollaborationClockImmediateTimersAndStop(t *testing.T) {
 }
 
 func TestManualCollaborationClockRejectedOperationsDoNotMutate(t *testing.T) {
+	t.Parallel()
+
 	end := time.Date(9999, 12, 31, 23, 59, 59, 999999999, time.UTC)
 	initial := end.Add(-2)
 	clock := manualClockForTest(t, initial)
@@ -220,6 +228,8 @@ func TestManualCollaborationClockRejectedOperationsDoNotMutate(t *testing.T) {
 }
 
 func TestManualCollaborationClockPublicationBeforeNotification(t *testing.T) {
+	t.Parallel()
+
 	clock := manualClockForTest(t, manualClockTestTime)
 	timer := clock.NewTimer(time.Second)
 	signals, err := clock.advance(time.Second)
@@ -246,6 +256,8 @@ func TestManualCollaborationClockPublicationBeforeNotification(t *testing.T) {
 }
 
 func TestManualCollaborationClockNoReadersAndRetiredTimers(t *testing.T) {
+	t.Parallel()
+
 	clock := manualClockForTest(t, manualClockTestTime)
 	const n = 2048
 	timers := make([]CollaborationTimer, n)
@@ -304,6 +316,8 @@ func TestManualCollaborationClockNoReadersAndRetiredTimers(t *testing.T) {
 }
 
 func TestManualCollaborationClockConcurrentAdvanceNowTimers(t *testing.T) {
+	t.Parallel()
+
 	clock := manualClockForTest(t, manualClockTestTime)
 	const workers = 8
 	const rounds = 128
@@ -346,6 +360,8 @@ func TestManualCollaborationClockConcurrentAdvanceNowTimers(t *testing.T) {
 }
 
 func TestManualCollaborationClockStopFiringRace(t *testing.T) {
+	t.Parallel()
+
 	clock := manualClockForTest(t, manualClockTestTime)
 	const n = 128
 	timers := make([]CollaborationTimer, n)

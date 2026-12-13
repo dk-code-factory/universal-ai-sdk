@@ -11,6 +11,8 @@ import (
 // Clean input closure rejects new legacy protocols but does not revoke a live
 // coordinator repair lineage that was admitted before that closure.
 func TestRoomLegacyRepairAfterInputSeal(t *testing.T) {
+	t.Parallel()
+
 	for _, prebound := range []bool{false, true} {
 		t.Run(fmt.Sprint(prebound), func(t *testing.T) {
 			f := newCoordinatorFixture(t, prebound, nil)

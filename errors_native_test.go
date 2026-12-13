@@ -58,6 +58,8 @@ func fixtureDiscoveryFailure(p Provider, prompt, session, turn string, send func
 	return true
 }
 func TestNativeTypedFailureFixtures(t *testing.T) {
+	t.Parallel()
+
 	for _, p := range []Provider{Codex, Claude, Antigravity} {
 		for _, scenario := range []struct {
 			prompt string
@@ -100,6 +102,8 @@ func TestNativeTypedFailureFixtures(t *testing.T) {
 	}
 }
 func TestNativeAuthenticationAndStartupCategories(t *testing.T) {
+	t.Parallel()
+
 	for _, tc := range []struct {
 		p    Provider
 		auth string
@@ -137,6 +141,8 @@ func TestNativeAuthenticationAndStartupCategories(t *testing.T) {
 }
 
 func TestNativeWrappedDeadlineAndQueuedCancellation(t *testing.T) {
+	t.Parallel()
+
 	r := fixtureRuntime(t, Codex)
 	setup, cancelSetup := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancelSetup()
@@ -199,6 +205,8 @@ func cleanupFixtureAgent(t *testing.T, r *SDKRuntime, id string) {
 }
 
 func TestClaudeHeadlessLoginRejectionGuidance(t *testing.T) {
+	t.Parallel()
+
 	for _, auth := range []string{"logged_out", "expired"} {
 		t.Run(auth, func(t *testing.T) {
 			r := fixtureRuntime(t, Claude, "FIXTURE_AUTH="+auth)
@@ -223,6 +231,8 @@ func TestClaudeHeadlessLoginRejectionGuidance(t *testing.T) {
 }
 
 func TestClaudeStructuredStatusAndExitBoundaries(t *testing.T) {
+	t.Parallel()
+
 	for _, tc := range []struct {
 		status string
 		kind   ErrorKind

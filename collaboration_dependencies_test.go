@@ -17,6 +17,8 @@ func dependencyTestEdge(from, to string) collaborationDependencyEdge {
 }
 
 func TestCollaborationDependencyForwardReferencesAndDAG(t *testing.T) {
+	t.Parallel()
+
 	var empty collaborationDependencyGraph
 	// Unknown B reserves a real graph endpoint, without claiming it is admitted.
 	first, err := empty.stage([]collaborationDependencyEdge{dependencyTestEdge("A", "B")}, dependencyTestLimits())
@@ -38,6 +40,8 @@ func TestCollaborationDependencyForwardReferencesAndDAG(t *testing.T) {
 }
 
 func TestCollaborationDependencyRejectsWholeBatch(t *testing.T) {
+	t.Parallel()
+
 	a, b, c := dependencyTestEdge("A", "B"), dependencyTestEdge("B", "C"), dependencyTestEdge("C", "A")
 	conflicting := a
 	conflicting.condition = collaborationDependencyFailed
@@ -82,6 +86,8 @@ func TestCollaborationDependencyRejectsWholeBatch(t *testing.T) {
 }
 
 func TestCollaborationDependencyCopiesOnSuccess(t *testing.T) {
+	t.Parallel()
+
 	storage := []collaborationDependencyEdge{dependencyTestEdge("A", "B"), dependencyTestEdge("sentinel", "untouched")}
 	prior := collaborationDependencyGraph{edges: storage[:1]}
 	input := []collaborationDependencyEdge{dependencyTestEdge("B", "C")}
@@ -124,6 +130,8 @@ func TestCollaborationDependencyCopiesOnSuccess(t *testing.T) {
 }
 
 func TestCollaborationDependencyMalformedDeclarations(t *testing.T) {
+	t.Parallel()
+
 	for _, label := range []string{"", " \t\n", string([]byte{0xff}), strings.Repeat("x", 257)} {
 		for _, bad := range []collaborationDependencyEdge{dependencyTestEdge(label, "valid"), dependencyTestEdge("valid", label)} {
 			if got, err := (collaborationDependencyGraph{}).stage([]collaborationDependencyEdge{bad}, dependencyTestLimits()); got != nil || !errors.Is(err, errCollaborationDependencyInvalid) {
@@ -158,6 +166,8 @@ func TestCollaborationDependencyMalformedDeclarations(t *testing.T) {
 }
 
 func TestCollaborationDependencyExactBounds(t *testing.T) {
+	t.Parallel()
+
 	prior := collaborationDependencyGraph{edges: []collaborationDependencyEdge{dependencyTestEdge("A", "B")}}
 	input := []collaborationDependencyEdge{dependencyTestEdge("B", "C")}
 	// Both unresolved IDs and repeated endpoint label bytes count. A→B→C is
@@ -206,6 +216,8 @@ func TestCollaborationDependencyExactBounds(t *testing.T) {
 }
 
 func TestCollaborationDependencyDeepChainAndDisconnectedTraversal(t *testing.T) {
+	t.Parallel()
+
 	const count = 2048
 	edges := make([]collaborationDependencyEdge, count)
 	bytes := 0
@@ -235,6 +247,8 @@ func TestCollaborationDependencyDeepChainAndDisconnectedTraversal(t *testing.T) 
 }
 
 func TestCollaborationDependencyConcurrentIndependentStages(t *testing.T) {
+	t.Parallel()
+
 	prior := collaborationDependencyGraph{edges: []collaborationDependencyEdge{dependencyTestEdge("A", "B")}}
 	for i := 0; i < 16; i++ {
 		t.Run(fmt.Sprint(i), func(t *testing.T) {

@@ -138,6 +138,8 @@ func TestExecutionLimitsParentExpiresDuringAdmission(t *testing.T) {
 }
 
 func TestExecutionLimitsAdmissionParentAndConfigurationControls(t *testing.T) {
+	t.Parallel()
+
 	for _, kind := range []string{"work", "assigned"} {
 		for _, mode := range []string{"live", "earlier-expired", "invalid-timeout", "calendar-overflow"} {
 			t.Run(kind+"/"+mode, func(t *testing.T) {

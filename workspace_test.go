@@ -76,6 +76,8 @@ func prepareTestWorkspace(t *testing.T, b *workspaceBackend, cleanup WorkspaceCl
 }
 
 func TestCallerWorkspaceBindingNeverOwnsOrDeletes(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	directory := workspaceTempDir(t)
@@ -116,6 +118,8 @@ func TestCallerWorkspaceBindingNeverOwnsOrDeletes(t *testing.T) {
 }
 
 func TestNativeWorkspaceCapabilitiesGateCreation(t *testing.T) {
+	t.Parallel()
+
 	for _, p := range []Provider{Codex, Claude, Antigravity} {
 		s, err := ReviewedCapabilities(p)
 		if err != nil || s.Lookup(FeatureWorkspaceIsolation).Support != SupportUnsupported {
@@ -152,6 +156,8 @@ func TestNativeWorkspaceCapabilitiesGateCreation(t *testing.T) {
 }
 
 func TestNativeWorkspaceCleanModifiedAndPreservePolicies(t *testing.T) {
+	t.Parallel()
+
 	for _, tc := range []struct {
 		name     string
 		policy   WorkspaceCleanup
@@ -197,6 +203,8 @@ func TestNativeWorkspaceCleanModifiedAndPreservePolicies(t *testing.T) {
 }
 
 func TestNativeWorkspaceFailureAndCancellationRetainOwnership(t *testing.T) {
+	t.Parallel()
+
 	for _, cancel := range []bool{false, true} {
 		t.Run(map[bool]string{true: "canceled", false: "failed"}[cancel], func(t *testing.T) {
 			b := nativeWorkspaceBackend()
@@ -236,6 +244,8 @@ func TestNativeWorkspaceFailureAndCancellationRetainOwnership(t *testing.T) {
 }
 
 func TestNativeWorkspaceUncertainReceiptAndEscapesPreserved(t *testing.T) {
+	t.Parallel()
+
 	for _, tc := range []string{"wrong-token", "escape", "no-receipt", "symlink"} {
 		t.Run(tc, func(t *testing.T) {
 			b := nativeWorkspaceBackend()
@@ -282,6 +292,8 @@ func TestNativeWorkspaceUncertainReceiptAndEscapesPreserved(t *testing.T) {
 }
 
 func TestWorkspacePathValidationAndReplacement(t *testing.T) {
+	t.Parallel()
+
 	real := workspaceTempDir(t)
 	link := filepath.Join(workspaceTempDir(t), "link")
 	if err := os.Symlink(real, link); err != nil {
@@ -335,6 +347,8 @@ func TestWorkspacePathValidationAndReplacement(t *testing.T) {
 }
 
 func TestWorkspaceUnknownInspectionAndCleanupFailure(t *testing.T) {
+	t.Parallel()
+
 	b := nativeWorkspaceBackend()
 	w := prepareTestWorkspace(t, b, RemoveCleanWorkspace)
 	failure := errors.New("inspection unavailable")
@@ -361,6 +375,8 @@ func TestWorkspaceUnknownInspectionAndCleanupFailure(t *testing.T) {
 }
 
 func TestWorkspaceCleanupIsSerializedAndIdempotent(t *testing.T) {
+	t.Parallel()
+
 	b := nativeWorkspaceBackend()
 	w := prepareTestWorkspace(t, b, RemoveCleanWorkspace)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -408,6 +424,8 @@ func TestWorkspaceCleanupIsSerializedAndIdempotent(t *testing.T) {
 }
 
 func TestWorkspaceBindConflictAndCopy(t *testing.T) {
+	t.Parallel()
+
 	b := nativeWorkspaceBackend()
 	w := prepareTestWorkspace(t, b, PreserveWorkspace)
 	if _, err := w.Bind(AgentConfig{Provider: Codex}); !errors.Is(err, ErrOwnershipConflict) {
@@ -428,6 +446,8 @@ func TestWorkspaceBindConflictAndCopy(t *testing.T) {
 }
 
 func TestWorkspaceCleanupRetainsExtraContainerFilesAndDoesNotReplay(t *testing.T) {
+	t.Parallel()
+
 	b := nativeWorkspaceBackend()
 	w := prepareTestWorkspace(t, b, RemoveCleanWorkspace)
 	extra := filepath.Join(w.Snapshot().Container, "unexpected")
@@ -455,6 +475,8 @@ func TestWorkspaceCleanupRetainsExtraContainerFilesAndDoesNotReplay(t *testing.T
 }
 
 func TestWorkspaceEmptyFailedCreationCanCleanOnlySDKContainer(t *testing.T) {
+	t.Parallel()
+
 	b := nativeWorkspaceBackend()
 	b.create = func(context.Context, NativeWorkspaceRequest) (NativeWorkspaceReceipt, error) {
 		return NativeWorkspaceReceipt{}, errors.New("failed before creation")
@@ -472,6 +494,8 @@ func TestWorkspaceEmptyFailedCreationCanCleanOnlySDKContainer(t *testing.T) {
 }
 
 func TestWorkspaceRemovalRevalidatesModificationRace(t *testing.T) {
+	t.Parallel()
+
 	b := nativeWorkspaceBackend()
 	w := prepareTestWorkspace(t, b, RemoveCleanWorkspace)
 	file := filepath.Join(w.Snapshot().Directory, "changed-after-inspect")
@@ -497,6 +521,8 @@ func TestWorkspaceRemovalRevalidatesModificationRace(t *testing.T) {
 }
 
 func TestWorkspaceReviewedContractMatchesProviderPins(t *testing.T) {
+	t.Parallel()
+
 	data, err := os.ReadFile("contracts/workspace-isolation.json")
 	if err != nil {
 		t.Fatal(err)
@@ -533,6 +559,8 @@ func workspaceGit(t *testing.T, ctx context.Context, dir string, args ...string)
 }
 
 func TestNativeWorkspaceGitFixturePreservesIgnoredChangesAndCommits(t *testing.T) {
+	t.Parallel()
+
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git is required for worktree fixture")
 	}
@@ -609,6 +637,8 @@ func TestNativeWorkspaceGitFixturePreservesIgnoredChangesAndCommits(t *testing.T
 }
 
 func TestWorkspaceRejectsPlainDirectoryReplacement(t *testing.T) {
+	t.Parallel()
+
 	b := nativeWorkspaceBackend()
 	w := prepareTestWorkspace(t, b, RemoveCleanWorkspace)
 	directory := w.Snapshot().Directory
@@ -630,6 +660,8 @@ func TestWorkspaceRejectsPlainDirectoryReplacement(t *testing.T) {
 }
 
 func TestWorkspaceAgentReplacementDoesNotAcquireResourceLifetime(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	b := nativeWorkspaceBackend()
@@ -676,6 +708,8 @@ func TestWorkspaceAgentReplacementDoesNotAcquireResourceLifetime(t *testing.T) {
 }
 
 func TestWorkspaceBindRejectsInvalidConfigurationWithoutChangingOwnership(t *testing.T) {
+	t.Parallel()
+
 	cyclic := map[string]any{}
 	cyclic["sensitive-marker"] = cyclic
 	tool := func(schema map[string]any) []Tool {
@@ -729,6 +763,8 @@ func (v workspaceJSONValue) MarshalJSON() ([]byte, error) {
 }
 
 func TestWorkspaceBindOwnsConfigurationAndPreservesCallbacks(t *testing.T) {
+	t.Parallel()
+
 	var nativeCalls, outputCalls, toolCalls atomic.Int32
 	var inputCalls, questionCalls, approvalCalls, executeCalls int
 	input := func(context.Context, string) (string, error) { inputCalls++; return "answer", nil }
@@ -802,6 +838,8 @@ func TestWorkspaceBindOwnsConfigurationAndPreservesCallbacks(t *testing.T) {
 }
 
 func TestWorkspaceBindPreservesValidLargeOutputSchemaNumbers(t *testing.T) {
+	t.Parallel()
+
 	for _, maximum := range []json.Number{"9007199254740993", "1e400"} {
 		t.Run(string(maximum), func(t *testing.T) {
 			b := nativeWorkspaceBackend()

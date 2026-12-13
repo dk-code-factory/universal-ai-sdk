@@ -80,6 +80,8 @@ func livenessForwardAgent(t *testing.T, backend Backend, config AgentConfig, que
 }
 
 func TestWorkLivenessAcceptedContextForwarding(t *testing.T) {
+	t.Parallel()
+
 	for _, mode := range []string{"backend", "native_input"} {
 		t.Run(mode, func(t *testing.T) {
 			queued := make(chan Event, 16)

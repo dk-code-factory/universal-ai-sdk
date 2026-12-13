@@ -34,6 +34,8 @@ func (b contentBackend) ValidateContent(r Request) error {
 }
 
 func TestContentValidationAndRedactedErrors(t *testing.T) {
+	t.Parallel()
+
 	data := testContentPNG(t)
 	largePixels := bytes.Clone(data)
 	binary.BigEndian.PutUint32(largePixels[16:20], 10000)
@@ -100,6 +102,8 @@ func TestContentValidationAndRedactedErrors(t *testing.T) {
 }
 
 func TestContentAcceptedMediaAndIndependentResourceCopies(t *testing.T) {
+	t.Parallel()
+
 	for _, media := range []string{"text/plain", "application/vnd.example+json", "application/x.custom"} {
 		if _, err := snapshotContent(context.Background(), "", []ContentBlock{{Type: ContentResourceLink, ResourceLink: &ResourceLinkContent{URI: "urn:link", Name: "link", MediaType: media}}}); err != nil {
 			t.Fatal("valid subtype rejected", media, err)
@@ -142,6 +146,8 @@ func TestContentAcceptedMediaAndIndependentResourceCopies(t *testing.T) {
 }
 
 func TestContentCustomBackendBinaryAndFileURI(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancelTest := contentTestContext(t)
 	blocks := []ContentBlock{
 		{Type: ContentResource, Resource: &ResourceContent{URI: "urn:binary", MediaType: "application/octet-stream", Data: []byte{1, 2, 3}}},
@@ -164,6 +170,8 @@ func TestContentCustomBackendBinaryAndFileURI(t *testing.T) {
 }
 
 func TestContentSnapshotsAtAcceptanceAndBackendBoundaries(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancelTest := contentTestContext(t)
 	data := testContentPNG(t)
 	original := bytes.Clone(data)
@@ -242,6 +250,8 @@ func TestContentSnapshotsAtAcceptanceAndBackendBoundaries(t *testing.T) {
 }
 
 func TestContentCustomBackendOptInAndParallelAPI(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancelTest := contentTestContext(t)
 	legacy := backendFunc(func(_ context.Context, r Request, _ func(Event)) (Response, error) {
 		return Response{Text: r.Prompt}, nil
@@ -285,6 +295,8 @@ func TestContentCustomBackendOptInAndParallelAPI(t *testing.T) {
 }
 
 func TestContentQueuedCancelAndValidationDoNotCreateExtraRows(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancelTest := contentTestContext(t)
 	started, release := make(chan struct{}), make(chan struct{})
 	var calls atomic.Int32
@@ -339,6 +351,8 @@ func TestContentQueuedCancelAndValidationDoNotCreateExtraRows(t *testing.T) {
 }
 
 func TestContentResourceReferencesNeverFetch(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancelTest := contentTestContext(t)
 	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { requests.Add(1) }))
@@ -359,6 +373,8 @@ func TestContentResourceReferencesNeverFetch(t *testing.T) {
 }
 
 func TestNativeDirectContentInvalidBeforeUncertainWork(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancelTest := contentTestContext(t)
 	r := fixtureRuntime(t, Codex)
 	team, err := New(Options{Backend: r, Agents: map[string]AgentConfig{"a": {Provider: Codex}}})
@@ -393,6 +409,8 @@ func TestNativeDirectContentInvalidBeforeUncertainWork(t *testing.T) {
 }
 
 func TestCustomContentValidatorErrorsStayOpaque(t *testing.T) {
+	t.Parallel()
+
 	for _, tc := range []struct {
 		name string
 		err  error

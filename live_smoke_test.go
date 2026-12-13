@@ -12,8 +12,14 @@ import (
 
 // These are opt-in integration smoke tests. They use prepared native credentials
 // and never trigger Login, installation, shell commands, or file operations.
-func TestLiveSmokeCodex(t *testing.T)  { testLiveSmoke(t, Codex) }
-func TestLiveSmokeClaude(t *testing.T) { testLiveSmoke(t, Claude) }
+func TestLiveSmokeCodex(t *testing.T) {
+	t.Parallel()
+	testLiveSmoke(t, Codex)
+}
+func TestLiveSmokeClaude(t *testing.T) {
+	t.Parallel()
+	testLiveSmoke(t, Claude)
+}
 func testLiveSmoke(t *testing.T, p Provider) {
 	prefix := "UNIVERSAL_LIVE_" + strings.ToUpper(string(p))
 	if os.Getenv(prefix) != "1" {

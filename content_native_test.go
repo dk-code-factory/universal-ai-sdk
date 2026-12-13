@@ -9,6 +9,7 @@ import (
 	"image"
 	"image/png"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -110,6 +111,8 @@ func readContentCaptures(t *testing.T, path string) []contentCapture {
 }
 
 func TestNativeOrderedContentAndRedaction(t *testing.T) {
+	t.Parallel()
+
 	for _, provider := range []Provider{Codex, Claude, Antigravity} {
 		t.Run(string(provider), func(t *testing.T) {
 			ctx, cancelTest := contentTestContext(t)
@@ -210,6 +213,8 @@ func TestNativeOrderedContentAndRedaction(t *testing.T) {
 }
 
 func TestNativeContentRejectionPreservesConversation(t *testing.T) {
+	t.Parallel()
+
 	resource := ContentBlock{Type: ContentResource, Resource: &ResourceContent{URI: "urn:secret-resource", MediaType: "text/plain", Data: []byte("secret-resource-data")}}
 	link := ContentBlock{Type: ContentResourceLink, ResourceLink: &ResourceLinkContent{URI: "https://example.invalid/secret-link", Name: "secret-name"}}
 	sourcePath := filepath.Join(t.TempDir(), "secret-source")
@@ -281,6 +286,8 @@ func TestNativeContentRejectionPreservesConversation(t *testing.T) {
 }
 
 func TestNativeContentCancelCleansSnapshotsWithoutReplay(t *testing.T) {
+	t.Parallel()
+
 	for _, provider := range []Provider{Codex, Claude, Antigravity} {
 		t.Run(string(provider), func(t *testing.T) {
 			ctx, cancelTest := contentTestContext(t)
@@ -337,6 +344,8 @@ func TestNativeContentCancelCleansSnapshotsWithoutReplay(t *testing.T) {
 }
 
 func TestNativeContentFileLinkRemainsReference(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancelTest := contentTestContext(t)
 	path := filepath.Join(t.TempDir(), "capture")
 	r, config := contentFixtureRuntime(t, Antigravity, "FIXTURE_CONTENT_CAPTURE="+path)
@@ -357,6 +366,23 @@ func TestNativeContentFileLinkRemainsReference(t *testing.T) {
 }
 
 func TestCodexContentAbsolutePathsWithRelativeTempDirectory(t *testing.T) {
+	if os.Getenv("UNIVERSAL_RELATIVE_TEMP_TEST") != "1" {
+		t.Parallel()
+		// This regression changes process-wide temp variables. Run its original
+		// assertions alone in a child so other parallel tests keep their environment.
+		ctx, cancel := context.WithTimeout(context.Background(), 2*contentTestTimeout)
+		defer cancel()
+		binary, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.CommandContext(ctx, binary, "-test.run=^TestCodexContentAbsolutePathsWithRelativeTempDirectory$")
+		cmd.Env = append(os.Environ(), "UNIVERSAL_RELATIVE_TEMP_TEST=1")
+		if output, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("relative temporary-directory regression: %v\n%s", err, output)
+		}
+		return
+	}
 	ctx, cancelTest := contentTestContext(t)
 	path := filepath.Join(t.TempDir(), "capture")
 	tempDirectory, agentDirectory := t.TempDir(), t.TempDir()
@@ -397,6 +423,8 @@ func TestCodexContentAbsolutePathsWithRelativeTempDirectory(t *testing.T) {
 }
 
 func TestNativeContentStructuredAndStreaming(t *testing.T) {
+	t.Parallel()
+
 	for _, provider := range []Provider{Codex, Claude} {
 		t.Run(string(provider), func(t *testing.T) {
 			ctx, cancelTest := contentTestContext(t)

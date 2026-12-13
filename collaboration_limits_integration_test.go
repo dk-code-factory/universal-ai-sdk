@@ -132,6 +132,8 @@ func (incomparableLimitClock) NewTimer(d time.Duration) CollaborationTimer {
 }
 
 func TestExecutionLimitsClockConfigurationCompatibility(t *testing.T) {
+	t.Parallel()
+
 	manual := manualClockForTest(t, manualClockTestTime)
 	another := manualClockForTest(t, manualClockTestTime)
 	custom := newCoordinatorClock()
@@ -181,6 +183,8 @@ func TestExecutionLimitsClockConfigurationCompatibility(t *testing.T) {
 }
 
 func TestExecutionLimitsFiveHundredTurnsSharedMoneyAndCount(t *testing.T) {
+	t.Parallel()
+
 	for _, money := range []bool{true, false} {
 		t.Run(fmt.Sprint(money), func(t *testing.T) {
 			var calls atomic.Int64
@@ -249,6 +253,8 @@ func TestExecutionLimitsFiveHundredTurnsSharedMoneyAndCount(t *testing.T) {
 }
 
 func TestExecutionLimitsPendingLifetimeWithLivenessDisabled(t *testing.T) {
+	t.Parallel()
+
 	for _, disabled := range []bool{false, true} {
 		t.Run(fmt.Sprint(disabled), func(t *testing.T) {
 			clock := manualClockForTest(t, manualClockTestTime)
@@ -305,6 +311,8 @@ func TestExecutionLimitsPendingLifetimeWithLivenessDisabled(t *testing.T) {
 // h.mu is held during the final manual-clock advance/guard boundary, preventing
 // collaboration timer processing. The private clock seam delays notifications.
 func TestExecutionLimitsFinalClockGuardBothOrders(t *testing.T) {
+	t.Parallel()
+
 	for _, cause := range []string{"clock", "terminal"} {
 		for _, permissionFirst := range []bool{false, true} {
 			t.Run(fmt.Sprint(cause, permissionFirst), func(t *testing.T) {
@@ -453,6 +461,8 @@ func boolInt(v bool) int {
 }
 
 func TestExecutionLimitsSupervisorAndParticipantRepairsShareRoot(t *testing.T) {
+	t.Parallel()
+
 	for _, scenario := range []struct {
 		name              string
 		participantRepair bool
@@ -523,6 +533,8 @@ func TestExecutionLimitsSupervisorAndParticipantRepairsShareRoot(t *testing.T) {
 }
 
 func TestExecutionLimitsReminderResetRetainsPhysicalAttempt(t *testing.T) {
+	t.Parallel()
+
 	for _, prebound := range []bool{false, true} {
 		t.Run(fmt.Sprint(prebound), func(t *testing.T) {
 			clock := manualClockForTest(t, manualClockTestTime)
@@ -595,6 +607,8 @@ func assertPartialLimitAllowance(t *testing.T, e SpendingEligibility, reserve bo
 	}
 }
 func TestExecutionLimitsPartialSpendingBothRoles(t *testing.T) {
+	t.Parallel()
+
 	for _, reserve := range []bool{false, true} {
 		policy := DenyUnknownCost
 		if reserve {
@@ -659,6 +673,8 @@ func TestExecutionLimitsPartialSpendingBothRoles(t *testing.T) {
 }
 
 func TestExecutionLimitsAcceptedFinancialDenialAfterEligibleRead(t *testing.T) {
+	t.Parallel()
+
 	started := make(chan Request, 4)
 	release := make(chan struct{})
 	var invoked atomic.Int64
@@ -732,6 +748,8 @@ func TestExecutionLimitsAcceptedFinancialDenialAfterEligibleRead(t *testing.T) {
 }
 
 func TestExecutionLimitsSupervisorUsesActualSeparateFinancialDomain(t *testing.T) {
+	t.Parallel()
+
 	var backend Backend
 	f := newSupervisorFixture(t, 1, SupervisorOptions{}, func(o *CollaborationOptions) { o.Limits = &CollaborationLimits{} }, func(_ *supervisorFixture, o *Options, _ *SupervisorOptions) { backend = o.Backend })
 	if err := f.h.DetachSupervisor(); err != nil {
@@ -795,6 +813,8 @@ func TestExecutionLimitsSupervisorUsesActualSeparateFinancialDomain(t *testing.T
 }
 
 func TestExecutionLimitsPinnedNativeParentChildCumulativeAccounting(t *testing.T) {
+	t.Parallel()
+
 	release := filepath.Join(t.TempDir(), "child-release")
 	backend := fixtureRuntime(t, Claude, "FIXTURE_CHILD_RELEASE="+release, "FIXTURE_CHILD_WHOLE_USD=1", "FIXTURE_CHILD_LARGE_USAGE=1")
 	events := make(chan Event, 128)
@@ -872,6 +892,8 @@ func TestExecutionLimitsPinnedNativeParentChildCumulativeAccounting(t *testing.T
 }
 
 func TestExecutionLimitsCancellationKeepsPartialFinanceOnce(t *testing.T) {
+	t.Parallel()
+
 	for _, mode := range []string{"work", "close", "external", "deadline"} {
 		t.Run(mode, func(t *testing.T) {
 			clock := manualClockForTest(t, manualClockTestTime)
@@ -936,6 +958,8 @@ func TestExecutionLimitsCancellationKeepsPartialFinanceOnce(t *testing.T) {
 }
 
 func TestExecutionLimitsSupervisorCancellationRetainsIncurredFinance(t *testing.T) {
+	t.Parallel()
+
 	f := newSupervisorFixture(t, 1, SupervisorOptions{}, func(o *CollaborationOptions) { o.Limits = &CollaborationLimits{} }, func(_ *supervisorFixture, o *Options, _ *SupervisorOptions) {
 		original := o.Backend
 		o.Backend = backendFunc(func(ctx context.Context, r Request, e func(Event)) (Response, error) {
@@ -965,6 +989,8 @@ func TestExecutionLimitsSupervisorCancellationRetainsIncurredFinance(t *testing.
 }
 
 func TestExecutionLimitsPeerFallbackAndSameWorkInbox(t *testing.T) {
+	t.Parallel()
+
 	t.Run("fallback", func(t *testing.T) {
 		sessions := make(chan collaborationToolSession, 8)
 		decisions := make(chan PeerDecision, 4)
@@ -1039,6 +1065,8 @@ func TestExecutionLimitsPeerFallbackAndSameWorkInbox(t *testing.T) {
 }
 
 func TestExecutionLimitsOriginalRootExpiresBeforeDelayedSupervisorReply(t *testing.T) {
+	t.Parallel()
+
 	clock := manualClockForTest(t, manualClockTestTime)
 	f := newSupervisorFixture(t, 1, SupervisorOptions{}, func(o *CollaborationOptions) {
 		o.Limits = &CollaborationLimits{Clock: clock, CoordinationTimeout: time.Second}
@@ -1078,6 +1106,8 @@ func TestExecutionLimitsOriginalRootExpiresBeforeDelayedSupervisorReply(t *testi
 }
 
 func TestExecutionLimitsQueueRejectionAfterPermissionRefundsOnlyUnaccepted(t *testing.T) {
+	t.Parallel()
+
 	started := make(chan struct{}, 1)
 	f := newExecutionLimitFixture(t, backendFunc(func(ctx context.Context, _ Request, _ func(Event)) (Response, error) {
 		started <- struct{}{}
@@ -1148,6 +1178,8 @@ func TestExecutionLimitsQueueRejectionAfterPermissionRefundsOnlyUnaccepted(t *te
 }
 
 func TestExecutionLimitsSDKPolicyDeadlineRetainsWorkerUntilReturn(t *testing.T) {
+	t.Parallel()
+
 	clock := manualClockForTest(t, manualClockTestTime)
 	entered := make(chan context.Context, 1)
 	release := make(chan struct{})
@@ -1200,6 +1232,8 @@ func TestExecutionLimitsSDKPolicyDeadlineRetainsWorkerUntilReturn(t *testing.T) 
 }
 
 func TestExecutionLimitsReplacementKeepsLifetimeAndActualNameBudget(t *testing.T) {
+	t.Parallel()
+
 	f := newExecutionLimitFixture(t, backendFunc(func(context.Context, Request, func(Event)) (Response, error) { return reportedLimitResponse(1), nil }), func(_ *CollaborationOptions, o *Options) {
 		limit := SpendingLimit{LimitUSD: 3, ReservationUSD: 1, Valuation: ReportedValuation, UnknownCost: DenyUnknownCost}
 		o.SpendingLimits = &SpendingLimits{Run: &limit, Agents: map[string]SpendingLimit{"worker": limit}}
@@ -1274,6 +1308,8 @@ func TestExecutionLimitsReplacementKeepsLifetimeAndActualNameBudget(t *testing.T
 }
 
 func TestExecutionLimitsHistoryAndAbandonedOutputRecovery(t *testing.T) {
+	t.Parallel()
+
 	t.Run("claim-history", func(t *testing.T) {
 		f := newExecutionLimitFixture(t, backendFunc(func(context.Context, Request, func(Event)) (Response, error) { return reportedLimitResponse(1), nil }), func(o *CollaborationOptions, _ *Options) { o.Limits.MaxClaimRecords = 1 }, false)
 		if a := f.admit(t, "one"); !a.Admitted {

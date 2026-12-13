@@ -22,6 +22,8 @@ func awaitLimitCoreDeadline(t *testing.T, h *Collaboration, deadline time.Time) 
 // There is no host-input receive, native settlement, W4 update or later wake to
 // hide the need to rearm the already sleeping core loop.
 func TestExecutionLimitsParticipantPolicyWakesDeadline(t *testing.T) {
+	t.Parallel()
+
 	for _, disabled := range []bool{false, true} {
 		for _, bound := range []string{"policy", "coordination", "work"} {
 			t.Run(fmt.Sprintf("disabled-%v/%s", disabled, bound), func(t *testing.T) {
@@ -106,6 +108,8 @@ func TestExecutionLimitsParticipantPolicyWakesDeadline(t *testing.T) {
 }
 
 func TestExecutionLimitsPolicyDeadlineErrorCategory(t *testing.T) {
+	t.Parallel()
+
 	for _, domain := range []string{"manual", "real", "legacy"} {
 		for _, mode := range []string{"deadline", "wrapped", "host-error", "parent-first"} {
 			t.Run(domain+"/"+mode, func(t *testing.T) {
@@ -217,6 +221,8 @@ func TestExecutionLimitsPolicyDeadlineErrorCategory(t *testing.T) {
 // follows completed Advance, with no intervening notification or lifecycle work.
 // The production absolute registration must not use that stale observation.
 func TestManualCollaborationClockAbsoluteRegistrationAfterAdvance(t *testing.T) {
+	t.Parallel()
+
 	for _, initial := range []time.Time{manualClockTestTime, time.Date(9999, 12, 31, 23, 59, 0, 0, time.UTC)} {
 		clock := manualClockForTest(t, initial)
 		deadline := initial.Add(60*time.Second - time.Nanosecond)
@@ -248,6 +254,8 @@ func TestManualCollaborationClockAbsoluteRegistrationAfterAdvance(t *testing.T) 
 }
 
 func TestExecutionLimitsCoreRearmsOriginalAbsoluteDeadline(t *testing.T) {
+	t.Parallel()
+
 	clock := manualClockForTest(t, manualClockTestTime)
 	entered := make(chan context.Context, 1)
 	release := make(chan struct{})
@@ -298,6 +306,8 @@ func TestExecutionLimitsCoreRearmsOriginalAbsoluteDeadline(t *testing.T) {
 }
 
 func TestManualCollaborationClockAbsoluteRegistrationConcurrentAdvance(t *testing.T) {
+	t.Parallel()
+
 	clock := manualClockForTest(t, manualClockTestTime)
 	var workers sync.WaitGroup
 	for worker := 0; worker < 8; worker++ {

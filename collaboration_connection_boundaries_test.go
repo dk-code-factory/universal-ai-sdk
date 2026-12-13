@@ -13,6 +13,8 @@ import (
 )
 
 func TestConnectionRecipeReadinessBothCatalogOrders(t *testing.T) {
+	t.Parallel()
+
 	for _, prebound := range []bool{false, true} {
 		t.Run(fmt.Sprint(prebound), func(t *testing.T) {
 			f := connectionFixture(t, prebound, false, 2, nil)
@@ -48,6 +50,8 @@ func TestConnectionRecipeReadinessBothCatalogOrders(t *testing.T) {
 }
 
 func TestConnectionDirectedExchangeAndImmutablePair(t *testing.T) {
+	t.Parallel()
+
 	for _, prebound := range []bool{false, true} {
 		t.Run(fmt.Sprint(prebound), func(t *testing.T) {
 			f := connectionFixture(t, prebound, false, 2, func(o *CollaborationOptions) { o.Connection.ReviewRevise = nil })
@@ -107,6 +111,8 @@ func TestConnectionDirectedExchangeAndImmutablePair(t *testing.T) {
 }
 
 func TestConnectionC3OutsideLockReadSetAndPhysicalDrain(t *testing.T) {
+	t.Parallel()
+
 	for _, mutation := range []string{"artifact", "grant", "terminal"} {
 		t.Run(mutation, func(t *testing.T) {
 			entered, release := make(chan struct{}), make(chan struct{})
@@ -172,6 +178,8 @@ func TestConnectionC3OutsideLockReadSetAndPhysicalDrain(t *testing.T) {
 }
 
 func TestConnectionExactLastChildHostAcceptanceAndCopiedEvidence(t *testing.T) {
+	t.Parallel()
+
 	for _, cap := range []int{0, 1} {
 		t.Run(fmt.Sprint(cap), func(t *testing.T) {
 			f := connectionFixture(t, false, false, 2, func(o *CollaborationOptions) {
@@ -260,6 +268,8 @@ func TestConnectionExactLastChildHostAcceptanceAndCopiedEvidence(t *testing.T) {
 }
 
 func TestConnectionRecipeLivenessAndOriginalDeadline(t *testing.T) {
+	t.Parallel()
+
 	clock := manualClockForTest(t, time.Date(2035, 1, 1, 0, 0, 0, 0, time.UTC))
 	f := connectionFixture(t, false, false, 2, func(o *CollaborationOptions) {
 		o.WorkLiveness = livenessOptions(clock)
@@ -301,6 +311,8 @@ func TestConnectionRecipeLivenessAndOriginalDeadline(t *testing.T) {
 }
 
 func TestConnectionOverlappingRecipeRoots(t *testing.T) {
+	t.Parallel()
+
 	f := connectionFixture(t, false, false, 2, func(o *CollaborationOptions) {
 		o.Delivery = &WorkDeliveryOptions{MaxActive: 2}
 		o.AssignedWork.StatusPolicy = acceptWorkPolicy
@@ -392,6 +404,8 @@ func TestConnectionOverlappingRecipeRoots(t *testing.T) {
 }
 
 func TestConnectionOwnershipRetiresArtifactWithoutRetargeting(t *testing.T) {
+	t.Parallel()
+
 	f := connectionFixture(t, false, false, 2, ownershipOptions)
 	ss := f.start(t, "epoch", false)
 	if _, err := recipeCall(t, ss["a"], "artifact", "old", "historical artifact", "", ""); err != nil {
@@ -421,6 +435,8 @@ func TestConnectionOwnershipRetiresArtifactWithoutRetargeting(t *testing.T) {
 }
 
 func TestConnectionNativeAttemptCapAndRecoveryHistory(t *testing.T) {
+	t.Parallel()
+
 	f := connectionFixture(t, false, false, 2, func(o *CollaborationOptions) {
 		o.Limits = &CollaborationLimits{MaxNativeAttempts: 3, MaxTotalNativeAttempts: 3}
 	})
@@ -461,6 +477,8 @@ func TestConnectionNativeAttemptCapAndRecoveryHistory(t *testing.T) {
 }
 
 func TestConnectionSharedMoneyAndPartialPhysicalSettlement(t *testing.T) {
+	t.Parallel()
+
 	running := make(chan Request, 2)
 	queued := make(chan Event, 2)
 	gate := make(chan struct{})
@@ -542,6 +560,8 @@ func TestConnectionSharedMoneyAndPartialPhysicalSettlement(t *testing.T) {
 }
 
 func TestConnectionExplicitEpochContinuationKeepsOriginalRoot(t *testing.T) {
+	t.Parallel()
+
 	for _, cap := range []int{0, 1} {
 		t.Run(fmt.Sprint(cap), func(t *testing.T) {
 			f := connectionFixture(t, false, false, 2, func(o *CollaborationOptions) {
@@ -628,7 +648,22 @@ func TestConnectionExplicitEpochContinuationKeepsOriginalRoot(t *testing.T) {
 			}
 			finishPeerSession(author)
 			finishPeerSession(ss["b"])
-			collabEventually(t, func() bool { return f.h.Snapshot().Limits.InFlight == 0 })
+			// Physical completion wakes assignment and peer recorders. Wait for
+			// their revisions too before submitting a revision-bound host report.
+			collabEventually(t, func() bool {
+				f.h.mu.Lock()
+				defer f.h.mu.Unlock()
+				w := f.h.byID["continue"]
+				if w.nativeActive != 0 || w.peerActive != 0 {
+					return false
+				}
+				for _, a := range allWorkAssignments(w) {
+					if a.row.Outcome == nil {
+						return false
+					}
+				}
+				return true
+			})
 			now := roomStatus(t, f, "continue")
 			if !reflect.DeepEqual(historical, f.h.Snapshot().Coordinator.Records[0]) || !now.Deadline.Equal(before.Deadline) || now.ReviewRevise.Revisions != 1 || len(now.History) != 1 || now.History[0].TaskID != ss["a"].request.TaskID || len(f.h.Snapshot().Limits.Work[0].Roots) != 1 || len(f.h.Snapshot().Limits.Work[0].Roots[0].Repairs) != 1 {
 				t.Fatal(now)
@@ -643,6 +678,8 @@ func TestConnectionExplicitEpochContinuationKeepsOriginalRoot(t *testing.T) {
 }
 
 func TestConnectionArtifactGrantChangeRequiresFreshAuthority(t *testing.T) {
+	t.Parallel()
+
 	f := connectionFixture(t, false, false, 2, nil)
 	ss := f.start(t, "grant", false)
 	artifact, _ := connectionArtifactReview(t, f, ss, "artifact")
@@ -655,6 +692,8 @@ func TestConnectionArtifactGrantChangeRequiresFreshAuthority(t *testing.T) {
 }
 
 func TestConnectionGuidanceCapacityCancelsAndRetainsEvidence(t *testing.T) {
+	t.Parallel()
+
 	f := connectionFixture(t, false, false, 2, func(o *CollaborationOptions) { o.Peers = &PeerOptions{MaxProposals: 2} })
 	ss := f.start(t, "overflow", false)
 	artifact, review := connectionArtifactReview(t, f, ss, "artifact")

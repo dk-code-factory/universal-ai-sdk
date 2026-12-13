@@ -25,6 +25,8 @@ func testPrices() PriceBook {
 }
 
 func TestParallelLimitsAndAgentIdentity(t *testing.T) {
+	t.Parallel()
+
 	var mu sync.Mutex
 	active, peak := 0, 0
 	perAgent := make(map[string]int)
@@ -83,6 +85,8 @@ func TestParallelLimitsAndAgentIdentity(t *testing.T) {
 }
 
 func TestFailureRecordsUsageAndDoesNotCancelSiblings(t *testing.T) {
+	t.Parallel()
+
 	backend := backendFunc(func(_ context.Context, request Request, _ func(Event)) (Response, error) {
 		response := Response{Accounting: testAccounting()}
 		if request.Prompt == "fail" {
@@ -106,6 +110,8 @@ func TestFailureRecordsUsageAndDoesNotCancelSiblings(t *testing.T) {
 }
 
 func TestCloseCancelsRunningAndQueuedTasks(t *testing.T) {
+	t.Parallel()
+
 	started := make(chan struct{}, 1)
 	backend := backendFunc(func(ctx context.Context, _ Request, _ func(Event)) (Response, error) {
 		started <- struct{}{}
@@ -139,6 +145,8 @@ func TestCloseCancelsRunningAndQueuedTasks(t *testing.T) {
 }
 
 func TestCancelledQueueAndValidation(t *testing.T) {
+	t.Parallel()
+
 	backend := backendFunc(func(context.Context, Request, func(Event)) (Response, error) {
 		t.Fatal("should not run")
 		return Response{}, nil
@@ -174,6 +182,8 @@ func TestCancelledQueueAndValidation(t *testing.T) {
 }
 
 func TestLedgerFailureReturnsAgentResultAndSignalsAccountingError(t *testing.T) {
+	t.Parallel()
+
 	ledger := NewLedger()
 	ledger.Close()
 	var eventType string

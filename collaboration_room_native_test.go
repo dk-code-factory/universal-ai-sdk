@@ -26,9 +26,13 @@ func (b roomNativeFixtureBackend) Run(ctx context.Context, r Request, emit func(
 	return b.SDKRuntime.Run(ctx, r, emit)
 }
 func TestRoomOfflineProviderReuseAndLoss(t *testing.T) {
+	t.Parallel()
+
 	runPatternOfflineProviderReuseAndLoss(t, false)
 }
 func TestConnectionOfflineProviderReuseAndLoss(t *testing.T) {
+	t.Parallel()
+
 	runPatternOfflineProviderReuseAndLoss(t, true)
 }
 func runPatternOfflineProviderReuseAndLoss(t *testing.T, connection bool) {
