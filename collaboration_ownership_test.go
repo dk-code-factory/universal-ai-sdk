@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -526,65 +527,73 @@ func TestWorkOwnershipStaleFullReadSetAndCooperativeShutdown(t *testing.T) {
 }
 
 func TestWorkOwnershipMixedC3Atomicity(t *testing.T) {
-	f := newAssignedFixture(t, false, 2, rejectWorkPolicy, func(o *CollaborationOptions) {
-		ownershipOptions(o)
-		o.Peers = &PeerOptions{}
-		o.Coordinator = &CoordinatorOptions{Decisions: make(chan CoordinatorDecision), ValidateGrants: func(context.Context, CoordinatorRequest, CoordinatorDecision) error { return nil }}
-	})
-	admitOwnershipWork(t, f, ownershipWork("source", "a"))
-	source := collabReceive(t, f.sessions)
-	target := ownershipWork("target", "")
-	target.Assignments[0].Claimable = true
-	target.Assignments[0].Candidates = []string{"b"}
-	w := admitOwnershipWork(t, f, target)
-	change := ownershipChange(w, "claim", "b")
-	effects := CoordinatorEffects{Ownership: []WorkOwnershipChange{change}, Metadata: []CoordinatorMetadata{{Participant: "b", Values: map[string]string{"state": "claimed"}}}, Dependencies: []WorkDependency{{Dependent: "future", Prerequisite: "later"}}}
-	if _, err := assignedTool(t, source, "coordinate", map[string]any{"action": "state", "key": "mixed", "effects": effects}); err != nil {
-		t.Fatal(err)
+	for _, prebound := range []bool{false, true} {
+		t.Run(fmt.Sprint(prebound), func(t *testing.T) {
+			f := newAssignedFixture(t, prebound, 2, rejectWorkPolicy, func(o *CollaborationOptions) {
+				ownershipOptions(o)
+				o.Peers = &PeerOptions{}
+				o.Coordinator = &CoordinatorOptions{Decisions: make(chan CoordinatorDecision), ValidateGrants: func(context.Context, CoordinatorRequest, CoordinatorDecision) error { return nil }}
+			})
+			admitOwnershipWork(t, f, ownershipWork("source", "a"))
+			source := collabReceive(t, f.sessions)
+			target := ownershipWork("target", "")
+			target.Assignments[0].Claimable = true
+			target.Assignments[0].Candidates = []string{"b"}
+			w := admitOwnershipWork(t, f, target)
+			change := ownershipChange(w, "claim", "b")
+			effects := CoordinatorEffects{Ownership: []WorkOwnershipChange{change}, Metadata: []CoordinatorMetadata{{Participant: "b", Values: map[string]string{"state": "claimed"}}}, Dependencies: []WorkDependency{{Dependent: "future", Prerequisite: "later"}}}
+			if _, err := assignedTool(t, source, "coordinate", map[string]any{"action": "state", "key": "mixed", "effects": effects}); err != nil {
+				t.Fatal(err)
+			}
+			req := collabReceive(t, f.h.CoordinatorRequests())
+			d := coordinatorDecisionFor(req, "mixed-decision", "update")
+			d.Effects = effects
+			f.h.coordinatorDecision(d)
+			r := collabReceive(t, f.h.CoordinatorResults())
+			if !r.Applied {
+				t.Fatal(r)
+			}
+			next := collabReceive(t, f.sessions)
+			if next.request.Participant != "b" {
+				t.Fatal(next.request)
+			}
+			snapshot := f.h.Snapshot()
+			if len(snapshot.WorkOwnership.Dependencies) != 1 || len(snapshot.Coordinator.Metadata) != 1 || findOwnershipWork(t, f.h, "target").Assignments[0].Epoch != 2 {
+				t.Fatal(snapshot)
+			}
+			f.h.coordinatorDecision(d)
+			if r := collabReceive(t, f.h.CoordinatorResults()); !r.Applied {
+				t.Fatal(r)
+			}
+			assertNoOwnershipSession(t, f)
+			// A graph cycle rejects the entire claim + metadata effect batch before dispatch.
+			other := ownershipWork("other", "")
+			other.Assignments[0].Claimable = true
+			other.Assignments[0].Candidates = []string{"supervisor"}
+			ow := admitOwnershipWork(t, f, other)
+			beforeMetadata := f.h.Snapshot().Coordinator.Metadata
+			bad := effects
+			bad.Metadata = []CoordinatorMetadata{{Participant: "b", Values: map[string]string{"state": "must-not-publish", "rejected-only": "cycle"}}}
+			bad.Ownership = []WorkOwnershipChange{ownershipChange(ow, "claim", "supervisor")}
+			bad.Dependencies = []WorkDependency{{Dependent: "later", Prerequisite: "future"}}
+			if _, err := assignedTool(t, source, "coordinate", map[string]any{"action": "state", "key": "bad-mixed", "effects": bad}); err != nil {
+				t.Fatal(err)
+			}
+			req = collabReceive(t, f.h.CoordinatorRequests())
+			d = coordinatorDecisionFor(req, "bad-mixed", "update")
+			d.Effects = bad
+			f.h.coordinatorDecision(d)
+			if r := collabReceive(t, f.h.CoordinatorResults()); r.Applied || !errors.Is(r.Err, ErrWorkDependency) {
+				t.Fatal(r)
+			}
+			if findOwnershipWork(t, f.h, "other").Assignments[0].Participant != "" || len(f.h.Snapshot().WorkOwnership.Dependencies) != 1 {
+				t.Fatal(f.h.Snapshot())
+			}
+			if afterMetadata := f.h.Snapshot().Coordinator.Metadata; !reflect.DeepEqual(beforeMetadata, afterMetadata) {
+				t.Fatal("rejected mixed transaction published metadata", beforeMetadata, afterMetadata)
+			}
+		})
 	}
-	req := collabReceive(t, f.h.CoordinatorRequests())
-	d := coordinatorDecisionFor(req, "mixed-decision", "update")
-	d.Effects = effects
-	f.h.coordinatorDecision(d)
-	r := collabReceive(t, f.h.CoordinatorResults())
-	if !r.Applied {
-		t.Fatal(r)
-	}
-	next := collabReceive(t, f.sessions)
-	if next.request.Participant != "b" {
-		t.Fatal(next.request)
-	}
-	snapshot := f.h.Snapshot()
-	if len(snapshot.WorkOwnership.Dependencies) != 1 || len(snapshot.Coordinator.Metadata) != 1 || findOwnershipWork(t, f.h, "target").Assignments[0].Epoch != 2 {
-		t.Fatal(snapshot)
-	}
-	f.h.coordinatorDecision(d)
-	if r := collabReceive(t, f.h.CoordinatorResults()); !r.Applied {
-		t.Fatal(r)
-	}
-	assertNoOwnershipSession(t, f)
-	// A graph cycle rejects the entire claim + metadata effect batch before dispatch.
-	other := ownershipWork("other", "")
-	other.Assignments[0].Claimable = true
-	other.Assignments[0].Candidates = []string{"supervisor"}
-	ow := admitOwnershipWork(t, f, other)
-	bad := effects
-	bad.Ownership = []WorkOwnershipChange{ownershipChange(ow, "claim", "supervisor")}
-	bad.Dependencies = []WorkDependency{{Dependent: "later", Prerequisite: "future"}}
-	if _, err := assignedTool(t, source, "coordinate", map[string]any{"action": "state", "key": "bad-mixed", "effects": bad}); err != nil {
-		t.Fatal(err)
-	}
-	req = collabReceive(t, f.h.CoordinatorRequests())
-	d = coordinatorDecisionFor(req, "bad-mixed", "update")
-	d.Effects = bad
-	f.h.coordinatorDecision(d)
-	if r := collabReceive(t, f.h.CoordinatorResults()); r.Applied || !errors.Is(r.Err, ErrWorkDependency) {
-		t.Fatal(r)
-	}
-	if findOwnershipWork(t, f.h, "other").Assignments[0].Participant != "" || len(f.h.Snapshot().WorkOwnership.Dependencies) != 1 {
-		t.Fatal(f.h.Snapshot())
-	}
-
 }
 
 func waitOwnershipSignal(t *testing.T, ch <-chan struct{}) {
