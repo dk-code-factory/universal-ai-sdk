@@ -11,7 +11,8 @@ import (
 )
 
 // Preserve the real installed offline SDKRuntime transport/cancellation owner.
-// Only unwrap the common work announcement's goal for the pinned fixture model.
+// Unwrap the common work announcement's goal for the pinned fixture model,
+// and replace every participant q prompt with "identity".
 type roomNativeFixtureBackend struct{ *SDKRuntime }
 
 func (b roomNativeFixtureBackend) Run(ctx context.Context, r Request, emit func(Event)) (Response, error) {
@@ -19,9 +20,18 @@ func (b roomNativeFixtureBackend) Run(ctx context.Context, r Request, emit func(
 	if json.Unmarshal([]byte(r.Prompt), &notice) == nil && notice.Goal != "" {
 		r.Prompt = notice.Goal
 	}
+	if r.Participant == "q" {
+		r.Prompt = "identity"
+	}
 	return b.SDKRuntime.Run(ctx, r, emit)
 }
 func TestRoomOfflineProviderReuseAndLoss(t *testing.T) {
+	runPatternOfflineProviderReuseAndLoss(t, false)
+}
+func TestConnectionOfflineProviderReuseAndLoss(t *testing.T) {
+	runPatternOfflineProviderReuseAndLoss(t, true)
+}
+func runPatternOfflineProviderReuseAndLoss(t *testing.T, connection bool) {
 	for _, provider := range []Provider{Codex, Claude, Antigravity} {
 		for _, prebound := range []bool{false, true} {
 			for _, mode := range []string{"idle", "settled", "input", "count", "cancel", "overflow"} {
@@ -29,7 +39,7 @@ func TestRoomOfflineProviderReuseAndLoss(t *testing.T) {
 					native := fixtureRuntime(t, provider, "GEMINI_API_KEY=fixture-api-key")
 					ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 					var team *Orchestrator
-					var agent *Agent
+					var agent, partner *Agent
 					var h *Collaboration
 					t.Cleanup(func() {
 						cancel()
@@ -49,6 +59,7 @@ func TestRoomOfflineProviderReuseAndLoss(t *testing.T) {
 							t.Error("offline cleanup deadline")
 						}
 						runtime.KeepAlive(agent)
+						runtime.KeepAlive(partner)
 					})
 					input := make(chan AssignedWork, 2)
 					proposals := make(chan WorkStatusProposal, 2)
@@ -59,7 +70,12 @@ func TestRoomOfflineProviderReuseAndLoss(t *testing.T) {
 						profile.MaxElapsed = 5 * time.Second
 					}
 					var err error
-					h, err = NewCollaboration(ctx, CollaborationOptions{Room: profile, AssignedWork: &AssignedWorkOptions{Work: input, Proposals: proposals, StatusPolicy: acceptWorkPolicy}, Control: control, Peers: &PeerOptions{}, Coordinator: &CoordinatorOptions{Decisions: make(chan CoordinatorDecision)}, EventCapacity: 128})
+					options := CollaborationOptions{Room: profile, AssignedWork: &AssignedWorkOptions{Work: input, Proposals: proposals, StatusPolicy: acceptWorkPolicy}, Control: control, Peers: &PeerOptions{}, Coordinator: &CoordinatorOptions{Decisions: make(chan CoordinatorDecision)}, EventCapacity: 128}
+					if connection {
+						options.Room.Required = nil
+						options.Connection = &CollaborationConnectionOptions{Participants: [2]string{"p", "q"}}
+					}
+					h, err = NewCollaboration(ctx, options)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -81,7 +97,21 @@ func TestRoomOfflineProviderReuseAndLoss(t *testing.T) {
 					if provider == Antigravity {
 						config.Billing = API
 					}
-					team, err = New(Options{Backend: roomNativeFixtureBackend{native}, Agents: map[string]AgentConfig{"same": config}, Prices: PriceBook{provider: testPrices()[Codex]}})
+					configs := map[string]AgentConfig{"same": config}
+					var partnerBridge *CollaborationBridge
+					if connection {
+						partnerConfig := config
+						partnerBridge = mustBridge(t, ConnectionOperations()...)
+						partnerConfig.Tools = []Tool{partnerBridge.Tool()}
+						if prebound {
+							partnerConfig.Tools, err = h.Tools("q", ConnectionOperations()...)
+							if err != nil {
+								t.Fatal(err)
+							}
+						}
+						configs["partner"] = partnerConfig
+					}
+					team, err = New(Options{Backend: roomNativeFixtureBackend{native}, Agents: configs, Prices: PriceBook{provider: testPrices()[Codex]}})
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -106,7 +136,26 @@ func TestRoomOfflineProviderReuseAndLoss(t *testing.T) {
 					if err = h.Attach("p", agent); err != nil {
 						t.Fatal(err)
 					}
+					if connection {
+						partner, err = team.Start(ctx, "partner")
+						if err != nil {
+							t.Fatal(err)
+						}
+						if !prebound {
+							if err = partnerBridge.Bind(h, "q", partner); err != nil {
+								t.Fatal(err)
+							}
+						}
+						if err = h.Attach("q", partner); err != nil {
+							t.Fatal(err)
+						}
+					}
 					if mode == "idle" {
+						if partner != nil {
+							if err = h.Detach("q"); err != nil {
+								t.Fatal(err)
+							}
+						}
 						if err = h.Detach("p"); err != nil {
 							t.Fatal(err)
 						}
@@ -115,7 +164,11 @@ func TestRoomOfflineProviderReuseAndLoss(t *testing.T) {
 						if mode == "cancel" || mode == "overflow" {
 							goal = "tool"
 						}
-						input <- AssignedWork{ID: "native-room", Goal: goal, Assignments: []WorkAssignment{{Participant: "p", Responsibility: "verify"}}}
+						work := AssignedWork{ID: "native-room", Goal: goal, Assignments: []WorkAssignment{{Participant: "p", Responsibility: "verify"}}}
+						if connection {
+							work.Assignments = append(work.Assignments, WorkAssignment{Participant: "q", Responsibility: "independent review"})
+						}
+						input <- work
 						if a := collabReceive(t, h.AssignedAdmissions()); !a.Admitted {
 							t.Fatal(a)
 						}
@@ -145,12 +198,27 @@ func TestRoomOfflineProviderReuseAndLoss(t *testing.T) {
 							if !errors.Is(err, ErrConversationLost) {
 								t.Fatal("active hard cancel falsely reused native conversation", err)
 							}
-							if len(team.Ledger().Entries()) != 3 {
+							expected := 3
+							if connection {
+								expected++
+							}
+							if len(team.Ledger().Entries()) != expected {
 								t.Fatal("native cancellation accounting", team.Ledger().Entries())
 							}
 							return
 						}
-						collabEventually(t, func() bool { s := h.Snapshot().AssignedWork; return len(s) == 1 && s[0].Assignments[0].Outcome != nil })
+						collabEventually(t, func() bool {
+							s := h.Snapshot().AssignedWork
+							if len(s) != 1 {
+								return false
+							}
+							for _, a := range s[0].Assignments {
+								if a.Outcome == nil {
+									return false
+								}
+							}
+							return true
+						})
 						if mode == "input" {
 							close(input)
 						}
@@ -171,6 +239,20 @@ func TestRoomOfflineProviderReuseAndLoss(t *testing.T) {
 							if err = h.Detach("p"); err != nil {
 								t.Fatal(err)
 							}
+							if partner != nil {
+								if err = h.Detach("q"); err != nil {
+									t.Fatal(err)
+								}
+							}
+						}
+					}
+					if partner != nil {
+						handle, e := partner.Message(ctx, "identity")
+						if e != nil {
+							t.Fatal(e)
+						}
+						if _, e = handle.Wait(ctx); e != nil {
+							t.Fatal("clean borrowed partner", e)
 						}
 					}
 					followup, err := agent.Message(ctx, "identity")

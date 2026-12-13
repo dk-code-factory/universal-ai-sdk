@@ -31,6 +31,13 @@ func (h *Collaboration) coordinatorCommitLocked(r *coordinatorRecord, d Coordina
 	if err != nil {
 		return err
 	}
+	var reviewTarget *coordinatorRecord
+	if d.Kind == "request_repair" {
+		reviewTarget, err = h.reviewRepairCheckLocked(r, d)
+		if err != nil {
+			return err
+		}
+	}
 	var plan peerCommitPlan
 	metadata := make(map[string]map[string]string, len(c.metadata))
 	for k, v := range c.metadata {
@@ -76,6 +83,11 @@ func (h *Collaboration) coordinatorCommitLocked(r *coordinatorRecord, d Coordina
 				return ErrCollaborationTools
 			}
 			members[m.Participant] = m.Agent
+		}
+	}
+	for alias := range members {
+		if !h.connectionAlias(alias) {
+			return ErrConnectionConfiguration
 		}
 	}
 	if len(members) > h.options.MaxParticipants || uint64(len(d.Effects.Membership)) > math.MaxUint64-h.membershipRevision {
@@ -254,6 +266,12 @@ func (h *Collaboration) coordinatorCommitLocked(r *coordinatorRecord, d Coordina
 	if err := h.finalWorkEffectsLocked(workPlan, members, grantMaps); err != nil {
 		return err
 	}
+	if reviewTarget != nil {
+		c := reviewTarget.route.source.agent.c
+		if c.collaborationTools.grantRevision != reviewTarget.row.Request.Proposal.GrantRevision {
+			return ErrReviewRevise
+		}
+	}
 	// All potential failures precede this point. No outside callback participates
 	// in the commit, and native intent goroutines cannot run until h.mu is released.
 	h.applyWorkEffectsLocked(workPlan)
@@ -298,6 +316,10 @@ func (h *Collaboration) coordinatorCommitLocked(r *coordinatorRecord, d Coordina
 	c.revision++
 	r.row.State = d.Kind
 	switch d.Kind {
+	case "request_repair":
+		h.coordinatorEndRequestLocked(r)
+		h.installReviewRepairLocked(r, reviewTarget, d)
+		h.peerFinishLocked(r.route, "repair_requested", nil)
 	case "accept", "redirect":
 		h.coordinatorEndRequestLocked(r)
 		h.peerApplyLocked(r.route, plan)
@@ -346,8 +368,14 @@ func (h *Collaboration) coordinatorVariantLocked(r *coordinatorRecord, d Coordin
 	if !utf8.ValidString(d.Content) || !utf8.ValidString(d.Guidance) || !utf8.ValidString(d.Reason) {
 		return ErrCoordinatorDecision
 	}
+	if err := h.recipeDecisionCheckLocked(r, d); err != nil {
+		return err
+	}
 	peer := r.row.Request.Kind == "peer"
 	switch d.Kind {
+	case "request_repair":
+		_, err := h.reviewRepairCheckLocked(r, d)
+		return err
 	case "accept", "redirect":
 		if !peer || d.Guidance != "" {
 			return ErrCoordinatorDecision

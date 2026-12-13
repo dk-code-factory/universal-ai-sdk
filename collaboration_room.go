@@ -79,7 +79,7 @@ func normalizeRoomOptions(o *CollaborationOptions) error {
 	seen := map[string]bool{}
 	for i := range r.Required {
 		p := &r.Required[i]
-		if !peerName(p.Participant) || seen[p.Participant] || len(p.Operations) > 4 {
+		if !peerName(p.Participant) || seen[p.Participant] || len(p.Operations) > 5 {
 			return ErrRoomConfiguration
 		}
 		seen[p.Participant] = true
@@ -89,7 +89,7 @@ func normalizeRoomOptions(o *CollaborationOptions) error {
 		}
 		sort.Strings(p.Operations)
 		for j, name := range p.Operations {
-			if name != "coordinate" && name != "participant" && name != "peer" && name != "work" || j > 0 && p.Operations[j-1] == name {
+			if name != "coordinate" && name != "participant" && name != "peer" && name != "work" && !(name == "review_revise" && o.Connection != nil && o.Connection.ReviewRevise != nil) || j > 0 && p.Operations[j-1] == name {
 				return ErrRoomConfiguration
 			}
 		}
@@ -293,7 +293,7 @@ func (h *Collaboration) roomReadinessLocked(input *AssignedWork) (func(), []Room
 		}
 	}
 	canonical := map[string]CollaborationOperation{}
-	for _, op := range RoomOperations() {
+	for _, op := range ConnectionOperations() {
 		canonical[op.Name] = op
 	}
 	aliases := make([]string, 0, len(requirements))

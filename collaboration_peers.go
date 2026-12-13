@@ -53,6 +53,8 @@ type PeerGroup struct {
 // Candidates are frozen at proposal admission. A redirect explicitly chooses a
 // different current recipient set; a group is never expanded again implicitly.
 type PeerProposal struct {
+	ReviewRevise *ReviewReviseReference
+
 	AssignmentID string
 	Epoch        uint64
 	Correlation
@@ -110,6 +112,8 @@ type PeerToolResult struct {
 	Deliveries []PeerDelivery
 }
 type PeerRoutingRecord struct {
+	Kind, RequestID string // guidance is a host-created delivery wait, not a new peer proposal
+
 	Proposal        PeerProposal
 	State           string
 	Decisions       []PeerDecisionResult
@@ -125,6 +129,8 @@ type PeerSnapshot struct {
 }
 
 type peerRoute struct {
+	record *coordinatorRecord // explicit host guidance has no new byProposal entry
+
 	assignment *assignedAssignment
 
 	row           PeerRoutingRecord
@@ -379,6 +385,12 @@ func (h *Collaboration) collaborationInvocationLocked(contextErr error, inv Coll
 }
 func (h *Collaboration) peerProposeLocked(inv CollaborationInvocation, stamp collaborationExecution, key, content, group string, recipients []string, parents ...*coordinatorRecord) (PeerReceipt, error) {
 	p := h.peers
+	if err := h.connectionRecipientsLocked(inv.Participant, group, recipients); err != nil {
+		return PeerReceipt{}, err
+	}
+	if h.reviewEnabled() && stamp.recipe == nil {
+		return PeerReceipt{}, ErrReviewRevise
+	}
 	if len(recipients) > p.options.MaxRecipients || !peerName(key) || !utf8.ValidString(content) || strings.TrimSpace(content) == "" || len(content) > p.options.MaxContentBytes || (group != "" && !peerName(group)) || (group == "") == (len(recipients) == 0) {
 		return PeerReceipt{}, &toolInputError{"peer proposal requires bounded key/content and recipients or group"}
 	}
@@ -387,7 +399,7 @@ func (h *Collaboration) peerProposeLocked(inv CollaborationInvocation, stamp col
 	if old := p.byKey[dedup]; old != nil {
 		requestRecipients := append([]string(nil), recipients...)
 		sort.Strings(requestRecipients)
-		if old.row.Proposal.Content != content || old.row.Proposal.Group != group || !reflect.DeepEqual(old.row.Proposal.Recipients, requestRecipients) {
+		if !sameRecipe(old.row.Proposal.ReviewRevise, stamp.recipe) || old.row.Proposal.Content != content || old.row.Proposal.Group != group || !reflect.DeepEqual(old.row.Proposal.Recipients, requestRecipients) {
 			return PeerReceipt{}, ErrPeerConflict
 		}
 		return PeerReceipt{ProposalID: old.row.Proposal.ProposalID, WorkID: inv.WorkID, State: "proposed"}, nil
@@ -446,7 +458,7 @@ func (h *Collaboration) peerProposeLocked(inv CollaborationInvocation, stamp col
 	}
 	requested := append([]string(nil), recipients...)
 	sort.Strings(requested)
-	proposal := PeerProposal{AssignmentID: inv.AssignmentID, Epoch: inv.Epoch, Correlation: inv.Correlation, ProposalID: newID(), Key: key, AgentID: inv.AgentID, TaskID: inv.TaskID, MembershipRevision: inv.MembershipRevision, GrantRevision: inv.GrantRevision, Recipients: requested, Group: group, Content: content, Candidates: candidates, Revision: h.peerRevisionLocked(), CreatedAt: created, Deadline: deadline.UTC()}
+	proposal := PeerProposal{ReviewRevise: copyRecipeReference(stamp.recipe), AssignmentID: inv.AssignmentID, Epoch: inv.Epoch, Correlation: inv.Correlation, ProposalID: newID(), Key: key, AgentID: inv.AgentID, TaskID: inv.TaskID, MembershipRevision: inv.MembershipRevision, GrantRevision: inv.GrantRevision, Recipients: requested, Group: group, Content: content, Candidates: candidates, Revision: h.peerRevisionLocked(), CreatedAt: created, Deadline: deadline.UTC()}
 	route := &peerRoute{row: PeerRoutingRecord{Proposal: proposal, State: "pending"}, source: stamp.membership, work: w, context: routeCtx, cancel: cancel}
 	c := stamp.controller
 	c.mu.Lock()
@@ -517,6 +529,7 @@ func (h *Collaboration) peerReceiptLocked(receipt PeerReceipt) {
 }
 
 func copyPeerProposal(p PeerProposal) PeerProposal {
+	p.ReviewRevise = copyRecipeReference(p.ReviewRevise)
 	p.Recipients = append([]string(nil), p.Recipients...)
 	p.Candidates = append([]CollaborationParticipant(nil), p.Candidates...)
 	return p
@@ -661,6 +674,9 @@ func (h *Collaboration) peerPrepareLocked(route *peerRoute, d PeerDecision, grou
 	default:
 		return plan, ErrPeerDecision
 	}
+	if err := h.connectionRecipientsLocked(proposal.Participant, "", aliases); err != nil {
+		return plan, err
+	}
 	leases := make([]*collaborationLease, len(aliases))
 	for i, alias := range aliases {
 		lease := h.leases[alias]
@@ -719,7 +735,7 @@ func (h *Collaboration) peerApplyLocked(route *peerRoute, plan peerCommitPlan) {
 		delivery := &peerDelivery{lease: lease, claimed: make(chan struct{}), row: PeerDelivery{SenderAssignmentID: proposal.AssignmentID, SenderEpoch: proposal.Epoch, Correlation: Correlation{CollaborationID: h.id, WorkID: proposal.WorkID, Participant: aliases[i]}, ID: newID(), ProposalID: proposal.ProposalID, AgentID: lease.agent.c.id, Sender: proposal.Participant, SenderAgentID: proposal.AgentID, SenderTaskID: proposal.TaskID, Content: content, State: "approved"}}
 		if route.repairWaiting {
 			delivery.row.Purpose = "repair"
-			r := h.coordinator.byProposal[proposal.ProposalID]
+			r := h.coordinatorForRouteLocked(route)
 			req := r.row.Request
 			delivery.row.Repair = &CoordinatorRepair{RequestID: req.ID, RootID: req.RootID, ParentID: req.ParentID, Attempt: req.Attempt, Deadline: r.deadline, RootDeadline: req.RootDeadline}
 		}

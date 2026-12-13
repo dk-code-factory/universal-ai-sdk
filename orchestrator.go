@@ -626,6 +626,12 @@ func (c *controller) execute(m *message) {
 				c.failChildObservation(runErr)
 				return
 			}
+			request := Request{Correlation: m.correlation, TaskID: m.id, AgentID: c.id, Agent: copyConfig(c.config), Prompt: m.prompt, Content: copyContent(m.content)}
+			// SDK-only C4 preparation runs outside controller/workload locks and
+			// before invoked accounting. No model has evaluated this view yet.
+			if runErr = prepareSupervisorExecution(m.ctx, c, &request); runErr != nil {
+				return
+			}
 			c.mu.Lock()
 			if c.interruptLost {
 				runErr = typed(ErrConversationLost, "interruption left this conversation uncertain")
@@ -640,7 +646,7 @@ func (c *controller) execute(m *message) {
 				return
 			}
 			invoked = true
-			response, runErr = c.team.backend.Run(m.ctx, Request{Correlation: m.correlation, TaskID: m.id, AgentID: c.id, Agent: copyConfig(c.config), Prompt: m.prompt, Content: copyContent(m.content)}, emit)
+			response, runErr = c.team.backend.Run(m.ctx, request, emit)
 			c.backendReturned(m, runErr)
 			cost = estimateWithHistory(response.Accounting, c.baseline, c.ran, c.config, c.team.prices, c.lineage.Depth > 0)
 			c.baseline = nextAccountingBaseline(response.Accounting, c.baseline, c.lineage.Depth > 0)

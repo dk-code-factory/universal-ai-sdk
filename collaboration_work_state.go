@@ -117,6 +117,8 @@ type WorkAssignmentSnapshot struct {
 // means all original native, routing and policy obligations actually finished.
 // A terminal Status can be visible before Settled; reports never overwrite it.
 type AssignedWorkSnapshot struct {
+	ReviewRevise *ReviewReviseSnapshot
+
 	CollaborationID, WorkID, Goal  string
 	Status                         WorkStatus
 	Revision                       uint64
@@ -221,6 +223,7 @@ func (h *Collaboration) WorkStatusResults() <-chan WorkStatusResult {
 	return h.assigned.results
 }
 func copyAssignedWork(s AssignedWorkSnapshot) AssignedWorkSnapshot {
+	s.ReviewRevise = copyRecipe(s.ReviewRevise)
 	s.Assignments = copyWorkAssignments(s.Assignments)
 	s.History = copyWorkAssignments(s.History)
 	s.Reports = append([]WorkReport(nil), s.Reports...)
@@ -248,6 +251,7 @@ func (h *Collaboration) assignedRoomRevisionLocked() CoordinatorRevision {
 }
 func (h *Collaboration) assignedSnapshotLocked(w *collaborationWork) AssignedWorkSnapshot {
 	s := w.assigned.row
+	s.ReviewRevise = h.recipeSnapshotLocked(w)
 	s.RoomRevision = h.assignedRoomRevisionLocked()
 	s.Assignments = nil
 	for _, a := range w.assigned.assignments {
@@ -472,6 +476,9 @@ func (h *Collaboration) admitAssigned(input AssignedWork) {
 	}
 }
 func (h *Collaboration) validateAssignedLocked(w AssignedWork) error {
+	if err := h.connectionAdmissionLocked(w); err != nil {
+		return err
+	}
 	o := h.assigned.options
 	if o.StatusPolicy == nil {
 		return ErrWorkStatusPolicy

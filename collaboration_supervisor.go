@@ -44,8 +44,9 @@ type SupervisorRequest struct {
 	Diagnostic string
 }
 type SupervisorTurn struct {
-	Attempt int
-	Outcome Outcome
+	Attempt         int
+	Outcome         Outcome
+	PreparedRequest *SupervisorRequest // copied pre-Backend execution view, when prepared
 }
 
 // SupervisorResult preserves actual task outcomes separately from C3 and W1
@@ -66,15 +67,17 @@ type SupervisorSnapshot struct {
 	Records              []SupervisorResult
 }
 type supervisorRequest struct {
-	request            SupervisorRequest
-	deadline           time.Time
-	record             SupervisorResult
-	source             *coordinatorRecord
-	ack                chan CoordinatorResult
-	decisionID         string
-	statusRoomRevision CoordinatorRevision
-	lease              *collaborationLease
-	tasks              map[string]bool
+	request              SupervisorRequest
+	deadline             time.Time
+	record               SupervisorResult
+	source               *coordinatorRecord
+	ack                  chan CoordinatorResult
+	decisionID           string
+	statusRoomRevision   CoordinatorRevision
+	lease                *collaborationLease
+	tasks                map[string]bool
+	statusPending        bool // W3 policy keeps this work obligation through physical return
+	workActive, finished bool // exactly one request-owned supervisorActive reservation
 }
 type collaborationSupervisor struct {
 	options       SupervisorOptions
@@ -282,6 +285,7 @@ func copySupervisorResult(r SupervisorResult) SupervisorResult {
 	r.Turns = append([]SupervisorTurn(nil), r.Turns...)
 	for i := range r.Turns {
 		r.Turns[i].Outcome.Result = copyResult(r.Turns[i].Outcome.Result)
+		r.Turns[i].PreparedRequest = copySupervisorRequest(r.Turns[i].PreparedRequest)
 	}
 	r.Response = copySupervisorResponse(r.Response)
 	if r.Decision != nil {
@@ -353,6 +357,7 @@ func (h *Collaboration) supervisorAdmitLocked(source *coordinatorRecord) error {
 	s.byRequest[req.ID] = r
 	s.active++
 	source.route.work.supervisorActive++
+	r.workActive = true
 	select {
 	case s.queue <- r:
 		return nil
@@ -437,7 +442,11 @@ func (h *Collaboration) supervisorFinish(s *collaborationSupervisor, r *supervis
 		h.coordinatorTerminateLocked(r.source, "rejected", err)
 	}
 	s.active--
-	r.source.route.work.supervisorActive--
+	r.finished = true
+	if !r.statusPending && r.workActive {
+		r.source.route.work.supervisorActive--
+		r.workActive = false
+	}
 	select {
 	case s.results <- copySupervisorResult(r.record):
 	default:
@@ -462,7 +471,7 @@ func (h *Collaboration) supervisorRun(s *collaborationSupervisor, r *supervisorR
 			runErr = context.DeadlineExceeded
 			return
 		}
-		if req.Revision != h.coordinatorRevisionLocked() {
+		if req.Revision != h.coordinatorRevisionLocked() && h.ownership == nil {
 			h.mu.Unlock()
 			runErr = ErrCoordinatorDecision
 			return
@@ -505,6 +514,11 @@ func (h *Collaboration) supervisorRun(s *collaborationSupervisor, r *supervisorR
 			}
 		}()
 		ctx = context.WithValue(ctx, supervisorObservationKey{}, s.lease)
+		var execution *supervisorExecutionView
+		if h.ownership != nil {
+			execution = &supervisorExecutionView{handle: h, supervisor: s, request: r, repair: repair}
+			ctx = context.WithValue(ctx, supervisorExecutionKey{}, execution)
+		}
 		kind := "supervisor"
 		if repair > 0 {
 			kind = "schema_repair"
@@ -523,7 +537,12 @@ func (h *Collaboration) supervisorRun(s *collaborationSupervisor, r *supervisorR
 		timer.Stop()
 		close(turnDone)
 		h.mu.Lock()
-		r.record.Turns = append(r.record.Turns, SupervisorTurn{Attempt: repair, Outcome: Outcome{Result: copyResult(result), Err: taskErr}})
+		req = copyCoordinatorRequest(r.request.Request)
+		turn := SupervisorTurn{Attempt: repair, Outcome: Outcome{Result: copyResult(result), Err: taskErr}}
+		if execution != nil {
+			turn.PreparedRequest = copySupervisorRequest(execution.prepared)
+		}
+		r.record.Turns = append(r.record.Turns, turn)
 		h.mu.Unlock()
 		if timedErr != nil {
 			runErr = timedErr
@@ -617,6 +636,8 @@ func (h *Collaboration) supervisorStatus(s *collaborationSupervisor, r *supervis
 					// finished. Preserve that final result on this request as well.
 					final := rec.result
 					r.record.StatusResult = &final
+				} else if h.ownership != nil {
+					r.statusPending = true
 				}
 			}
 			if err != nil {
@@ -671,6 +692,11 @@ func (h *Collaboration) supervisorStatusResultLocked(rec *workReportRecord) {
 	for _, request := range rec.supervisorRequests {
 		result := rec.result
 		request.record.StatusResult = &result
+		request.statusPending = false
+		if request.finished && request.workActive {
+			request.source.route.work.supervisorActive--
+			request.workActive = false
+		}
 	}
 	if s := h.supervisor; s != nil && s.lease == rec.supervisorLease {
 		s.policies--

@@ -73,7 +73,13 @@ func newSupervisorFixture(t *testing.T, concurrency int, options SupervisorOptio
 	if err != nil {
 		t.Fatal(err)
 	}
-	bridge := mustBridge(t, CollaborationPeerOperation(), CollaborationCoordinatorOperation(), CollaborationWorkOperation(), CollaborationParticipantOperation(), inspect)
+	operations := append(RoomOperations(), inspect)
+	aliases := []string{"a", "b", "c"}
+	if o.Connection != nil {
+		operations = append(ConnectionOperations(), inspect)
+		aliases = []string{"a", "b"}
+	}
+	bridge := mustBridge(t, operations...)
 	b := backendFunc(func(ctx context.Context, r Request, emit func(Event)) (Response, error) {
 		if r.Agent.OutputSchema == nil {
 			s := collaborationToolSession{ctx: ctx, request: r, finish: make(chan struct{})}
@@ -114,7 +120,7 @@ func newSupervisorFixture(t *testing.T, concurrency int, options SupervisorOptio
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, alias := range []string{"a", "b", "c"} {
+	for _, alias := range aliases {
 		a, err := f.team.Start(ctx, "same")
 		if err != nil {
 			t.Fatal(err)

@@ -137,14 +137,20 @@ type CoordinatorRepair struct {
 }
 
 // CoordinatorDecision is host input for an exact request. Kind is accept,
-// reject, redirect, revise, update, or stop. Accept uses the original peer content
-// and candidate recipients; redirect requires exact recipients and content.
+// reject, redirect, revise, update, stop, or request_repair. Accept uses the
+// original peer content and candidate recipients; redirect requires exact
+// recipients and content.
 // Update is for state proposals; effects are the explicit host-approved state changes.
 // Accept/redirect may carry explicit accompanying state effects. Reject/revise/
-// stop permit no effects. Revise supplies bounded Guidance; it approves only a
-// repair prompt to the original sender. None of these variants finalizes work.
+// stop/request_repair permit no effects. Revise supplies bounded Guidance; it
+// approves only a repair prompt to the original sender. For review/revise,
+// request_repair names the exact current author artifact and reviewer evidence in
+// RepairTarget and sends bounded Guidance to that original author.
+// None of these variants finalizes work.
 // An identical ID retry has no repeated effect; changed retries conflict.
 type CoordinatorDecision struct {
+	RepairTarget *ReviewRepairTarget `json:",omitempty"`
+
 	ID, RequestID, ProposalID, WorkID, Kind string
 	Revision                                CoordinatorRevision
 	Recipients                              []string
@@ -269,6 +275,10 @@ func copyCoordinatorEffects(e CoordinatorEffects) CoordinatorEffects {
 	return e
 }
 func copyCoordinatorDecision(d CoordinatorDecision) CoordinatorDecision {
+	if d.RepairTarget != nil {
+		t := *d.RepairTarget
+		d.RepairTarget = &t
+	}
 	d.Recipients = append([]string(nil), d.Recipients...)
 	d.Effects = copyCoordinatorEffects(d.Effects)
 	return d
@@ -325,6 +335,9 @@ func (h *Collaboration) coordinatorProposalLocked(route *peerRoute, effects Coor
 	c := h.coordinator
 	if c.closed || c.stopped[route.row.Proposal.WorkID] {
 		return ErrCoordinatorClosed
+	}
+	if route.row.Proposal.ReviewRevise != nil {
+		h.advanceRecipeLocked(route.work)
 	}
 	now := c.options.Clock.Now().UTC()
 	rootDeadline := route.row.Proposal.Deadline
@@ -397,6 +410,18 @@ func (h *Collaboration) coordinatorProposalLocked(route *peerRoute, effects Coor
 		}
 		r.root.repairs++
 	}
+	route.record = r
+	if route.row.Proposal.ReviewRevise != nil {
+		ref := route.row.Proposal.ReviewRevise
+		if ref.RootID == "" {
+			ref.RootID = req.RootID
+		}
+		if ref.ArtifactID == "" {
+			ref.ArtifactID = req.Proposal.ProposalID
+		}
+		r.row.Request.Proposal.ReviewRevise = copyRecipeReference(ref)
+		req = copyCoordinatorRequest(r.row.Request)
+	}
 	c.records = append(c.records, r)
 	c.byID[req.ID] = r
 	c.byProposal[req.Proposal.ProposalID] = r
@@ -422,7 +447,7 @@ func (h *Collaboration) coordinatorRouteFinishedLocked(route *peerRoute) {
 	if c == nil {
 		return
 	}
-	r := c.byProposal[route.row.Proposal.ProposalID]
+	r := h.coordinatorForRouteLocked(route)
 	if r == nil {
 		return
 	}
@@ -526,6 +551,12 @@ func (h *Collaboration) coordinatorDecision(input CoordinatorDecision) {
 		err = ErrCoordinatorGrant
 	}
 	if err != nil {
+		if isRecipeExhaustion(err) && r != nil {
+			h.recipeExhaustLocked(r)
+		}
+		if err == ErrCollaborationOverflow {
+			h.stopLocked(err)
+		}
 		h.coordinatorRecordDecisionLocked(r, d, err)
 		h.mu.Unlock()
 		return
@@ -613,6 +644,9 @@ func (h *Collaboration) coordinatorCheckLocked(r *coordinatorRecord, d Coordinat
 	return nil
 }
 func (h *Collaboration) coordinatorBoundedDecision(d CoordinatorDecision) bool {
+	if d.RepairTarget != nil && (!peerName(d.RepairTarget.ArtifactID) || !peerName(d.RepairTarget.EvidenceID)) {
+		return false
+	}
 	c := h.coordinator
 	if len(d.ID) > 256 || len(d.RequestID) > 256 || len(d.ProposalID) > 256 || len(d.WorkID) > 256 || len(d.Kind) > 16 || len(d.Revision.Peer.Grants) > 64 || len(d.Recipients) > h.peers.options.MaxRecipients {
 		return false

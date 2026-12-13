@@ -52,6 +52,8 @@ type CollaborationControl struct{ CancelWorkID string }
 // The SDK reads Work directly without an additional intake queue; the caller
 // chooses its channel capacity. Neither input is ever closed by the SDK.
 type CollaborationOptions struct {
+	Connection *CollaborationConnectionOptions
+
 	// Room installs immutable structural readiness and optional run bounds.
 	Room *CollaborationRoomOptions
 
@@ -156,6 +158,8 @@ type collaborationLease struct {
 	revision uint64
 }
 type collaborationWork struct {
+	recipeRevision uint64
+
 	callbacks     int // Actual admitted host operations, including legacy work.
 	limitDeadline time.Time
 	limitErr      error
@@ -260,6 +264,9 @@ func NewCollaboration(ctx context.Context, options CollaborationOptions) (*Colla
 	if options.WorkTimeout == 0 {
 		options.WorkTimeout = 5 * time.Minute
 	}
+	if err := normalizeConnectionOptions(&options); err != nil {
+		return nil, err
+	}
 	if err := normalizeRoomOptions(&options); err != nil {
 		return nil, err
 	}
@@ -322,6 +329,9 @@ func NewCollaboration(ctx context.Context, options CollaborationOptions) (*Colla
 	if err := h.initWorkOwnership(options.WorkOwnership); err != nil {
 		return nil, err
 	}
+	if err := h.initConnection(); err != nil {
+		return nil, err
+	}
 	go h.loop(ctx)
 	return h, nil
 }
@@ -351,6 +361,9 @@ func (h *Collaboration) Attach(participant string, agent *Agent) error {
 	}
 	if err := h.context.Err(); err != nil {
 		return err
+	}
+	if !h.connectionAlias(participant) {
+		return ErrConnectionConfiguration
 	}
 	if _, ok := h.leases[participant]; ok {
 		return ErrAgentLeased

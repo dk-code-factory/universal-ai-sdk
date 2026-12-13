@@ -303,13 +303,24 @@ func (h *Collaboration) workEligibleLocked(w *collaborationWork) bool {
 // deliberately includes unrelated work: a validator cannot approve a mixed
 // graph/slot/route decision against a partially changed registry.
 func (h *Collaboration) workReadSetLocked() string {
+	return h.workReadSetAfterSupervisorTurnLocked(nil)
+}
+
+// A prepared supervisor view may predict only its exact unassigned native
+// turn's physical settlement. Every other full W3 fingerprint input is retained.
+// No shared counter is changed to calculate this expected post-turn read set.
+func (h *Collaboration) workReadSetAfterSupervisorTurnLocked(turn *collaborationIntentRequest) string {
 	if h.ownership == nil {
-		return ""
+		return h.recipeReadSetLocked()
 	}
 	digest := sha256.New()
 	fmt.Fprintf(digest, "%d/%d/%d;", h.ownership.revision, h.callbackRevision, h.callbackActive)
 	for _, w := range h.work {
-		fmt.Fprintf(digest, "%q/%q/%d/%d/%d/%d/%q/%t;", w.row.WorkID, w.row.State, w.nativeActive, w.peerActive, w.supervisorActive, w.delivery.ActivationSequence, w.delivery.Phase, w.delivery.Settled)
+		nativeActive := w.nativeActive
+		if turn != nil && turn.work == w {
+			nativeActive--
+		}
+		fmt.Fprintf(digest, "%q/%q/%d/%d/%d/%d/%q/%t;", w.row.WorkID, w.row.State, nativeActive, w.peerActive, w.supervisorActive, w.delivery.ActivationSequence, w.delivery.Phase, w.delivery.Settled)
 		if w.assigned != nil {
 			fmt.Fprintf(digest, "%d/%q/%t/%d;", w.assigned.row.Revision, w.assigned.row.Status, w.assigned.row.Settled, w.assigned.workers)
 			for _, a := range allWorkAssignments(w) {
