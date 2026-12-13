@@ -10,9 +10,8 @@ trap 'rm -rf "$work"' EXIT HUP INT TERM
 for arch in amd64 arm64; do
   package="universal-ai-sdk-linux-$arch"
   mkdir -p "$work/$package"
-  for example in setup workflow queued parallel; do
-    CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -o "$work/$package/$example" "./examples/$example"
-  done
+  CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -o "$work/$package/" \
+    ./examples/setup ./examples/workflow ./examples/queued ./examples/parallel
   cp README.md "$work/$package/README.md"
   tar -czf "$output/$package.tar.gz" -C "$work" "$package"
 done
