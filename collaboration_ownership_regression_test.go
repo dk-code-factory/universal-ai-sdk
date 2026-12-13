@@ -597,6 +597,12 @@ func TestWorkOwnershipClaimedSubmissionBeforeQueuedIdentity(t *testing.T) {
 				if fence.PhysicalSettled || fence.Reconciled || len(fence.TaskIDs) != 0 || fence.Epoch != 1 || fence.AgentID != actual.AgentID {
 					t.Fatal(fence)
 				}
+				if features {
+					row := limitStateFor(t, f.h, w.WorkID)
+					if row.Accepted != 0 || row.Reserved != 1 || row.InFlight != 1 || len(row.Attempts) != 1 || row.Attempts[0].TaskID != "" || row.Attempts[0].Epoch != 1 {
+						t.Fatal("ownership commit released the submitting reservation", row)
+					}
+				}
 				assertNoOwnershipSession(t, f)
 				if len(f.team.Ledger().Entries()) != 1 {
 					t.Fatal("unpublished accepted task invented settlement", f.team.Ledger().Entries())
