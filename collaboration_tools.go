@@ -39,22 +39,75 @@ func externalToolContext(ctx context.Context) context.Context {
 // model. It runs outside SDK locks. Definitions are copied by the constructors.
 // Operations submit proposals to host code; they confer no work-status authority.
 type CollaborationOperation struct {
-	Name        string
-	Description string
-	InputSchema map[string]any
-	Execute     func(context.Context, CollaborationInvocation, json.RawMessage) (any, error)
-	scope       *HostAccessScope
+	Name            string
+	Description     string
+	InputSchema     map[string]any
+	Execute         func(context.Context, CollaborationInvocation, json.RawMessage) (any, error)
+	scope           *HostAccessScope
+	protocolExecute uintptr
 }
 
 // CollaborationInvocation is SDK-owned sender attribution, never read from model
 // arguments. Revisions identify the membership and host grant at authorization.
 // An authorized call may finish after revocation; its context is then canceled.
 type CollaborationInvocation struct {
+	AssignmentID string
+	Epoch        uint64
 	Correlation
 	AgentID            string
 	TaskID             string
 	MembershipRevision uint64
 	GrantRevision      uint64
+}
+
+// Fixed SDK helpers finish synchronized protocol work or publish a request to
+// an existing W1/C2/C3 owner. They execute no arbitrary host code after that
+// handoff. Retain their actual implementation identity so replacing Execute on
+// a copied definition cannot exempt a host callback merely by keeping its name.
+func protocolCollaborationOperation(op CollaborationOperation) CollaborationOperation {
+	op.protocolExecute = reflect.ValueOf(op.Execute).Pointer()
+	return op
+}
+func (op CollaborationOperation) protocolOwned() bool {
+	return op.protocolExecute != 0 && op.protocolExecute == reflect.ValueOf(op.Execute).Pointer()
+}
+
+// The admission ticket is resolved before SDK locks. Canonical protocol code
+// relinquishes it under h.mu before taking a proposal snapshot; that same lock
+// protects the handoff to its existing policy/routing owner. Host replacements
+// receive no ticket and remain counted until Execute actually returns.
+type collaborationCallbackKey struct{}
+type collaborationCallback struct {
+	h          *Collaboration
+	work       *collaborationWork
+	assignment *assignedAssignment
+	active     bool
+}
+
+func protocolCallbackFromContext(ctx context.Context) *collaborationCallback {
+	callback, _ := ctx.Value(collaborationCallbackKey{}).(*collaborationCallback)
+	return callback
+}
+func (callback *collaborationCallback) finishLocked(h *Collaboration) {
+	if callback == nil || callback.h != h || !callback.active {
+		return
+	}
+	callback.active = false
+	callback.h.callbackActive--
+	if callback.work != nil {
+		callback.work.callbacks--
+	}
+	if callback.assignment != nil {
+		callback.assignment.callbacks--
+	}
+	callback.h.signal()
+}
+func (callback *collaborationCallback) finish() {
+	if callback != nil {
+		callback.h.mu.Lock()
+		callback.finishLocked(callback.h)
+		callback.h.mu.Unlock()
+	}
 }
 
 type collaborationOperation struct {
@@ -90,6 +143,7 @@ type collaborationToolState struct {
 
 type collaborationExecutionKey struct{}
 type collaborationExecution struct {
+	assignment  *assignedAssignment
 	controller  *controller
 	membership  *collaborationLease
 	taskID      string
@@ -370,6 +424,10 @@ func (b *CollaborationToolBinding) execute(ctx context.Context, input json.RawMe
 	}
 	c, lease := b.controller, stamp.membership
 	h := lease.handle
+	contextErr := ctx.Err()
+	callCtx, cancel := context.WithCancel(ctx)
+	callCtx = context.WithValue(callCtx, collaborationCallbackKey{}, (*collaborationCallback)(nil))
+	defer cancel()
 	h.mu.Lock()
 	c.mu.Lock()
 	state := c.collaborationTools
@@ -378,13 +436,21 @@ func (b *CollaborationToolBinding) execute(ctx context.Context, input json.RawMe
 		h.mu.Unlock()
 		return nil, ErrCollaborationTools
 	}
-	if err := ctx.Err(); err != nil {
+	if contextErr != nil {
 		c.mu.Unlock()
 		h.mu.Unlock()
-		return nil, err
+		return nil, contextErr
+	}
+	if !h.assignmentCurrentLocked(stamp.assignment, stamp.correlation.WorkID) {
+		c.mu.Unlock()
+		h.mu.Unlock()
+		return nil, ErrWorkStatusStale
 	}
 	invocation := CollaborationInvocation{Correlation: stamp.correlation, AgentID: c.id, TaskID: stamp.taskID, MembershipRevision: lease.revision, GrantRevision: state.grantRevision}
-	callCtx, cancel := context.WithCancel(ctx)
+	if stamp.assignment != nil {
+		invocation.AssignmentID = stamp.assignment.row.AssignmentID
+		invocation.Epoch = stamp.assignment.row.Epoch
+	}
 	stop := context.AfterFunc(state.grantContext, cancel)
 	// The state lock defines operation admission. Never call host code here.
 	c.mu.Unlock()
@@ -400,7 +466,31 @@ func (b *CollaborationToolBinding) execute(ctx context.Context, input json.RawMe
 		grantStop := context.AfterFunc(grant.context, cancel)
 		defer grantStop()
 	}
+	var callback *collaborationCallback
+	if h.ownership != nil {
+		assignment := stamp.assignment
+		if h.callbackRevision == ^uint64(0) || (assignment != nil && assignment.effectRevision == ^uint64(0)) {
+			h.mu.Unlock()
+			cancel()
+			stop()
+			return nil, ErrWorkLimit
+		}
+		callback = &collaborationCallback{h: h, work: h.byID[stamp.correlation.WorkID], assignment: assignment, active: true}
+		h.callbackActive++
+		h.callbackRevision++
+		if callback.work != nil {
+			callback.work.callbacks++
+		}
+		if assignment != nil {
+			assignment.callbacks++
+			assignment.effectRevision++
+		}
+		if definition.definition.protocolOwned() {
+			callCtx = context.WithValue(callCtx, collaborationCallbackKey{}, callback)
+		}
+	}
 	h.mu.Unlock()
+	defer callback.finish()
 	defer cancel()
 	defer stop()
 	return definition.definition.Execute(callCtx, invocation, append(json.RawMessage(nil), input...))

@@ -23,10 +23,14 @@ func CollaborationCoordinatorOperation() CollaborationOperation {
 	grant := object(map[string]any{"participant": str, "operations": stringList})
 	member := object(map[string]any{"participant": str, "detach": map[string]any{"type": "boolean", "const": true}})
 	array := func(items any) map[string]any { return map[string]any{"type": "array", "items": items} }
-	effects := object(map[string]any{"metadata": array(metadata), "groups": array(group), "grants": array(grant), "membership": array(member)})
+	number := map[string]any{"type": "integer", "minimum": 1}
+	dependency := object(map[string]any{"Dependent": str, "Prerequisite": str, "Condition": map[string]any{"type": "integer", "minimum": 0, "maximum": 7}})
+	ownership := object(map[string]any{"WorkID": str, "AssignmentID": str, "Kind": map[string]any{"type": "string", "enum": []string{"claim", "reassign", "continue"}}, "Participant": str, "Content": map[string]any{"type": "string"}, "Revision": number, "Epoch": number})
+	effects := object(map[string]any{"dependencies": array(dependency), "ownership": array(ownership), "metadata": array(metadata), "groups": array(group), "grants": array(grant), "membership": array(member)})
 	schema := object(map[string]any{"action": map[string]any{"type": "string", "enum": []string{"state", "repair"}}, "key": str, "request": str, "content": map[string]any{"type": "string", "minLength": 1}, "recipients": stringList, "group": str, "effects": effects})
 	schema["required"] = []string{"action", "key"}
-	return CollaborationOperation{Name: "coordinate", Description: "Propose host-reviewed state changes or repair a peer proposal after revision guidance. Returns a receipt without waiting.", InputSchema: schema, Execute: func(ctx context.Context, inv CollaborationInvocation, input json.RawMessage) (any, error) {
+	return protocolCollaborationOperation(CollaborationOperation{Name: "coordinate", Description: "Propose host-reviewed state changes or repair a peer proposal after revision guidance. Returns a receipt without waiting.", InputSchema: schema, Execute: func(ctx context.Context, inv CollaborationInvocation, input json.RawMessage) (any, error) {
+		callback := protocolCallbackFromContext(ctx)
 		stamp, ok := ctx.Value(collaborationExecutionKey{}).(collaborationExecution)
 		if !ok || stamp.membership == nil {
 			return nil, ErrCollaborationTools
@@ -40,12 +44,14 @@ func CollaborationCoordinatorOperation() CollaborationOperation {
 			return nil, err
 		}
 		h := stamp.membership.handle
+		contextErr := ctx.Err()
 		h.mu.Lock()
+		callback.finishLocked(h)
 		defer h.mu.Unlock()
 		if h.coordinator == nil {
 			return nil, ErrUnsupportedFeature
 		}
-		if err := h.collaborationInvocationLocked(ctx, inv, stamp, "coordinate"); err != nil {
+		if err := h.collaborationInvocationLocked(contextErr, inv, stamp, "coordinate"); err != nil {
 			return nil, err
 		}
 		if !coordinatorEffectsBounded(args.Effects, h.coordinator.options) || len(input) > h.coordinator.options.MaxBytes {
@@ -101,7 +107,7 @@ func CollaborationCoordinatorOperation() CollaborationOperation {
 			h.peerFinishLocked(parent.route, "revised", nil)
 		}
 		return PeerToolResult{Receipt: &receipt, Deliveries: h.peerInboxLocked(inv)}, nil
-	}}
+	}})
 }
 func (h *Collaboration) coordinatorStateProposalLocked(inv CollaborationInvocation, stamp collaborationExecution, key string, effects CoordinatorEffects) (any, error) {
 	p, c := h.peers, h.coordinator
@@ -137,9 +143,12 @@ func (h *Collaboration) coordinatorStateProposalLocked(inv CollaborationInvocati
 		cancel()
 		return nil, deadlineErr
 	}
-	proposal := PeerProposal{Correlation: inv.Correlation, ProposalID: newID(), Key: key, AgentID: inv.AgentID, TaskID: inv.TaskID, MembershipRevision: inv.MembershipRevision, GrantRevision: inv.GrantRevision, Content: string(encoded), Revision: h.peerRevisionLocked(), CreatedAt: created, Deadline: deadline.UTC()}
+	proposal := PeerProposal{AssignmentID: inv.AssignmentID, Epoch: inv.Epoch, Correlation: inv.Correlation, ProposalID: newID(), Key: key, AgentID: inv.AgentID, TaskID: inv.TaskID, MembershipRevision: inv.MembershipRevision, GrantRevision: inv.GrantRevision, Content: string(encoded), Revision: h.peerRevisionLocked(), CreatedAt: created, Deadline: deadline.UTC()}
 	route := &peerRoute{row: PeerRoutingRecord{Proposal: proposal, State: "pending"}, source: stamp.membership, work: w, context: routeCtx, cancel: cancel}
 	stamp.controller.mu.Lock()
+	if stamp.controller.running != nil {
+		route.assignment = stamp.assignment
+	}
 	route.stopGrant = context.AfterFunc(stamp.controller.collaborationTools.grantContext, cancel)
 	stamp.controller.mu.Unlock()
 	p.routes = append(p.routes, route)

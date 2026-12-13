@@ -36,6 +36,10 @@ func (s WorkStatus) terminal() bool {
 // WorkAssignment names one original assignment. Supervisors run under the same
 // policy as assignees; their reports confer no additional status authority.
 type WorkAssignment struct {
+	// Claimable declares an initially unowned slot. Candidates are finite attached aliases.
+	Claimable  bool
+	Candidates []string
+
 	Participant, Responsibility string
 	Supervisor                  bool
 }
@@ -44,6 +48,8 @@ type WorkAssignment struct {
 // have distinct attached aliases with CollaborationWorkOperation prepared before
 // Start. It shares the legacy Work ID namespace, work limits and lease owner.
 type AssignedWork struct {
+	Dependencies []WorkDependency
+
 	ID, Goal    string
 	Assignments []WorkAssignment
 	Context     context.Context
@@ -99,6 +105,7 @@ type WorkStatusResult struct {
 	Err                     error
 }
 type WorkAssignmentSnapshot struct {
+	Unowned, ContinuationBlocked, Retired bool
 	WorkAssignment
 	AssignmentID, AgentID, TaskID string
 	Epoch                         uint64
@@ -115,6 +122,7 @@ type AssignedWorkSnapshot struct {
 	Revision                       uint64
 	RoomRevision                   CoordinatorRevision
 	Assignments                    []WorkAssignmentSnapshot
+	History                        []WorkAssignmentSnapshot
 	Reports                        []WorkReport
 	Results                        []WorkStatusResult
 	Limits                         WorkLimits
@@ -129,6 +137,14 @@ type AssignedWorkOutcome struct{ Work AssignedWorkSnapshot }
 
 type assignmentContextKey struct{}
 type assignedAssignment struct {
+	workID         string // Immutable execution provenance, distinct from inherited context values.
+	retired        bool
+	callbacks      int
+	effectRevision uint64
+	blocked        bool
+	content        string
+	intents        []*collaborationIntentRequest
+
 	row     WorkAssignmentSnapshot
 	lease   *collaborationLease
 	ready   chan struct{}
@@ -138,6 +154,7 @@ type assignedAssignment struct {
 type assignedWorkRecord struct {
 	row             AssignedWorkSnapshot
 	assignments     []*assignedAssignment
+	retired         []*assignedAssignment
 	context         context.Context
 	execution       context.Context
 	cancelExecution context.CancelFunc
@@ -205,6 +222,7 @@ func (h *Collaboration) WorkStatusResults() <-chan WorkStatusResult {
 }
 func copyAssignedWork(s AssignedWorkSnapshot) AssignedWorkSnapshot {
 	s.Assignments = copyWorkAssignments(s.Assignments)
+	s.History = copyWorkAssignments(s.History)
 	s.Reports = append([]WorkReport(nil), s.Reports...)
 	s.Results = append([]WorkStatusResult(nil), s.Results...)
 	return s
@@ -212,6 +230,7 @@ func copyAssignedWork(s AssignedWorkSnapshot) AssignedWorkSnapshot {
 func copyWorkAssignments(assignments []WorkAssignmentSnapshot) []WorkAssignmentSnapshot {
 	assignments = append([]WorkAssignmentSnapshot(nil), assignments...)
 	for i := range assignments {
+		assignments[i].Candidates = append([]string(nil), assignments[i].Candidates...)
 		if assignments[i].Outcome != nil {
 			v := *assignments[i].Outcome
 			v.Result = copyResult(v.Result)
@@ -221,7 +240,7 @@ func copyWorkAssignments(assignments []WorkAssignmentSnapshot) []WorkAssignmentS
 	return assignments
 }
 func (h *Collaboration) assignedRoomRevisionLocked() CoordinatorRevision {
-	r := CoordinatorRevision{Peer: h.peerRevisionLocked()}
+	r := CoordinatorRevision{Peer: h.peerRevisionLocked(), Work: h.workReadSetLocked()}
 	if h.coordinator != nil {
 		r.State = h.coordinator.revision
 	}
@@ -232,14 +251,24 @@ func (h *Collaboration) assignedSnapshotLocked(w *collaborationWork) AssignedWor
 	s.RoomRevision = h.assignedRoomRevisionLocked()
 	s.Assignments = nil
 	for _, a := range w.assigned.assignments {
-		s.Assignments = append(s.Assignments, a.row)
+		row := a.row
+		row.Unowned = a.lease == nil
+		row.ContinuationBlocked = a.blocked
+		s.Assignments = append(s.Assignments, row)
+	}
+	for _, a := range w.assigned.retired {
+		row := a.row
+		row.Unowned = a.lease == nil
+		row.Retired = true
+		row.ContinuationBlocked = a.blocked
+		s.History = append(s.History, row)
 	}
 	return copyAssignedWork(s)
 }
 func (h *Collaboration) assignedBusyLocked(alias string) bool {
 	for _, w := range h.work {
 		if w.assigned != nil && !w.assigned.row.Settled {
-			for _, a := range w.assigned.assignments {
+			for _, a := range allWorkAssignments(w) {
 				if a.row.Participant == alias {
 					return true
 				}
@@ -294,11 +323,11 @@ func (h *Collaboration) assignedTerminalLocked(w *collaborationWork, status Work
 }
 func (h *Collaboration) assignedSettleLocked(w *collaborationWork) {
 	r := w.assigned
-	if r == nil || r.row.Settled || !r.row.Status.terminal() || r.workers != 0 || h.liveness.workWorkersLocked(w) != 0 || w.nativeActive != 0 || w.peerActive != 0 || w.supervisorActive != 0 {
+	if r == nil || r.row.Settled || !r.row.Status.terminal() || w.callbacks != 0 || h.ownershipWorkBusyLocked(w) || r.workers != 0 || h.liveness.workWorkersLocked(w) != 0 || w.nativeActive != 0 || w.peerActive != 0 || w.supervisorActive != 0 {
 		return
 	}
-	for _, a := range r.assignments {
-		if a.row.Outcome == nil {
+	for _, a := range allWorkAssignments(w) {
+		if a.lease != nil && a.initial != nil && a.row.Outcome == nil {
 			return
 		}
 	}
@@ -325,6 +354,9 @@ func (h *Collaboration) admitAssigned(input AssignedWork) {
 	var preflightErr error
 	if h.options.Limits != nil {
 		for _, a := range input.Assignments {
+			if a.Claimable {
+				continue
+			}
 			value, err := h.admissionSpending(a.Participant)
 			if err != nil {
 				preflightErr = err
@@ -347,6 +379,10 @@ func (h *Collaboration) admitAssigned(input AssignedWork) {
 	}
 	receipt := AssignedWorkAdmission{CollaborationID: h.id, WorkID: input.ID}
 	err := h.validateAssignedLocked(input)
+	graph, graphErr := h.stageAdmissionDependenciesLocked(input.ID, input.Dependencies)
+	if err == nil {
+		err = graphErr
+	}
 	if err == nil {
 		err = h.validateWorkCountOptions(input.Limits)
 	}
@@ -355,6 +391,9 @@ func (h *Collaboration) admitAssigned(input AssignedWork) {
 	}
 	if err == nil && h.limits != nil {
 		for _, a := range input.Assignments {
+			if a.Claimable {
+				continue
+			}
 			if err = h.admissionSourceLocked(a.Participant, preflights[a.Participant]); err != nil {
 				break
 			}
@@ -378,7 +417,12 @@ func (h *Collaboration) admitAssigned(input AssignedWork) {
 		w := &collaborationWork{row: CollaborationWork{Correlation: Correlation{CollaborationID: h.id, WorkID: input.ID}, Goal: input.Goal}, cancel: cancel, routeContext: ctx, routeCancel: cancel, assigned: r, context: ctx}
 		for _, v := range input.Assignments {
 			lease := h.leases[v.Participant]
-			r.assignments = append(r.assignments, &assignedAssignment{row: WorkAssignmentSnapshot{WorkAssignment: v, AssignmentID: newID(), AgentID: lease.agent.c.id, Epoch: 1}, lease: lease, ready: make(chan struct{})})
+			v.Candidates = append([]string(nil), v.Candidates...)
+			agentID := ""
+			if lease != nil {
+				agentID = lease.agent.c.id
+			}
+			r.assignments = append(r.assignments, &assignedAssignment{workID: input.ID, row: WorkAssignmentSnapshot{WorkAssignment: v, AssignmentID: newID(), AgentID: agentID, Epoch: 1}, lease: lease, ready: make(chan struct{})})
 		}
 		if err := h.reserveWorkLimitsLocked(w, input.Limits, parent); err != nil {
 			cancelExecution()
@@ -390,6 +434,7 @@ func (h *Collaboration) admitAssigned(input AssignedWork) {
 			cancel()
 			receipt.Err = err
 		} else {
+			h.publishAdmissionDependenciesLocked(graph)
 			h.work = append(h.work, w)
 			h.byID[input.ID] = w
 			h.active++
@@ -437,7 +482,22 @@ func (h *Collaboration) validateAssignedLocked(w AssignedWork) error {
 	seen := make(map[string]bool)
 	assignees := 0
 	for _, a := range w.Assignments {
-		if !peerName(a.Participant) || !validWorkText(a.Responsibility, o.MaxTextBytes) || seen[a.Participant] {
+		if a.Claimable {
+			if h.ownership == nil || a.Participant != "" || a.Supervisor || !validWorkText(a.Responsibility, o.MaxTextBytes) || len(a.Candidates) == 0 || len(a.Candidates) > h.options.MaxParticipants {
+				return ErrWorkStatusStale
+			}
+			if _, err := peerAliases(a.Candidates, h.options.MaxParticipants); err != nil {
+				return err
+			}
+			for _, alias := range a.Candidates {
+				if err := h.ownershipCandidateLocked(alias); err != nil {
+					return err
+				}
+			}
+			assignees++
+			continue
+		}
+		if len(a.Candidates) != 0 || !peerName(a.Participant) || !validWorkText(a.Responsibility, o.MaxTextBytes) || seen[a.Participant] {
 			return ErrWorkStatusStale
 		}
 		seen[a.Participant] = true
@@ -474,10 +534,12 @@ func (h *Collaboration) assignmentIntent(w *collaborationWork, a *assignedAssign
 		Assignment                 WorkAssignment
 		Assignments                []WorkAssignment
 		Tools                      string
-	}{WorkID: r.row.WorkID, Goal: r.row.Goal, AssignmentID: a.row.AssignmentID, Epoch: a.row.Epoch, Revision: 1, Assignment: a.row.WorkAssignment, Tools: "Use the fixed work operation: inspect refreshes revision; progress/change/completion submit reports using assignmentId, epoch, revision, key and content. Reports and native answers do not complete aggregate work; only host Go policy does."}
+		Continuation               string `json:",omitempty"`
+	}{WorkID: r.row.WorkID, Goal: r.row.Goal, AssignmentID: a.row.AssignmentID, Epoch: a.row.Epoch, Revision: r.row.Revision, Assignment: a.row.WorkAssignment, Tools: "Use the fixed work operation: inspect refreshes revision; progress/change/completion submit reports using assignmentId, epoch, revision, key and content. Reports and native answers do not complete aggregate work; only host Go policy does."}
 	for _, v := range r.assignments {
 		notice.Assignments = append(notice.Assignments, v.row.WorkAssignment)
 	}
+	notice.Continuation = a.content
 	encoded, _ := json.Marshal(notice)
 	correlation := Correlation{CollaborationID: h.id, WorkID: r.row.WorkID, Participant: a.row.Participant}
 	return collaborationNativeIntent{kind: "assignment", assignment: a, lease: a.lease, correlation: correlation, prompt: string(encoded), event: h.emit}
@@ -516,8 +578,8 @@ func (h *Collaboration) assignedAdvanceLocked(w *collaborationWork) bool {
 // context. Calls return receipts, never waiting for host policy or another model.
 // Bundled native HTTP collaboration calls remain ErrCollaborationOrigin.
 func CollaborationWorkOperation() CollaborationOperation {
-	return CollaborationOperation{Name: "work", Description: "Inspect the current assignment revision or propose progress, change or completion to host Go policy. A receipt never completes aggregate work.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{
-		"action": map[string]any{"type": "string", "enum": []string{"inspect", "progress", "change", "completion"}}, "assignmentId": map[string]any{"type": "string", "minLength": 1, "maxLength": 256}, "epoch": map[string]any{"type": "integer", "minimum": 1}, "revision": map[string]any{"type": "integer", "minimum": 1}, "key": map[string]any{"type": "string", "minLength": 1, "maxLength": 256}, "content": map[string]any{"type": "string", "minLength": 1}}, "required": []string{"action", "assignmentId", "epoch"}, "additionalProperties": false}, Execute: executeWorkOperation}
+	return protocolCollaborationOperation(CollaborationOperation{Name: "work", Description: "Inspect the current assignment revision or propose progress, change or completion to host Go policy. A receipt never completes aggregate work.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{
+		"action": map[string]any{"type": "string", "enum": []string{"inspect", "progress", "change", "completion"}}, "assignmentId": map[string]any{"type": "string", "minLength": 1, "maxLength": 256}, "epoch": map[string]any{"type": "integer", "minimum": 1}, "revision": map[string]any{"type": "integer", "minimum": 1}, "key": map[string]any{"type": "string", "minLength": 1, "maxLength": 256}, "content": map[string]any{"type": "string", "minLength": 1}}, "required": []string{"action", "assignmentId", "epoch"}, "additionalProperties": false}, Execute: executeWorkOperation})
 }
 
 // WorkAssignmentView is the model-visible inspect projection. It deliberately
@@ -530,6 +592,7 @@ type WorkAssignmentView struct {
 }
 
 func executeWorkOperation(ctx context.Context, inv CollaborationInvocation, input json.RawMessage) (any, error) {
+	callback := protocolCallbackFromContext(ctx)
 	stamp, ok := ctx.Value(collaborationExecutionKey{}).(collaborationExecution)
 	if !ok || stamp.membership == nil || stamp.controller == nil {
 		return nil, ErrCollaborationTools
@@ -542,14 +605,16 @@ func executeWorkOperation(ctx context.Context, inv CollaborationInvocation, inpu
 	if err := json.Unmarshal(input, &args); err != nil {
 		return nil, ErrWorkStatusStale
 	}
+	contextErr := ctx.Err()
 	h.mu.Lock()
+	callback.finishLocked(h)
 	defer h.mu.Unlock()
 	w := h.byID[inv.WorkID]
 	if h.assigned == nil || w == nil || w.assigned == nil || h.finished || h.context.Err() != nil {
 		return nil, ErrCollaborationTools
 	}
-	a, ok := ctx.Value(assignmentContextKey{}).(*assignedAssignment)
-	if !ok || a == nil || a.row.AssignmentID != args.AssignmentID || a.row.Epoch != args.Epoch || a.lease != stamp.membership || a.row.Participant != inv.Participant || a.row.AgentID != inv.AgentID {
+	a := stamp.assignment
+	if a == nil || a.retired || a.blocked || a.row.AssignmentID != args.AssignmentID || a.row.Epoch != args.Epoch || a.lease != stamp.membership || a.row.Participant != inv.Participant || a.row.AgentID != inv.AgentID {
 		return nil, ErrCollaborationTools
 	}
 	belongs := false
@@ -564,7 +629,7 @@ func executeWorkOperation(ctx context.Context, inv CollaborationInvocation, inpu
 	c := stamp.controller
 	c.mu.Lock()
 	state := c.collaborationTools
-	valid := !c.closed && inv.TaskID == stamp.taskID && inv.AgentID == c.id && c.running != nil && c.running.id == inv.TaskID && c.running.ctx.Err() == nil && c.running.ctx.Value(assignmentContextKey{}) == a && c.membership == a.lease && h.leases[inv.Participant] == a.lease && a.lease.context.Err() == nil && state != nil && state.grants["work"] && state.grantRevision == inv.GrantRevision && a.lease.revision == inv.MembershipRevision && stamp.correlation == inv.Correlation && inv.CollaborationID == h.id && ctx.Err() == nil
+	valid := !c.closed && inv.TaskID == stamp.taskID && inv.AgentID == c.id && c.running != nil && c.running.id == inv.TaskID && c.running.ctx.Err() == nil && stamp.assignment == a && c.membership == a.lease && h.leases[inv.Participant] == a.lease && a.lease.context.Err() == nil && state != nil && state.grants["work"] && state.grantRevision == inv.GrantRevision && a.lease.revision == inv.MembershipRevision && stamp.correlation == inv.Correlation && inv.CollaborationID == h.id && contextErr == nil
 	c.mu.Unlock()
 	if !valid {
 		return nil, ErrCollaborationTools
@@ -613,7 +678,7 @@ func (h *Collaboration) admitWorkReportLocked(w *collaborationWork, report WorkR
 	if report.Host {
 		source = "host"
 	}
-	key := source + ":" + p.Key
+	key := workReportKey(source, report.Epoch, p.Key)
 	if old := r.reports[key]; old != nil {
 		// A later native turn can retry the same assignment report, but cannot
 		// rewrite its original task attribution. Payload and expected revision match.
@@ -657,9 +722,9 @@ func (h *Collaboration) admitWorkReportLocked(w *collaborationWork, report WorkR
 		rec.policyContext, rec.policyCancel = context.WithCancelCause(r.context)
 		h.signal()
 	}
-	snapshot := h.assignedSnapshotLocked(w)
 	r.workers++
 	h.assigned.workers++
+	snapshot := h.assignedSnapshotLocked(w)
 	go h.evaluateWorkReport(w, rec, snapshot)
 	return result, nil
 }
@@ -765,7 +830,9 @@ func (h *Collaboration) evaluateWorkReport(w *collaborationWork, rec *workReport
 func (h *Collaboration) assignedAuthorityLocked(w *collaborationWork, supervisor *collaborationLease) (func(), error) {
 	controllers := make(map[string]*controller)
 	for _, a := range w.assigned.assignments {
-		controllers[a.lease.agent.c.id] = a.lease.agent.c
+		if a.lease != nil {
+			controllers[a.lease.agent.c.id] = a.lease.agent.c
+		}
 	}
 	if supervisor != nil {
 		controllers[supervisor.agent.c.id] = supervisor.agent.c
@@ -784,6 +851,9 @@ func (h *Collaboration) assignedAuthorityLocked(w *collaborationWork, supervisor
 		}
 	}
 	for _, a := range w.assigned.assignments {
+		if a.lease == nil || a.blocked {
+			return unlock, ErrWorkStatusStale
+		}
 		c := a.lease.agent.c
 		if h.leases[a.row.Participant] != a.lease || c.closed || c.ctx.Err() != nil || c.membership != a.lease || a.lease.context.Err() != nil {
 			return unlock, ErrCollaborationTools
@@ -801,6 +871,12 @@ func (h *Collaboration) assignedAuthorityLocked(w *collaborationWork, supervisor
 // InterruptAssignment targets only the original submitted assignment, including
 // submission failure. A same-work peer/repair turn can never become the target.
 func (h *Collaboration) InterruptAssignment(ctx context.Context, workID, assignmentID string) (InterruptResult, error) {
+	return h.InterruptAssignmentEpoch(ctx, workID, assignmentID, 1)
+}
+
+// InterruptAssignmentEpoch targets only the exact retained ownership generation.
+// It never redirects a control request to a successor sharing the stable slot ID.
+func (h *Collaboration) InterruptAssignmentEpoch(ctx context.Context, workID, assignmentID string, epoch uint64) (InterruptResult, error) {
 	if ctx == nil {
 		return InterruptResult{}, typed(ErrUnavailable, "interruption context is required")
 	}
@@ -810,8 +886,8 @@ func (h *Collaboration) InterruptAssignment(ctx context.Context, workID, assignm
 	w := h.byID[workID]
 	var a *assignedAssignment
 	if w != nil && w.assigned != nil {
-		for _, v := range w.assigned.assignments {
-			if v.row.AssignmentID == assignmentID {
+		for _, v := range allWorkAssignments(w) {
+			if v.row.AssignmentID == assignmentID && v.row.Epoch == epoch && v.lease != nil {
 				a = v
 			}
 		}
@@ -859,7 +935,7 @@ func (h *Collaboration) assignedOwnsEventLocked(c *controller, e Event, origin *
 	if w == nil || w.assigned == nil || origin == nil || origin.context.Err() != nil || e.TaskID == "" || e.AgentID != c.id || e.CollaborationID != h.id {
 		return false
 	}
-	for _, a := range w.assigned.assignments {
+	for _, a := range allWorkAssignments(w) {
 		if a.lease == origin && h.leases[e.Participant] == a.lease && a.lease.agent.c == c && a.row.Participant == e.Participant && a.row.AgentID == e.AgentID && a.row.TaskID == e.TaskID {
 			return true
 		}

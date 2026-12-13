@@ -269,6 +269,13 @@ func (h *Collaboration) advanceLimitsLocked() {
 		return
 	}
 	now := h.limitClock.Now()
+	if h.ownership != nil {
+		for _, p := range h.ownership.pending {
+			if !now.Before(p.deadline) {
+				p.cancel(context.DeadlineExceeded)
+			}
+		}
+	}
 	if h.peers != nil {
 		for _, route := range h.peers.routes {
 			if !route.terminal && route.context.Err() == nil && !now.Before(route.row.Proposal.Deadline) {
@@ -345,6 +352,13 @@ func (h *Collaboration) deadlineTimerChannelLocked() <-chan time.Time {
 				if rec.policyCancel != nil && rec.policyContext.Err() == nil {
 					include(rec.policyDeadline)
 				}
+			}
+		}
+	}
+	if h.ownership != nil {
+		for _, p := range h.ownership.pending {
+			if p.context.Err() == nil {
+				include(p.deadline)
 			}
 		}
 	}

@@ -178,6 +178,36 @@ func main(){
  select{case admission:=<-assigned.AssignedAdmissions():if admission.Admitted||!errors.Is(admission.Err,agents.ErrCollaborationTools){panic("invalid aggregate admission")};case <-ctx.Done():panic(ctx.Err())}
  var statusKey agents.WorkStatus=agents.WorkPending
  _=map[agents.WorkStatus]bool{statusKey:true}
+ {
+ ownershipCtx,ownershipCancel:=context.WithCancel(ctx)
+ ownershipInput:=make(chan agents.AssignedWork,1)
+ ownershipControl:=make(chan agents.CollaborationControl,1)
+ owned,err:=agents.NewCollaboration(ownershipCtx,agents.CollaborationOptions{WorkOwnership:&agents.WorkOwnershipOptions{Validate:func(context.Context,agents.WorkTransaction,agents.WorkOwnershipSnapshot)error{return nil}},AssignedWork:&agents.AssignedWorkOptions{Work:ownershipInput,StatusPolicy:func(_ context.Context,_ agents.WorkReport,s agents.AssignedWorkSnapshot)(agents.WorkStatusDecision,error){return agents.WorkStatusDecision{Revision:s.Revision},nil}},Control:ownershipControl,Limits:&agents.CollaborationLimits{MaxNativeAttempts:2}})
+ if err!=nil{panic(err)}
+ defer closeWithin(ownershipCancel,func()error{err:=owned.Close();if errors.Is(err,context.Canceled){return nil};return err})
+ ownershipTools,err:=owned.Tools("owner",agents.CollaborationWorkOperation());if err!=nil{panic(err)}
+ ownershipTeam,err:=agents.New(agents.Options{Backend:backend{},Agents:map[string]agents.AgentConfig{"owner":{Provider:agents.Codex,Tools:ownershipTools}}});if err!=nil{panic(err)}
+ defer closeWithin(ownershipCancel,ownershipTeam.Close)
+ ownershipAgent,err:=ownershipTeam.Start(ownershipCtx,"owner");if err!=nil{panic(err)}
+ if err:=owned.Attach("owner",ownershipAgent);err!=nil{panic(err)}
+ ownershipInput<-agents.AssignedWork{ID:"claimable",Goal:"explicit ownership",Assignments:[]agents.WorkAssignment{{Claimable:true,Candidates:[]string{"owner"},Responsibility:"implement"}}}
+ select{case receipt:=<-owned.AssignedAdmissions():if !receipt.Admitted{panic(receipt.Err)};case <-ctx.Done():panic(ctx.Err())}
+ ownershipSnapshot:=owned.Snapshot();slot:=ownershipSnapshot.AssignedWork[0].Assignments[0]
+ transaction:=agents.WorkTransaction{ID:"claim-once",Revision:ownershipSnapshot.WorkOwnership.Revision,Ownership:[]agents.WorkOwnershipChange{{WorkID:"claimable",AssignmentID:slot.AssignmentID,Kind:"claim",Participant:"owner",Revision:ownershipSnapshot.AssignedWork[0].Revision,Epoch:slot.Epoch}}}
+ result,err:=owned.ApplyWorkTransaction(ctx,transaction);if err!=nil||!result.Applied{panic("claim was not applied")}
+ duplicate,err:=owned.ApplyWorkTransaction(ctx,transaction);if err!=nil||!duplicate.Applied{panic("claim retry changed outcome")}
+ for owned.Snapshot().AssignedWork[0].Assignments[0].Outcome==nil{select{case <-ctx.Done():panic(ctx.Err());case <-time.After(time.Millisecond):}}
+ ownershipSnapshot=owned.Snapshot()
+ if ownershipSnapshot.AssignedWork[0].Assignments[0].Epoch!=2||len(ownershipSnapshot.AssignedWork[0].History)!=1||len(ownershipTeam.Ledger().Entries())!=1{panic("ownership lost original attribution")}
+ ownershipControl<-agents.CollaborationControl{CancelWorkID:"claimable"}
+ select{case outcome:=<-owned.AssignedOutcomes():if !outcome.Work.Settled||outcome.Work.Status!=agents.WorkCancelled{panic("ownership did not settle")};case <-ctx.Done():panic(ctx.Err())}
+ _=agents.WorkDependency{Dependent:"dependent",Prerequisite:"prerequisite",Condition:agents.WorkDependencyCompleted|agents.WorkDependencyCancelled}
+ _=agents.WorkReconciliation{WorkID:"work",FenceID:"fence",Revision:1,FenceRevision:1,Outcome:"completed",Reason:"host fenced external resource"}
+ _=agents.WorkExecutionFence{Epoch:1,PhysicalSettled:true}
+ _=agents.WorkEffectRecord{TaskID:"historical",Epoch:1}
+ _=agents.CoordinatorEffects{Ownership:transaction.Ownership}
+ if _,err:=agents.RunCollaborationEffect(context.Background(),"untrusted",func(context.Context)(string,error){panic("untrusted effect executed")});!errors.Is(err,agents.ErrHostAccess){panic("effect accepted untrusted authority")}
+ }
  _=agents.Task{"builder","positional compatibility"}
 }
 GO

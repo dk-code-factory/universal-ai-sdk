@@ -318,6 +318,13 @@ func (c *controller) submitOptions(ctx context.Context, prompt string, blocks []
 func (c *controller) submitOwned(ctx context.Context, prompt string, blocks []ContentBlock, options MessageOptions, owner *Collaboration, event func(Event)) (*TaskHandle, error) {
 	// Resolve the private value outside SDK locks: caller contexts may implement Value.
 	guard, _ := ctx.Value(nativeIntentGuardKey{}).(*nativeIntentGuard)
+	assignment, _ := ctx.Value(assignmentContextKey{}).(*assignedAssignment)
+	// Inherited provenance is preserved in ctx but cannot become authority for a
+	// different actual work, collaboration, participant or native instance.
+	if assignment != nil && (owner == nil || assignment.workID != options.Correlation.WorkID || assignment.lease == nil || assignment.lease.handle != owner || assignment.row.Participant != options.Correlation.Participant || assignment.lease.agent.c != c) {
+		assignment = nil
+	}
+
 	if guard != nil {
 		// This permit belongs only to this submission, never its execution descendants.
 		ctx = context.WithValue(ctx, nativeIntentGuardKey{}, (*nativeIntentGuard)(nil))
@@ -381,7 +388,7 @@ func (c *controller) submitOwned(ctx context.Context, prompt string, blocks []Co
 		return nil, err
 	}
 	workCtx, cancel := context.WithCancel(ctx)
-	workCtx = context.WithValue(workCtx, collaborationExecutionKey{}, collaborationExecution{controller: c, membership: c.membership, taskID: id, correlation: options.Correlation})
+	workCtx = context.WithValue(workCtx, collaborationExecutionKey{}, collaborationExecution{assignment: assignment, controller: c, membership: c.membership, taskID: id, correlation: options.Correlation})
 	stop := context.AfterFunc(c.ctx, cancel)
 	h := &TaskHandle{done: make(chan struct{})}
 	m := &message{ctx: workCtx, cancel: cancel, stop: stop, prompt: prompt, content: content, id: id, correlation: options.Correlation, accepted: time.Now().UTC(), handle: h, queued: make(chan struct{}), runDone: make(chan struct{}), event: event}

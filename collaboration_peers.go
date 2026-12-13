@@ -53,6 +53,8 @@ type PeerGroup struct {
 // Candidates are frozen at proposal admission. A redirect explicitly chooses a
 // different current recipient set; a group is never expanded again implicitly.
 type PeerProposal struct {
+	AssignmentID string
+	Epoch        uint64
 	Correlation
 	ProposalID, Key, AgentID, TaskID  string
 	MembershipRevision, GrantRevision uint64
@@ -86,6 +88,11 @@ type PeerDecisionResult struct {
 // or turn. Tool delivery means the peer tool returned the payload, not that a
 // model understood it. Turn results retain partial output and actual accounting.
 type PeerDelivery struct {
+	SenderAssignmentID string
+	SenderEpoch        uint64
+	AssignmentID       string
+	Epoch              uint64
+
 	Correlation
 	ID, ProposalID, AgentID, Sender, SenderAgentID, SenderTaskID string
 	Content, State, Mode, TaskID                                 string
@@ -118,6 +125,8 @@ type PeerSnapshot struct {
 }
 
 type peerRoute struct {
+	assignment *assignedAssignment
+
 	row           PeerRoutingRecord
 	source        *collaborationLease
 	work          *collaborationWork
@@ -132,6 +141,8 @@ type peerRoute struct {
 	deliveries    []*peerDelivery
 }
 type peerDelivery struct {
+	assignment *assignedAssignment
+
 	row      PeerDelivery
 	lease    *collaborationLease
 	boundary *TaskHandle
@@ -190,9 +201,10 @@ func newCollaborationPeers(options *PeerOptions, workTimeout time.Duration) (*co
 // waits for host decisions, another model, or a native execution permit.
 func CollaborationPeerOperation() CollaborationOperation {
 	stringType := map[string]any{"type": "string", "minLength": 1}
-	return CollaborationOperation{Name: "peer", Description: "Propose host-reviewed peer delivery or receive approved messages for the current work. Returns immediately; proposals do not grant approval.", InputSchema: map[string]any{
+	return protocolCollaborationOperation(CollaborationOperation{Name: "peer", Description: "Propose host-reviewed peer delivery or receive approved messages for the current work. Returns immediately; proposals do not grant approval.", InputSchema: map[string]any{
 		"type": "object", "properties": map[string]any{"action": map[string]any{"type": "string", "enum": []string{"propose", "receive"}}, "key": stringType, "content": stringType, "recipients": map[string]any{"type": "array", "minItems": 1, "uniqueItems": true, "items": stringType}, "group": stringType}, "required": []string{"action"}, "additionalProperties": false,
 	}, Execute: func(ctx context.Context, inv CollaborationInvocation, input json.RawMessage) (any, error) {
+		callback := protocolCallbackFromContext(ctx)
 		stamp, ok := ctx.Value(collaborationExecutionKey{}).(collaborationExecution)
 		if !ok || stamp.membership == nil || stamp.controller == nil {
 			return nil, ErrCollaborationTools
@@ -205,9 +217,11 @@ func CollaborationPeerOperation() CollaborationOperation {
 			return nil, &toolInputError{"invalid peer input"}
 		}
 		h := stamp.membership.handle
+		contextErr := ctx.Err()
 		h.mu.Lock()
+		callback.finishLocked(h)
 		defer h.mu.Unlock()
-		if err := h.collaborationInvocationLocked(ctx, inv, stamp, "peer"); err != nil {
+		if err := h.collaborationInvocationLocked(contextErr, inv, stamp, "peer"); err != nil {
 			return nil, err
 		}
 		if args.Action == "receive" {
@@ -224,7 +238,7 @@ func CollaborationPeerOperation() CollaborationOperation {
 			return nil, err
 		}
 		return PeerToolResult{Receipt: &receipt, Deliveries: h.peerInboxLocked(inv)}, nil
-	}}
+	}})
 }
 
 func (h *Collaboration) PeerProposals() <-chan PeerProposal {
@@ -330,12 +344,15 @@ func (h *Collaboration) peerRevisionLocked() PeerRevision {
 	revision.Grants = hex.EncodeToString(hash.Sum(nil))
 	return revision
 }
-func (h *Collaboration) collaborationInvocationLocked(ctx context.Context, inv CollaborationInvocation, stamp collaborationExecution, operation string) error {
+func (h *Collaboration) collaborationInvocationLocked(contextErr error, inv CollaborationInvocation, stamp collaborationExecution, operation string) error {
+	if !h.assignmentCurrentLocked(stamp.assignment, inv.WorkID) {
+		return ErrWorkStatusStale
+	}
 	if h.peers == nil {
 		return errors.New("peer routing is disabled")
 	}
-	if err := ctx.Err(); err != nil {
-		return err
+	if contextErr != nil {
+		return contextErr
 	}
 	if err := h.context.Err(); err != nil {
 		return err
@@ -427,10 +444,13 @@ func (h *Collaboration) peerProposeLocked(inv CollaborationInvocation, stamp col
 	}
 	requested := append([]string(nil), recipients...)
 	sort.Strings(requested)
-	proposal := PeerProposal{Correlation: inv.Correlation, ProposalID: newID(), Key: key, AgentID: inv.AgentID, TaskID: inv.TaskID, MembershipRevision: inv.MembershipRevision, GrantRevision: inv.GrantRevision, Recipients: requested, Group: group, Content: content, Candidates: candidates, Revision: h.peerRevisionLocked(), CreatedAt: created, Deadline: deadline.UTC()}
+	proposal := PeerProposal{AssignmentID: inv.AssignmentID, Epoch: inv.Epoch, Correlation: inv.Correlation, ProposalID: newID(), Key: key, AgentID: inv.AgentID, TaskID: inv.TaskID, MembershipRevision: inv.MembershipRevision, GrantRevision: inv.GrantRevision, Recipients: requested, Group: group, Content: content, Candidates: candidates, Revision: h.peerRevisionLocked(), CreatedAt: created, Deadline: deadline.UTC()}
 	route := &peerRoute{row: PeerRoutingRecord{Proposal: proposal, State: "pending"}, source: stamp.membership, work: w, context: routeCtx, cancel: cancel}
 	c := stamp.controller
 	c.mu.Lock()
+	if c.running != nil {
+		route.assignment = stamp.assignment
+	}
 	route.stopGrant = context.AfterFunc(c.collaborationTools.grantContext, cancel)
 	c.mu.Unlock()
 	p.routes = append(p.routes, route)
@@ -571,6 +591,9 @@ type peerCommitPlan struct {
 // the supplied group view without routing effects. Callers retain h.mu through
 // their final transaction validation and application.
 func (h *Collaboration) peerPrepareLocked(route *peerRoute, d PeerDecision, groups map[string][]string) (peerCommitPlan, error) {
+	if route != nil && route.assignment != nil && route.assignment.retired {
+		return peerCommitPlan{}, ErrWorkOwnership
+	}
 	var plan peerCommitPlan
 	p := h.peers
 	if !peerName(d.ID) || route == nil || route.terminal || route.row.State != "pending" || d.WorkID != route.row.Proposal.WorkID || p.stopped || p.policyClosed {
@@ -691,12 +714,22 @@ func (h *Collaboration) peerApplyLocked(route *peerRoute, plan peerCommitPlan) {
 	route.remaining = len(leases)
 	p.deliveries += len(leases)
 	for i, lease := range leases {
-		delivery := &peerDelivery{lease: lease, claimed: make(chan struct{}), row: PeerDelivery{Correlation: Correlation{CollaborationID: h.id, WorkID: proposal.WorkID, Participant: aliases[i]}, ID: newID(), ProposalID: proposal.ProposalID, AgentID: lease.agent.c.id, Sender: proposal.Participant, SenderAgentID: proposal.AgentID, SenderTaskID: proposal.TaskID, Content: content, State: "approved"}}
+		delivery := &peerDelivery{lease: lease, claimed: make(chan struct{}), row: PeerDelivery{SenderAssignmentID: proposal.AssignmentID, SenderEpoch: proposal.Epoch, Correlation: Correlation{CollaborationID: h.id, WorkID: proposal.WorkID, Participant: aliases[i]}, ID: newID(), ProposalID: proposal.ProposalID, AgentID: lease.agent.c.id, Sender: proposal.Participant, SenderAgentID: proposal.AgentID, SenderTaskID: proposal.TaskID, Content: content, State: "approved"}}
 		if route.repairWaiting {
 			delivery.row.Purpose = "repair"
 			r := h.coordinator.byProposal[proposal.ProposalID]
 			req := r.row.Request
 			delivery.row.Repair = &CoordinatorRepair{RequestID: req.ID, RootID: req.RootID, ParentID: req.ParentID, Attempt: req.Attempt, Deadline: r.deadline, RootDeadline: req.RootDeadline}
+		}
+		if route.work.assigned != nil {
+			for _, a := range route.work.assigned.assignments {
+				if a.lease == lease {
+					delivery.assignment = a
+					delivery.row.AssignmentID = a.row.AssignmentID
+					delivery.row.Epoch = a.row.Epoch
+					break
+				}
+			}
 		}
 		route.deliveries = append(route.deliveries, delivery)
 		go h.peerDeliver(route, delivery)
@@ -734,6 +767,15 @@ func (h *Collaboration) peerInboxLocked(inv CollaborationInvocation) []PeerDeliv
 func (h *Collaboration) peerDeliver(route *peerRoute, delivery *peerDelivery) {
 	defer runtime.KeepAlive(delivery.lease.agent)
 	h.mu.Lock()
+	if delivery.terminal {
+		h.mu.Unlock()
+		return
+	}
+	if delivery.assignment != nil && (delivery.assignment.retired || delivery.assignment.blocked) {
+		h.peerSettleDeliveryLocked(route, delivery, Outcome{}, ErrWorkOwnership, "invalidated")
+		h.mu.Unlock()
+		return
+	}
 	if route.context.Err() != nil || delivery.lease.context.Err() != nil {
 		err := errors.Join(route.context.Err(), delivery.lease.context.Err())
 		h.peerSettleDeliveryLocked(route, delivery, Outcome{}, err, "cancelled")
@@ -762,6 +804,11 @@ func (h *Collaboration) peerDeliver(route *peerRoute, delivery *peerDelivery) {
 		h.mu.Unlock()
 		return
 	}
+	if delivery.assignment != nil && (delivery.assignment.retired || delivery.assignment.blocked) {
+		h.peerSettleDeliveryLocked(route, delivery, Outcome{}, ErrWorkOwnership, "invalidated")
+		h.mu.Unlock()
+		return
+	}
 	if err := errors.Join(route.context.Err(), delivery.lease.context.Err()); err != nil {
 		h.peerSettleDeliveryLocked(route, delivery, Outcome{}, err, "cancelled")
 		h.mu.Unlock()
@@ -785,7 +832,7 @@ func (h *Collaboration) peerDeliver(route *peerRoute, delivery *peerDelivery) {
 		rootID = deadline.RootID
 		sourceDeadline = deadline.Deadline
 	}
-	result, err := h.runNativeIntent(route.context, collaborationNativeIntent{kind: kind, rootID: rootID, proposalID: payload.ProposalID, deadline: sourceDeadline, lease: delivery.lease, correlation: payload.Correlation, prompt: string(encoded), event: func(e Event) { h.peerEmit(delivery, e) }})
+	result, err := h.runNativeIntent(route.context, collaborationNativeIntent{assignment: delivery.assignment, kind: kind, rootID: rootID, proposalID: payload.ProposalID, deadline: sourceDeadline, lease: delivery.lease, correlation: payload.Correlation, prompt: string(encoded), event: func(e Event) { h.peerEmit(delivery, e) }})
 	h.mu.Lock()
 	delivery.row.TaskID = result.TaskID
 	if errors.Is(err, ErrBackpressure) && !errors.Is(err, ErrCollaborationLimit) {
