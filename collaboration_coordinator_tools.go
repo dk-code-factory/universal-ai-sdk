@@ -114,7 +114,7 @@ func (h *Collaboration) coordinatorStateProposalLocked(inv CollaborationInvocati
 	if !peerName(key) {
 		return nil, &toolInputError{"invalid state proposal key"}
 	}
-	if !h.accepting || c.closed || c.stopped[inv.WorkID] {
+	if h.protocolStoppedLocked() || c.closed || c.stopped[inv.WorkID] {
 		return nil, ErrCoordinatorClosed
 	}
 	encoded, _ := json.Marshal(effects)

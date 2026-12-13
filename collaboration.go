@@ -52,6 +52,9 @@ type CollaborationControl struct{ CancelWorkID string }
 // The SDK reads Work directly without an additional intake queue; the caller
 // chooses its channel capacity. Neither input is ever closed by the SDK.
 type CollaborationOptions struct {
+	// Room installs immutable structural readiness and optional run bounds.
+	Room *CollaborationRoomOptions
+
 	WorkOwnership *WorkOwnershipOptions
 
 	Limits *CollaborationLimits
@@ -123,6 +126,8 @@ type CollaborationParticipant struct {
 // in admission order; participants are sorted by alias. Err is the first engine
 // failure (ordinary work failures do not fail the collaboration).
 type CollaborationSnapshot struct {
+	Room *RoomSnapshot
+
 	WorkOwnership *WorkOwnershipSnapshot
 
 	Limits *CollaborationLimitSnapshot
@@ -179,6 +184,8 @@ type collaborationWork struct {
 // Existing Backend implementations must honor cancellation; user callbacks must
 // return, as with ordinary Agent.Close. Coordination holds no native slots.
 type Collaboration struct {
+	room *collaborationRoom
+
 	callbackActive   int
 	callbackRevision uint64
 	ownership        *collaborationOwnership
@@ -253,6 +260,9 @@ func NewCollaboration(ctx context.Context, options CollaborationOptions) (*Colla
 	if options.WorkTimeout == 0 {
 		options.WorkTimeout = 5 * time.Minute
 	}
+	if err := normalizeRoomOptions(&options); err != nil {
+		return nil, err
+	}
 	clock, manual, clockErr := normalizeCollaborationClockOptions(&options)
 	if clockErr != nil {
 		return nil, clockErr
@@ -304,6 +314,9 @@ func NewCollaboration(ctx context.Context, options CollaborationOptions) (*Colla
 	}
 	h.liveness, err = newCollaborationLiveness(h, options.WorkLiveness)
 	if err != nil {
+		return nil, err
+	}
+	if err := h.initRoom(); err != nil {
 		return nil, err
 	}
 	if err := h.initWorkOwnership(options.WorkOwnership); err != nil {
@@ -475,6 +488,11 @@ func (h *Collaboration) signal() {
 	}
 }
 func (h *Collaboration) stopLocked(err error) {
+	if h.room != nil {
+		if h.room.reason == "" || h.room.reason == "input_closed" || h.room.reason == "max_admitted_work" {
+			h.room.reason = "stopped"
+		}
+	}
 	if h.ownership != nil {
 		h.ownership.cancel()
 		for _, p := range h.ownership.pending {
@@ -546,6 +564,7 @@ func (h *Collaboration) loop(ctx context.Context) {
 				h.assignedSettleLocked(w)
 			}
 		}
+		h.advanceRoomLocked()
 		h.advanceLimitsLocked()
 		h.advanceLivenessLocked()
 		h.advanceDeliveryLocked()
@@ -612,7 +631,7 @@ func (h *Collaboration) loop(ctx context.Context) {
 				h.mu.Lock()
 				workOpen = false
 				if !assignedOpen {
-					h.accepting = false
+					h.sealIntakeLocked("input_closed")
 				}
 				h.mu.Unlock()
 				work = nil
@@ -624,7 +643,7 @@ func (h *Collaboration) loop(ctx context.Context) {
 				h.mu.Lock()
 				assignedOpen = false
 				if !workOpen {
-					h.accepting = false
+					h.sealIntakeLocked("input_closed")
 				}
 				h.mu.Unlock()
 				assignedWork = nil
@@ -851,6 +870,7 @@ func (h *Collaboration) Snapshot() CollaborationSnapshot {
 		row.Capacities, row.Timeouts = h.limitOwnerBoundsLocked()
 		snapshot.Limits = &row
 	}
+	snapshot.Room = h.roomSnapshotLocked()
 	snapshot.WorkOwnership = h.ownershipSnapshotLocked()
 	for alias, lease := range h.leases {
 		snapshot.Participants = append(snapshot.Participants, CollaborationParticipant{Participant: alias, AgentID: lease.agent.c.id})

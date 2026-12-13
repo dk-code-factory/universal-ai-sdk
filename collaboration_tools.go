@@ -467,7 +467,7 @@ func (b *CollaborationToolBinding) execute(ctx context.Context, input json.RawMe
 		defer grantStop()
 	}
 	var callback *collaborationCallback
-	if h.ownership != nil {
+	if h.ownership != nil || h.room != nil {
 		assignment := stamp.assignment
 		if h.callbackRevision == ^uint64(0) || (assignment != nil && assignment.effectRevision == ^uint64(0)) {
 			h.mu.Unlock()

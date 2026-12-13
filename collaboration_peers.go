@@ -284,7 +284,7 @@ func (h *Collaboration) SetPeerGroup(name string, members ...string) error {
 	if err := h.context.Err(); err != nil {
 		return err
 	}
-	if !h.accepting || p.stopped {
+	if h.protocolStoppedLocked() || p.stopped {
 		return ErrClosed
 	}
 	if !peerName(name) {
@@ -404,7 +404,9 @@ func (h *Collaboration) peerProposeLocked(inv CollaborationInvocation, stamp col
 	if err != nil {
 		return PeerReceipt{}, err
 	}
-	if h.coordinator != nil && ((!h.accepting && len(parents) == 0) || h.coordinator.closed || h.coordinator.stopped[inv.WorkID]) {
+	// Closing legacy intake still permits a child of validated live repair
+	// guidance. Initial proposals remain closed; lifecycle stop revokes both.
+	if h.coordinator != nil && (h.stopping || h.finished || (!h.accepting && h.room == nil && len(parents) == 0) || h.coordinator.closed || h.coordinator.stopped[inv.WorkID]) {
 		return PeerReceipt{}, ErrCoordinatorClosed
 	}
 	if p.policyClosed {
