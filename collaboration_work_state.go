@@ -780,7 +780,7 @@ func (h *Collaboration) assignedAuthorityLocked(w *collaborationWork, supervisor
 	if supervisor != nil && !h.supervisorLeaseValidLocked(supervisor) {
 		return unlock, ErrSupervisorConfiguration
 	}
-	if h.context.Err() != nil || w.assigned.context.Err() != nil || !time.Now().Before(w.assigned.row.Deadline) {
+	if h.context.Err() != nil || w.assigned.context.Err() != nil || !h.policyNow().Before(w.assigned.row.Deadline) {
 		return unlock, ErrWorkStatusStale
 	}
 	return unlock, nil

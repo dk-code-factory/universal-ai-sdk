@@ -781,11 +781,11 @@ func (h *Collaboration) execute(ctx context.Context, w *collaborationWork, lease
 	// SDK locks and retain its safe result alongside the privileged original.
 	terminal.participantErr = classifyParticipantError(terminal.Outcome.Err)
 	h.mu.Lock()
-	w.row.State = terminal.State
 	if w.limitErr != nil {
 		terminal.Outcome.Err = errors.Join(terminal.Outcome.Err, w.limitErr)
 		terminal.State = "cancelled"
 	}
+	w.row.State = terminal.State
 	stored := copyWorkOutcome(terminal)
 	w.row.Outcome = &stored
 	h.liveness.retireWorkLocked(w, "terminal")

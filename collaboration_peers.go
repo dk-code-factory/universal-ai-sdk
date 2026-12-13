@@ -410,14 +410,14 @@ func (h *Collaboration) peerProposeLocked(inv CollaborationInvocation, stamp col
 	if len(parents) > 0 {
 		parent = parents[0]
 	}
-	routeCtx, cancel := context.WithTimeout(w.routeContext, p.options.Timeout)
-	if parent != nil {
-		cancel()
-		if h.limits == nil {
-			routeCtx, cancel = context.WithDeadline(w.routeContext, parent.row.Request.RootDeadline)
-		} else {
-			routeCtx, cancel = context.WithCancel(w.routeContext)
-		}
+	var routeCtx context.Context
+	var cancel context.CancelFunc
+	if h.limits != nil {
+		routeCtx, cancel = context.WithCancel(w.routeContext)
+	} else if parent != nil {
+		routeCtx, cancel = context.WithDeadline(w.routeContext, parent.row.Request.RootDeadline)
+	} else {
+		routeCtx, cancel = context.WithTimeout(w.routeContext, p.options.Timeout)
 	}
 	deadline, _ := routeCtx.Deadline()
 	created, deadline, deadlineErr := h.rootLimitDeadlineLocked(w, parent, deadline)
@@ -453,6 +453,11 @@ func (h *Collaboration) peerProposeLocked(inv CollaborationInvocation, stamp col
 		}
 	}
 	go h.peerWatch(route)
+	if h.limits != nil {
+		// Original roots now use SDK expiry, so wake the existing nearest-timer
+		// owner even while the source native turn is still running.
+		h.signal()
+	}
 	return PeerReceipt{ProposalID: proposal.ProposalID, WorkID: inv.WorkID, State: "proposed"}, outputErr
 }
 func (h *Collaboration) peerWatch(route *peerRoute) {
