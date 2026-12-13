@@ -175,7 +175,10 @@ func TestSupervisorChildObservationKeepsPrivateRoleOrigin(t *testing.T) {
 	}
 	for {
 		select {
-		case e := <-f.h.Events():
+		case e, ok := <-f.h.Events():
+			if !ok {
+				t.Fatal("collaboration events closed before retired-origin check completed")
+			}
 			if e.Type == EventNativeChild && string(e.Data) == string(data) {
 				t.Fatal("retired origin rebranded")
 			}
