@@ -264,27 +264,33 @@ func removeWorkspaceTree(ctx context.Context, path string) error {
 	if !info.IsDir() {
 		return os.Remove(path)
 	}
-	directory, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer directory.Close()
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		directory, err := os.Open(path)
+		if err != nil {
+			return err
+		}
 		entries, readErr := directory.ReadDir(64)
+		// Close before descending: descriptor usage must not grow with depth.
+		closeErr := directory.Close()
+		if readErr != nil && readErr != io.EOF {
+			return readErr
+		}
+		if closeErr != nil {
+			return closeErr
+		}
+		if len(entries) == 0 {
+			break
+		}
 		for _, entry := range entries {
 			if err := removeWorkspaceTree(ctx, filepath.Join(path, entry.Name())); err != nil {
 				return err
 			}
 		}
-		if readErr != nil {
-			if readErr != io.EOF {
-				return readErr
-			}
-			break
-		}
+		// Reopen at the beginning of the now-smaller directory for the next
+		// batch, without retaining any ancestor descriptors during recursion.
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -324,7 +330,13 @@ func recoverLocalWorkspaces(ctx context.Context, root string, rootInfo os.FileIn
 		}
 		lease, err := os.OpenFile(filepath.Join(container, "lease"), os.O_RDWR, 0)
 		if err != nil {
-			continue
+			if errors.Is(err, os.ErrNotExist) {
+				// Successful concurrent cleanup removes the record before the lease.
+				if _, recordErr := os.Lstat(filepath.Join(container, "record.json")); errors.Is(recordErr, os.ErrNotExist) {
+					continue
+				}
+			}
+			return fmt.Errorf("recover workspace %s lease: %w", record.ID, err)
 		}
 		locked, err := tryWorkspaceLock(lease)
 		if err != nil || !locked {

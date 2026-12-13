@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -183,6 +184,98 @@ func TestManagedWorkspaceTempRootHelper(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertWorkspaceExists(t, physical, false)
+}
+
+func TestManagedWorkspaceDeepCleanupWithLowDescriptorLimit(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestManagedWorkspaceLowDescriptorHelper$")
+	cmd.Env = mergeEnv(os.Environ(), []string{"SDK_WORKSPACE_LOW_FD_ROOT=" + workspaceTempDir(t)})
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("deep cleanup: %s: %v", output, err)
+	}
+}
+
+func TestManagedWorkspaceLowDescriptorHelper(t *testing.T) {
+	root := os.Getenv("SDK_WORKSPACE_LOW_FD_ROOT")
+	if root == "" {
+		return
+	}
+	var limit syscall.Rlimit
+	if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &limit); err != nil {
+		t.Fatal(err)
+	}
+	if limit.Max < 128 {
+		t.Skip("descriptor limit is already below the fixture requirement")
+	}
+	limit.Cur = 128
+	if err := syscall.Setrlimit(syscall.RLIMIT_NOFILE, &limit); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	w, err := (&LocalWorkspaceManager{Root: root}).Create(ctx, WorkspaceRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.(*localWorkspace).lease.Close()
+	deep := w.Directory()
+	for depth := 0; depth < 256; depth++ {
+		deep = filepath.Join(deep, "d")
+		if err := os.Mkdir(deep, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := managedClose(t, ctx, func() error { return w.Cleanup(ctx) }); err != nil {
+		t.Fatal(err)
+	}
+	assertWorkspaceExists(t, w.Directory(), false)
+}
+
+func TestManagedWorkspaceRecoveryReportsLeaseOpenErrors(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	manager := &LocalWorkspaceManager{Root: workspaceTempDir(t)}
+	w, err := manager.Create(ctx, WorkspaceRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	local := w.(*localWorkspace)
+	if err := local.lease.Close(); err != nil {
+		t.Fatal(err)
+	}
+	leasePath := filepath.Join(local.container, "lease")
+	if err := os.Remove(leasePath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(leasePath, 0700); err != nil {
+		t.Fatal(err)
+	}
+	created, recoveryErr := manager.Create(ctx, WorkspaceRequest{})
+	if created != nil {
+		if err := managedClose(t, ctx, func() error { return created.Cleanup(ctx) }); err != nil {
+			t.Error("unexpected allocation cleanup:", err)
+		}
+	}
+	if recoveryErr == nil || created != nil {
+		t.Fatal("recognized recovery error was hidden", recoveryErr)
+	}
+	assertWorkspaceExists(t, w.Directory(), true)
+	// Repair the lease; the next creation can recover the abandoned allocation.
+	if err := os.Remove(leasePath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(leasePath, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	next, err := manager.Create(ctx, WorkspaceRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer next.Cleanup(ctx)
+	assertWorkspaceExists(t, w.Directory(), false)
 }
 
 func TestManagedWorkspaceCustomManagerAndExplicitOverride(t *testing.T) {
