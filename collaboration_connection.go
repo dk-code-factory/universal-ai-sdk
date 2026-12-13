@@ -522,12 +522,20 @@ func (h *Collaboration) recipeReadSetLocked() string {
 }
 
 func (h *Collaboration) recipeReadSetAfterSupervisorTurnLocked(turn *collaborationIntentRequest) string {
+	return h.recipeReadSetForLocked(turn, nil)
+}
+
+func (h *Collaboration) recipeReadSetForLocked(turn *collaborationIntentRequest, protocol *collaborationCallback) string {
 	if !h.reviewEnabled() && h.options.Pipeline == nil {
 		return ""
 	}
 	digest := sha256.New()
 	if h.options.Pipeline != nil {
-		fmt.Fprintf(digest, "%d/%d;", h.callbackActive, h.callbackRevision)
+		callbackRevision := h.callbackRevision
+		if protocol.finishedProtocolLocked(h) {
+			callbackRevision--
+		}
+		fmt.Fprintf(digest, "%d/%d;", h.callbackActive, callbackRevision)
 	}
 	for _, w := range h.work {
 		if w.assigned == nil {

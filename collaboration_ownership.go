@@ -310,11 +310,19 @@ func (h *Collaboration) workReadSetLocked() string {
 // turn's physical settlement. Every other full W3 fingerprint input is retained.
 // No shared counter is changed to calculate this expected post-turn read set.
 func (h *Collaboration) workReadSetAfterSupervisorTurnLocked(turn *collaborationIntentRequest) string {
+	return h.workReadSetForLocked(turn, nil)
+}
+
+func (h *Collaboration) workReadSetForLocked(turn *collaborationIntentRequest, protocol *collaborationCallback) string {
 	if h.ownership == nil {
-		return h.recipeReadSetAfterSupervisorTurnLocked(turn)
+		return h.recipeReadSetForLocked(turn, protocol)
 	}
 	digest := sha256.New()
-	fmt.Fprintf(digest, "%d/%d/%d;", h.ownership.revision, h.callbackRevision, h.callbackActive)
+	callbackRevision := h.callbackRevision
+	if protocol.finishedProtocolLocked(h) {
+		callbackRevision--
+	}
+	fmt.Fprintf(digest, "%d/%d/%d;", h.ownership.revision, callbackRevision, h.callbackActive)
 	for _, w := range h.work {
 		if w.pipeline != nil {
 			fmt.Fprintf(digest, "pipeline:%d;", w.recipeRevision)
@@ -328,7 +336,11 @@ func (h *Collaboration) workReadSetAfterSupervisorTurnLocked(turn *collaboration
 			fmt.Fprintf(digest, "%d/%q/%t/%d;", w.assigned.row.Revision, w.assigned.row.Status, w.assigned.row.Settled, w.assigned.workers)
 			for _, a := range allWorkAssignments(w) {
 				fmt.Fprintf(digest, "%q/%d/%q/%q/%q/%t/%t/%t;", a.row.AssignmentID, a.row.Epoch, a.row.Participant, a.row.AgentID, a.row.TaskID, a.retired, a.blocked, a.row.Outcome != nil)
-				fmt.Fprintf(digest, "%d;", a.effectRevision)
+				effectRevision := a.effectRevision
+				if protocol.finishedProtocolLocked(h) && protocol.assignment == a {
+					effectRevision--
+				}
+				fmt.Fprintf(digest, "%d;", effectRevision)
 				for _, r := range a.intents {
 					auth := uint32(0)
 					if r.guard != nil {

@@ -11,6 +11,7 @@ import (
 	"math"
 	"reflect"
 	"sort"
+	"strconv"
 	"time"
 	"unicode/utf8"
 )
@@ -620,7 +621,11 @@ func CollaborationParticipantOperation() CollaborationOperation {
 		}
 		key := participantKey(args.Action, args.Key)
 		// Exact retry lookup precedes revision/expiry checks, preserving admitted receipts.
-		encoded, _ := json.Marshal([]string{"state", inv.WorkID, inv.Participant, inv.AgentID, key})
+		parts := []string{"state", inv.WorkID, inv.Participant, inv.AgentID, key}
+		if h.options.Pipeline != nil {
+			parts = append(parts, inv.AssignmentID, strconv.FormatUint(inv.Epoch, 10))
+		}
+		encoded, _ := json.Marshal(parts)
 		if old := h.peers.byKey[string(encoded)]; old != nil {
 			if old.row.Proposal.Content != string(mustCoordinatorJSON(args.Effects)) {
 				return nil, ErrPeerConflict
@@ -640,7 +645,9 @@ func CollaborationParticipantOperation() CollaborationOperation {
 			}
 			return PeerToolResult{Receipt: &receipt}, nil
 		}
-		if args.Revision != h.coordinatorRevisionLocked() {
+		current := h.coordinatorRevisionLocked()
+		current.Work = h.workReadSetForLocked(nil, callback)
+		if args.Revision != current {
 			return nil, ErrParticipantPolicy
 		}
 		if args.Action == "self_update" {

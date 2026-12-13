@@ -137,14 +137,18 @@ func (h *Collaboration) pipelineJoinReadyLocked(w *collaborationWork, a *assigne
 		return nil, true, false
 	}
 	var dependencies []PipelineDependencyInput
-	waiting, unsatisfied, success := 0, false, 0
+	waiting, possible, unsatisfied, success := 0, 0, false, 0
 	partialBlocked := false
+	requiredImpossible := false
 	for _, id := range s.Dependencies {
 		edge := h.pipelineEdge(id)
 		source := w.assigned.assignments[h.pipelineStageIndex(edge.From)]
 		branch := h.pipelineBranchRecordLocked(w, source)
 		if branch == nil || (branch.row.State != "committed") {
 			waiting++
+			if edge.Condition&PipelineEdgeSuccess != 0 {
+				possible++
+			}
 			continue
 		}
 		// Selection and every unselected disposition become usable only after
@@ -152,9 +156,17 @@ func (h *Collaboration) pipelineJoinReadyLocked(w *collaborationWork, a *assigne
 		d := h.pipelineDependencyLocked(w, source)
 		if d == nil {
 			waiting++
+			if edge.Condition&PipelineEdgeSuccess != 0 {
+				possible++
+			}
 			continue
 		}
 		selected := branch.row.State == "committed" && slices.Contains(branch.row.Selected, id)
+		// A settled required edge can no longer become a successful input. A
+		// pending edge remains possible until its exact selection and seal exist.
+		if slices.Contains(j.Required, id) && (!selected || d.State != PipelineSucceeded || !pipelineEdgeMatches(edge, *d)) {
+			requiredImpossible = true
+		}
 		if !selected {
 			switch j.Unselected {
 			case PipelineUnselectedExclude:
@@ -195,7 +207,11 @@ func (h *Collaboration) pipelineJoinReadyLocked(w *collaborationWork, a *assigne
 		if ready && (len(dependencies) > 0 || j.Empty == PipelineEmptyAllow) {
 			return dependencies, true, false
 		}
-		return nil, false, waiting == 0
+		// A failure need not defeat a Partial join: count only success-capable
+		// pending edges as possible successes. Cancel pending sources when the
+		// required set/threshold (or unselected policy) is already impossible.
+		impossible := partialBlocked || requiredImpossible || success+possible < j.MinimumSuccessful
+		return nil, false, waiting == 0 || (impossible && j.Failure == PipelineFailureCancel)
 	}
 	if waiting != 0 {
 		return nil, false, unsatisfied && j.Failure == PipelineFailureCancel
