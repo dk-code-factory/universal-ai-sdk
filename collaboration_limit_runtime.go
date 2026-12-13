@@ -88,9 +88,22 @@ func (h *Collaboration) reserveWorkLimitsLocked(w *collaborationWork, l WorkLimi
 	}
 	// Translate the existing real parent/context bound once into the SDK domain.
 	if realDeadline, ok := parent.Deadline(); ok {
-		if remaining := time.Until(realDeadline); remaining < timeout {
+		remaining := time.Until(realDeadline)
+		if remaining <= 0 {
+			// workContext created this concrete SDK-owned cancellation context.
+			// Preserve an earlier explicit cancellation; real expiry can precede
+			// propagation to the child and is not an invalid duration setting.
+			if err := w.context.Err(); err != nil {
+				return err
+			}
+			return context.DeadlineExceeded
+		}
+		if remaining < timeout {
 			timeout = remaining
 		}
+	}
+	if err := w.context.Err(); err != nil {
+		return err
 	}
 	deadline, err := limitDeadline(now, timeout)
 	if err != nil {
