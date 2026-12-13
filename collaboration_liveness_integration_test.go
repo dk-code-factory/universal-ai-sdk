@@ -420,10 +420,8 @@ func TestWorkLivenessHandlerCancellationDrainAndOverflow(t *testing.T) {
 			once.Do(func() { close(release) })
 			f.cancel()
 			collabDone(t, h.Done())
-			for range h.WorkPingReceipts() {
-			} // closed bounded SDK outputs never wait for consumers
-			for range h.WorkEscalations() {
-			}
+			livenessDrainClosed(t, h.WorkPingReceipts())
+			livenessDrainClosed(t, h.WorkEscalations())
 			for _, r := range h.Snapshot().WorkLiveness {
 				if !r.Retired {
 					t.Fatal(r)

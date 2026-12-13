@@ -20,7 +20,9 @@ const (
 // FIFO requires MaxActive zero or one. Limits must be positive after defaults;
 // MaxActive cannot exceed MaxPending. Existing controller/provider admission is
 // still authoritative for execution and spending. A nil Delivery option preserves
-// immediate controller queuing; a nonnil zero value enables fair overlap.
+// immediate controller queuing when WorkLiveness is nil or Disabled. Enabled
+// WorkLiveness with nil Delivery selects default fair overlap; a nonnil Delivery
+// uses its configured mode and limits.
 type WorkDeliveryOptions struct {
 	Mode           WorkDeliveryMode
 	MaxActive      int
