@@ -1475,3 +1475,13 @@ Optional `ReviewRevise` adds exact-artifact reviewer evidence and host-requested
 original-author child revisions, with finite `MaxRevisions`. Native answers and
 agreement remain pending until the caller's Go status policy decides completion.
 See [connection setup, review/revise and lifetime](docs/connections.md).
+
+### Typed stage pipelines
+
+`collab.NewPipeline` and bounded `collab.RunPipeline` execute an immutable compiled
+DAG through the same collaboration engine. Each typed input owns one WorkID and
+activation. Exact stage assignments, Go transforms, explicit branch/join policies,
+host stage acceptance and source physical seals control dependency release.
+Native answers never finalize stage or root status. Repeated participant aliases
+retain distinct assignment authority. See [pipeline configuration, policy,
+accounting and lifecycle](docs/pipelines.md).

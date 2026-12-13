@@ -52,6 +52,8 @@ type CollaborationControl struct{ CancelWorkID string }
 // The SDK reads Work directly without an additional intake queue; the caller
 // chooses its channel capacity. Neither input is ever closed by the SDK.
 type CollaborationOptions struct {
+	Pipeline *CollaborationPipelineOptions
+
 	Connection *CollaborationConnectionOptions
 
 	// Room installs immutable structural readiness and optional run bounds.
@@ -158,6 +160,8 @@ type collaborationLease struct {
 	revision uint64
 }
 type collaborationWork struct {
+	pipeline *pipelineRoot
+
 	recipeRevision uint64
 
 	callbacks     int // Actual admitted host operations, including legacy work.
@@ -263,6 +267,9 @@ func NewCollaboration(ctx context.Context, options CollaborationOptions) (*Colla
 	}
 	if options.WorkTimeout == 0 {
 		options.WorkTimeout = 5 * time.Minute
+	}
+	if err := normalizePipelineOptions(&options); err != nil {
+		return nil, err
 	}
 	if err := normalizeConnectionOptions(&options); err != nil {
 		return nil, err
@@ -561,6 +568,11 @@ func (h *Collaboration) loop(ctx context.Context) {
 		assignedWork = h.assigned.options.Work
 		statusProposals = h.assigned.options.Proposals
 	}
+	var pipelineWork <-chan PipelineWork
+	if h.options.Pipeline != nil {
+		pipelineWork = h.options.Pipeline.Work
+	}
+	pipelineOpen := pipelineWork != nil
 	workOpen, assignedOpen := work != nil, assignedWork != nil
 	var decisions <-chan PeerDecision
 	var codeDecisions <-chan CoordinatorDecision
@@ -574,6 +586,7 @@ func (h *Collaboration) loop(ctx context.Context) {
 		h.mu.Lock()
 		for _, w := range h.work {
 			if w.assigned != nil {
+				h.pipelineTerminalLocked(w)
 				h.assignedSettleLocked(w)
 			}
 		}
@@ -581,9 +594,11 @@ func (h *Collaboration) loop(ctx context.Context) {
 		h.advanceLimitsLocked()
 		h.advanceLivenessLocked()
 		h.advanceDeliveryLocked()
+		h.advancePipelineLocked()
 		if !h.accepting {
 			work = nil
 			assignedWork = nil
+			pipelineWork = nil
 		}
 		if !h.accepting && h.active == 0 && h.nativeActive == 0 && h.callbackActive == 0 && !h.supervisorBusyLocked() && (h.liveness == nil || h.liveness.workers == 0) && (h.peers == nil || h.peers.pending == 0) && (h.coordinator == nil || h.coordinator.workers == 0) && (h.ownership == nil || h.ownership.workers == 0) {
 			for alias := range h.leases {
@@ -643,7 +658,7 @@ func (h *Collaboration) loop(ctx context.Context) {
 			if !ok {
 				h.mu.Lock()
 				workOpen = false
-				if !assignedOpen {
+				if !assignedOpen && !pipelineOpen {
 					h.sealIntakeLocked("input_closed")
 				}
 				h.mu.Unlock()
@@ -655,13 +670,25 @@ func (h *Collaboration) loop(ctx context.Context) {
 			if !ok {
 				h.mu.Lock()
 				assignedOpen = false
-				if !workOpen {
+				if !workOpen && !pipelineOpen {
 					h.sealIntakeLocked("input_closed")
 				}
 				h.mu.Unlock()
 				assignedWork = nil
 			} else {
 				h.admitAssigned(w)
+			}
+		case p, ok := <-pipelineWork:
+			if !ok {
+				h.mu.Lock()
+				pipelineOpen = false
+				if !workOpen && !assignedOpen {
+					h.sealIntakeLocked("input_closed")
+				}
+				h.mu.Unlock()
+				pipelineWork = nil
+			} else {
+				h.admitPipeline(p)
 			}
 		case p, ok := <-statusProposals:
 			if !ok {

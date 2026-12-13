@@ -33,7 +33,7 @@ func prepareSupervisorExecution(ctx context.Context, c *controller, out *Request
 	h, s, r, n := turn.handle, turn.supervisor, turn.request, turn.native
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if n == nil || n.finished || n.taskID != out.TaskID || n.intent.lease != s.lease || n.intent.assignment != nil || n.intent.ping != nil || n.announcement >= 0 || n.work != r.source.route.work || n.work.nativeActive <= 0 || c != s.lease.agent.c || h.supervisor != s || !s.attached || h.ownership == nil {
+	if n == nil || n.finished || n.taskID != out.TaskID || n.intent.lease != s.lease || n.intent.assignment != nil || n.intent.ping != nil || n.announcement >= 0 || n.work != r.source.route.work || n.work.nativeActive <= 0 || c != s.lease.agent.c || h.supervisor != s || !s.attached || (h.ownership == nil && h.options.Pipeline == nil) {
 		return ErrSupervisorConfiguration
 	}
 	if n.intent.kind != "supervisor" && n.intent.kind != "schema_repair" {

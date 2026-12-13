@@ -83,6 +83,8 @@ type collaborationIntentRequest struct {
 	announcement int // -1 for follow-ups, whose C2/C3 records retain task history
 	done         chan struct{}
 	stopWake     func() bool
+	stageStop    func() bool
+	stageCancel  context.CancelFunc
 	result       Result
 	err          error
 }
@@ -160,6 +162,9 @@ func (h *Collaboration) admitDeliveryLocked(w *collaborationWork) {
 	w.delivery = WorkDeliveryRecord{CollaborationID: h.id, WorkID: w.row.WorkID, AdmissionSequence: h.deliverySequence, Phase: "pending"}
 	if w.assigned != nil {
 		for _, a := range w.assigned.assignments {
+			if w.pipeline != nil {
+				continue
+			}
 			if a.lease == nil {
 				continue
 			}
@@ -248,6 +253,21 @@ func (h *Collaboration) enqueueNativeIntentLocked(ctx context.Context, intent co
 	w := h.byID[intent.correlation.WorkID]
 	r := &collaborationIntentRequest{context: ctx, intent: intent, work: w, announcement: announcement, done: make(chan struct{})}
 	r.event = h.nativeIntentEvent(r)
+	if w != nil && w.pipeline != nil && intent.assignment != nil && intent.assignment.pipelineContext != nil {
+		stageContext, cancel := context.WithCancel(ctx)
+		r.context = stageContext
+		r.stageCancel = cancel
+		r.stageStop = context.AfterFunc(intent.assignment.pipelineContext, cancel)
+	}
+	if w != nil && w.pipeline != nil && intent.assignment != nil && intent.kind != "assignment" && !h.pipelineTargetEligibleLocked(w, intent.assignment) {
+		h.rejectNativeIntentLocked(r, ErrPipeline)
+		return r
+	}
+	if w != nil && w.pipeline != nil && intent.assignment == nil && intent.kind != "supervisor" && intent.kind != "schema_repair" {
+		h.rejectNativeIntentLocked(r, ErrPipeline)
+		return r
+	}
+
 	if intent.ping != nil {
 		if !h.liveness.validPingLocked(intent.ping) {
 			h.rejectNativeIntentLocked(r, ErrWorkStatusStale)
@@ -258,7 +278,7 @@ func (h *Collaboration) enqueueNativeIntentLocked(ctx context.Context, intent co
 		}
 	}
 	if !h.deliveryConfigured {
-		if r.intent.assignment == nil && w != nil && w.assigned != nil {
+		if r.intent.assignment == nil && w != nil && w.assigned != nil && w.pipeline == nil {
 			for _, a := range w.assigned.assignments {
 				if a.lease == intent.lease {
 					r.intent.assignment = a
@@ -296,7 +316,7 @@ func (h *Collaboration) enqueueNativeIntentLocked(ctx context.Context, intent co
 		h.stopLocked(ErrWorkLimit)
 		return r
 	}
-	if intent.assignment == nil && w.assigned != nil {
+	if intent.assignment == nil && w.assigned != nil && w.pipeline == nil {
 		for _, a := range w.assigned.assignments {
 			if a.lease == intent.lease {
 				r.intent.assignment = a
@@ -348,6 +368,10 @@ func (h *Collaboration) bindNativeTaskLocked(r *collaborationIntentRequest, task
 	}
 }
 func (h *Collaboration) rejectNativeIntentLocked(r *collaborationIntentRequest, err error) {
+	if r.stageStop != nil {
+		r.stageStop()
+		r.stageCancel()
+	}
 	r.err = err
 	r.finished = true
 	h.reconcileRejectedOwnershipLocked()
@@ -421,6 +445,10 @@ func (h *Collaboration) dispatchNativeIntentsLocked() {
 	}
 }
 func (h *Collaboration) finishNativeIntentLocked(q *collaborationIntentQueue, r *collaborationIntentRequest, result Result, err error, bound bool) {
+	if r.stageStop != nil {
+		r.stageStop()
+		r.stageCancel()
+	}
 	if !bound {
 		h.bindNativeTaskLocked(r, nil)
 	}

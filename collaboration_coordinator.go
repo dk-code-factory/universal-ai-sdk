@@ -193,6 +193,9 @@ type coordinatorRecord struct {
 	deadline           time.Time
 }
 type collaborationCoordinator struct {
+	pipeline         []*pipelineEvidence
+	pipelineCapacity []*pipelineCapacity
+
 	options      CoordinatorOptions
 	participants *collaborationParticipantPolicy
 	requests     chan CoordinatorRequest

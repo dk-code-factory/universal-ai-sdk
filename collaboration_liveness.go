@@ -246,7 +246,7 @@ func (l *collaborationLiveness) currentLocked(r *workLivenessRecord) bool {
 	}
 	if w.assigned != nil {
 		a := r.key.assignment
-		return !w.assigned.row.Status.terminal() && a != nil && !a.retired && a.lease != nil && a.lease == r.lease && a.row.AssignmentID == r.row.AssignmentID && a.row.AgentID == r.row.AgentID && a.row.Epoch == r.row.Epoch
+		return !w.assigned.row.Status.terminal() && a != nil && (w.pipeline == nil || h.pipelineRecordLocked(w, a, "acceptance") == nil && h.pipelineRecordLocked(w, a, "skipped") == nil) && !a.retired && a.lease != nil && a.lease == r.lease && a.row.AssignmentID == r.row.AssignmentID && a.row.AgentID == r.row.AgentID && a.row.Epoch == r.row.Epoch
 	}
 	return w.row.Outcome == nil && w.lease == r.lease && w.row.AgentID == r.row.AgentID
 }

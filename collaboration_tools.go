@@ -143,6 +143,8 @@ type collaborationToolState struct {
 
 type collaborationExecutionKey struct{}
 type collaborationExecution struct {
+	pipelineTarget string
+
 	recipe *ReviewReviseReference
 
 	assignment  *assignedAssignment
@@ -443,7 +445,7 @@ func (b *CollaborationToolBinding) execute(ctx context.Context, input json.RawMe
 		h.mu.Unlock()
 		return nil, contextErr
 	}
-	if !h.assignmentCurrentLocked(stamp.assignment, stamp.correlation.WorkID) {
+	if !h.assignmentCurrentLocked(stamp.assignment, stamp.correlation.WorkID) || h.pipelineSourceSealedLocked(stamp.assignment, stamp.correlation.WorkID) {
 		c.mu.Unlock()
 		h.mu.Unlock()
 		return nil, ErrWorkStatusStale

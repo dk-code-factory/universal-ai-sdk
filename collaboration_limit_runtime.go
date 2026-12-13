@@ -311,6 +311,13 @@ func (h *Collaboration) advanceLimitsLocked() {
 			}
 		}
 	}
+	if h.coordinator != nil {
+		for _, r := range h.coordinator.pipeline {
+			if r.pending && !now.Before(r.deadline) {
+				r.cancel(context.DeadlineExceeded)
+			}
+		}
+	}
 	for _, w := range h.work {
 		row := h.limits.works[w.row.WorkID]
 		if row != nil && !row.row.Retired && !now.Before(row.row.Deadline) {
@@ -373,6 +380,13 @@ func (h *Collaboration) deadlineTimerChannelLocked() <-chan time.Time {
 	}
 	if h.room != nil {
 		include(h.room.deadline)
+	}
+	if h.coordinator != nil {
+		for _, r := range h.coordinator.pipeline {
+			if r.pending && r.deadlineContext.Err() == nil {
+				include(r.deadline)
+			}
+		}
 	}
 	include(h.liveness.nextDeadlineLocked())
 	if next.IsZero() {

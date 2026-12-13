@@ -234,6 +234,20 @@ func main(){
  select{case <-connection.Done():case <-ctx.Done():panic(ctx.Err())}
  if err:=connection.Close();err!=nil{panic(err)}
 
+ textContract:=agents.PipelineValueContract{Kind:agents.PipelineText,MaxBytes:64}
+ graph,err:=agents.CompilePipelineGraph(agents.PipelineGraph{Input:textContract,Stages:[]agents.PipelineStage{{ID:"source",Participant:"author",Responsibility:"produce",Input:agents.PipelineInputTransform{Mode:agents.PipelineIdentity,IncludeRoot:true,Output:textContract},Output:textContract,Branch:agents.PipelineBranchPolicy{Mode:agents.PipelineBranchTerminal}}}});if err!=nil{panic(err)}
+ pipelineInput:=make(chan agents.PipelineWork,1)
+ pipeline,err:=collab.RunPipeline(ctx,collab.RunPipelineOptions{PipelineOptions:collab.PipelineOptions{Graph:graph,Work:pipelineInput},MaxAdmittedWork:1,MaxElapsed:time.Second});if err!=nil{panic(err)}
+ if pipeline.Core().AssignedAdmissions()!=pipeline.Admissions()||pipeline.Core().AssignedOutcomes()!=pipeline.Outcomes()||pipeline.Events()!=pipeline.Core().Events(){panic("pipeline output identity")}
+ pipelineInput<-agents.PipelineWork{ID:"typed-unready",Input:agents.PipelineValue{Kind:agents.PipelineText,Text:"root"},Goal:"no borrowed Agent"}
+ select{case a:=<-pipeline.Admissions():if a.Admitted||a.Err==nil{panic("unready graph admitted")};case <-ctx.Done():panic(ctx.Err())}
+ if err:=pipeline.Stop();err!=nil{panic(err)}
+ select{case <-pipeline.Done():case <-ctx.Done():panic(ctx.Err())}
+ if err:=pipeline.Close();err!=nil{panic(err)}
+ _=agents.PipelineStageDecision{StageID:"source",State:agents.PipelineSucceeded,Accept:true}
+ _=agents.PipelineStageProposal{WorkID:"root",OutputID:"evidence",Key:"host-revision",Revision:1}
+ _=agents.PipelineRecord{StageID:"source",Consumed:[]string{"edge"}}
+
  _=collab.Outcome{Work:agents.AssignedWorkSnapshot{WorkID:"public"}}
  _=agents.Task{"builder","positional compatibility"}
 }

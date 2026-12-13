@@ -53,6 +53,8 @@ type PeerGroup struct {
 // Candidates are frozen at proposal admission. A redirect explicitly chooses a
 // different current recipient set; a group is never expanded again implicitly.
 type PeerProposal struct {
+	TargetStage string
+
 	ReviewRevise *ReviewReviseReference
 
 	AssignmentID string
@@ -208,7 +210,7 @@ func newCollaborationPeers(options *PeerOptions, workTimeout time.Duration) (*co
 func CollaborationPeerOperation() CollaborationOperation {
 	stringType := map[string]any{"type": "string", "minLength": 1}
 	return protocolCollaborationOperation(CollaborationOperation{Name: "peer", Description: "Propose host-reviewed peer delivery or receive approved messages for the current work. Returns immediately; proposals do not grant approval.", InputSchema: map[string]any{
-		"type": "object", "properties": map[string]any{"action": map[string]any{"type": "string", "enum": []string{"propose", "receive"}}, "key": stringType, "content": stringType, "recipients": map[string]any{"type": "array", "minItems": 1, "uniqueItems": true, "items": stringType}, "group": stringType}, "required": []string{"action"}, "additionalProperties": false,
+		"type": "object", "properties": map[string]any{"action": map[string]any{"type": "string", "enum": []string{"propose", "receive"}}, "key": stringType, "content": stringType, "recipients": map[string]any{"type": "array", "minItems": 1, "uniqueItems": true, "items": stringType}, "group": stringType, "targetStage": stringType}, "required": []string{"action"}, "additionalProperties": false,
 	}, Execute: func(ctx context.Context, inv CollaborationInvocation, input json.RawMessage) (any, error) {
 		callback := protocolCallbackFromContext(ctx)
 		stamp, ok := ctx.Value(collaborationExecutionKey{}).(collaborationExecution)
@@ -216,8 +218,8 @@ func CollaborationPeerOperation() CollaborationOperation {
 			return nil, ErrCollaborationTools
 		}
 		var args struct {
-			Action, Key, Content, Group string
-			Recipients                  []string
+			Action, Key, Content, Group, TargetStage string
+			Recipients                               []string
 		}
 		if err := json.Unmarshal(input, &args); err != nil {
 			return nil, &toolInputError{"invalid peer input"}
@@ -231,7 +233,7 @@ func CollaborationPeerOperation() CollaborationOperation {
 			return nil, err
 		}
 		if args.Action == "receive" {
-			if args.Key != "" || args.Content != "" || args.Group != "" || len(args.Recipients) != 0 {
+			if args.Key != "" || args.Content != "" || args.Group != "" || len(args.Recipients) != 0 || args.TargetStage != "" {
 				return nil, &toolInputError{"receive accepts only action"}
 			}
 			return PeerToolResult{Deliveries: h.peerInboxLocked(inv)}, nil
@@ -239,6 +241,7 @@ func CollaborationPeerOperation() CollaborationOperation {
 		if args.Action != "propose" {
 			return nil, &toolInputError{"unknown peer action"}
 		}
+		stamp.pipelineTarget = args.TargetStage
 		receipt, err := h.peerProposeLocked(inv, stamp, args.Key, args.Content, args.Group, args.Recipients)
 		if err != nil {
 			return nil, err
@@ -385,6 +388,9 @@ func (h *Collaboration) collaborationInvocationLocked(contextErr error, inv Coll
 }
 func (h *Collaboration) peerProposeLocked(inv CollaborationInvocation, stamp collaborationExecution, key, content, group string, recipients []string, parents ...*coordinatorRecord) (PeerReceipt, error) {
 	p := h.peers
+	if stamp.pipelineTarget != "" && (h.options.Pipeline == nil || !peerName(stamp.pipelineTarget) || group != "" || len(recipients) != 1) {
+		return PeerReceipt{}, ErrPipeline
+	}
 	if err := h.connectionRecipientsLocked(inv.Participant, group, recipients); err != nil {
 		return PeerReceipt{}, err
 	}
@@ -394,12 +400,16 @@ func (h *Collaboration) peerProposeLocked(inv CollaborationInvocation, stamp col
 	if len(recipients) > p.options.MaxRecipients || !peerName(key) || !utf8.ValidString(content) || strings.TrimSpace(content) == "" || len(content) > p.options.MaxContentBytes || (group != "" && !peerName(group)) || (group == "") == (len(recipients) == 0) {
 		return PeerReceipt{}, &toolInputError{"peer proposal requires bounded key/content and recipients or group"}
 	}
-	keyBytes, _ := json.Marshal([]string{inv.WorkID, inv.Participant, inv.AgentID, key})
+	keyParts := []string{inv.WorkID, inv.Participant, inv.AgentID, key}
+	if h.options.Pipeline != nil {
+		keyParts = append(keyParts, inv.AssignmentID, fmt.Sprint(inv.Epoch))
+	}
+	keyBytes, _ := json.Marshal(keyParts)
 	dedup := string(keyBytes)
 	if old := p.byKey[dedup]; old != nil {
 		requestRecipients := append([]string(nil), recipients...)
 		sort.Strings(requestRecipients)
-		if !sameRecipe(old.row.Proposal.ReviewRevise, stamp.recipe) || old.row.Proposal.Content != content || old.row.Proposal.Group != group || !reflect.DeepEqual(old.row.Proposal.Recipients, requestRecipients) {
+		if old.row.Proposal.TargetStage != stamp.pipelineTarget || !sameRecipe(old.row.Proposal.ReviewRevise, stamp.recipe) || old.row.Proposal.Content != content || old.row.Proposal.Group != group || !reflect.DeepEqual(old.row.Proposal.Recipients, requestRecipients) {
 			return PeerReceipt{}, ErrPeerConflict
 		}
 		return PeerReceipt{ProposalID: old.row.Proposal.ProposalID, WorkID: inv.WorkID, State: "proposed"}, nil
@@ -458,7 +468,7 @@ func (h *Collaboration) peerProposeLocked(inv CollaborationInvocation, stamp col
 	}
 	requested := append([]string(nil), recipients...)
 	sort.Strings(requested)
-	proposal := PeerProposal{ReviewRevise: copyRecipeReference(stamp.recipe), AssignmentID: inv.AssignmentID, Epoch: inv.Epoch, Correlation: inv.Correlation, ProposalID: newID(), Key: key, AgentID: inv.AgentID, TaskID: inv.TaskID, MembershipRevision: inv.MembershipRevision, GrantRevision: inv.GrantRevision, Recipients: requested, Group: group, Content: content, Candidates: candidates, Revision: h.peerRevisionLocked(), CreatedAt: created, Deadline: deadline.UTC()}
+	proposal := PeerProposal{TargetStage: stamp.pipelineTarget, ReviewRevise: copyRecipeReference(stamp.recipe), AssignmentID: inv.AssignmentID, Epoch: inv.Epoch, Correlation: inv.Correlation, ProposalID: newID(), Key: key, AgentID: inv.AgentID, TaskID: inv.TaskID, MembershipRevision: inv.MembershipRevision, GrantRevision: inv.GrantRevision, Recipients: requested, Group: group, Content: content, Candidates: candidates, Revision: h.peerRevisionLocked(), CreatedAt: created, Deadline: deadline.UTC()}
 	route := &peerRoute{row: PeerRoutingRecord{Proposal: proposal, State: "pending"}, source: stamp.membership, work: w, context: routeCtx, cancel: cancel}
 	c := stamp.controller
 	c.mu.Lock()
@@ -596,6 +606,8 @@ func (h *Collaboration) peerDecisionLocked(input PeerDecision) {
 
 // peerCommitPlan describes validated routing intents without applying them.
 type peerCommitPlan struct {
+	assignments []*assignedAssignment
+
 	aliases []string
 	leases  []*collaborationLease
 	content string
@@ -678,6 +690,7 @@ func (h *Collaboration) peerPrepareLocked(route *peerRoute, d PeerDecision, grou
 		return plan, err
 	}
 	leases := make([]*collaborationLease, len(aliases))
+	assignments := make([]*assignedAssignment, len(aliases))
 	for i, alias := range aliases {
 		lease := h.leases[alias]
 		if lease == nil || lease.context.Err() != nil {
@@ -693,12 +706,19 @@ func (h *Collaboration) peerPrepareLocked(route *peerRoute, d PeerDecision, grou
 		if d.Kind == "approve" && proposal.Candidates[i].AgentID != target.id {
 			return plan, ErrPeerDecision
 		}
+		if route.work.pipeline != nil {
+			var err error
+			assignments[i], err = h.pipelineTargetLocked(route, lease)
+			if err != nil {
+				return plan, err
+			}
+		}
 		leases[i] = lease
 	}
 	if len(leases) > p.options.MaxDeliveries-p.deliveries {
 		return plan, ErrCollaborationOverflow
 	}
-	return peerCommitPlan{aliases: aliases, leases: leases, content: content}, nil
+	return peerCommitPlan{assignments: assignments, aliases: aliases, leases: leases, content: content}, nil
 }
 
 // peerCommitLocked prepares and applies standalone peer decisions. Coordinated
@@ -727,6 +747,18 @@ func (h *Collaboration) peerApplyLocked(route *peerRoute, plan peerCommitPlan) {
 	p := h.peers
 	proposal := route.row.Proposal
 	aliases, leases, content := plan.aliases, plan.leases, plan.content
+	if route.work.pipeline != nil {
+		if len(plan.assignments) != len(leases) {
+			h.peerFinishLocked(route, "rejected", ErrPipeline)
+			return
+		}
+		for _, a := range plan.assignments {
+			if !h.pipelineTargetEligibleLocked(route.work, a) {
+				h.peerFinishLocked(route, "rejected", ErrPipeline)
+				return
+			}
+		}
+	}
 	route.row.State = "approved"
 	route.row.ApprovedContent = content
 	route.remaining = len(leases)
@@ -739,7 +771,12 @@ func (h *Collaboration) peerApplyLocked(route *peerRoute, plan peerCommitPlan) {
 			req := r.row.Request
 			delivery.row.Repair = &CoordinatorRepair{RequestID: req.ID, RootID: req.RootID, ParentID: req.ParentID, Attempt: req.Attempt, Deadline: r.deadline, RootDeadline: req.RootDeadline}
 		}
-		if route.work.assigned != nil {
+		if route.work.pipeline != nil {
+			a := plan.assignments[i]
+			delivery.assignment = a
+			delivery.row.AssignmentID = a.row.AssignmentID
+			delivery.row.Epoch = a.row.Epoch
+		} else if route.work.assigned != nil {
 			for _, a := range route.work.assigned.assignments {
 				if a.lease == lease {
 					delivery.assignment = a
@@ -767,7 +804,7 @@ func (h *Collaboration) peerInboxLocked(inv CollaborationInvocation) []PeerDeliv
 			}
 			c := delivery.lease.agent.c
 			c.mu.Lock()
-			same := c.running != nil && c.running.handle == delivery.boundary && c.running.id == inv.TaskID
+			same := c.running != nil && c.running.handle == delivery.boundary && c.running.id == inv.TaskID && (route.work.pipeline == nil || c.running.assignment == delivery.assignment && delivery.assignment.row.Epoch == delivery.row.Epoch)
 			c.mu.Unlock()
 			if !same {
 				continue
@@ -789,7 +826,7 @@ func (h *Collaboration) peerDeliver(route *peerRoute, delivery *peerDelivery) {
 		h.mu.Unlock()
 		return
 	}
-	if delivery.assignment != nil && (delivery.assignment.retired || delivery.assignment.blocked) {
+	if delivery.assignment != nil && (delivery.assignment.retired || delivery.assignment.blocked || (route.work.pipeline != nil && !h.pipelineTargetEligibleLocked(route.work, delivery.assignment))) {
 		h.peerSettleDeliveryLocked(route, delivery, Outcome{}, ErrWorkOwnership, "invalidated")
 		h.mu.Unlock()
 		return
@@ -802,7 +839,7 @@ func (h *Collaboration) peerDeliver(route *peerRoute, delivery *peerDelivery) {
 	}
 	c := delivery.lease.agent.c
 	c.mu.Lock()
-	if c.running != nil && c.running.correlation.WorkID == delivery.row.WorkID && c.running.ctx.Err() == nil {
+	if c.running != nil && c.running.correlation.WorkID == delivery.row.WorkID && c.running.ctx.Err() == nil && (route.work.pipeline == nil || c.running.assignment == delivery.assignment && delivery.assignment.row.Epoch == delivery.row.Epoch) {
 		delivery.boundary = c.running.handle
 		delivery.row.State = "waiting"
 	}
@@ -822,7 +859,7 @@ func (h *Collaboration) peerDeliver(route *peerRoute, delivery *peerDelivery) {
 		h.mu.Unlock()
 		return
 	}
-	if delivery.assignment != nil && (delivery.assignment.retired || delivery.assignment.blocked) {
+	if delivery.assignment != nil && (delivery.assignment.retired || delivery.assignment.blocked || (route.work.pipeline != nil && !h.pipelineTargetEligibleLocked(route.work, delivery.assignment))) {
 		h.peerSettleDeliveryLocked(route, delivery, Outcome{}, ErrWorkOwnership, "invalidated")
 		h.mu.Unlock()
 		return

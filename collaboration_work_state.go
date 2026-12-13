@@ -48,6 +48,8 @@ type WorkAssignment struct {
 // have distinct attached aliases with CollaborationWorkOperation prepared before
 // Start. It shares the legacy Work ID namespace, work limits and lease owner.
 type AssignedWork struct {
+	pipeline *pipelineRoot
+
 	Dependencies []WorkDependency
 
 	ID, Goal    string
@@ -84,6 +86,8 @@ type WorkStatusProposal struct {
 // WorkReport is immutable attribution plus an individual claim, separate from
 // native execution and aggregate status. Host reports have Host=true, no Correlation.
 type WorkReport struct {
+	Stage *PipelineStageReport
+
 	ID       string
 	Proposal WorkStatusProposal
 	Correlation
@@ -92,6 +96,8 @@ type WorkReport struct {
 	Supervisor, Host              bool
 }
 type WorkStatusDecision struct {
+	Stage *PipelineStageDecision
+
 	Revision uint64
 	Status   WorkStatus
 	Reason   string
@@ -105,6 +111,8 @@ type WorkStatusResult struct {
 	Err                     error
 }
 type WorkAssignmentSnapshot struct {
+	PipelineStageID string
+
 	Unowned, ContinuationBlocked, Retired bool
 	WorkAssignment
 	AssignmentID, AgentID, TaskID string
@@ -117,6 +125,8 @@ type WorkAssignmentSnapshot struct {
 // means all original native, routing and policy obligations actually finished.
 // A terminal Status can be visible before Settled; reports never overwrite it.
 type AssignedWorkSnapshot struct {
+	Pipeline []PipelineRecord
+
 	ReviewRevise *ReviewReviseSnapshot
 
 	CollaborationID, WorkID, Goal  string
@@ -139,6 +149,10 @@ type AssignedWorkOutcome struct{ Work AssignedWorkSnapshot }
 
 type assignmentContextKey struct{}
 type assignedAssignment struct {
+	pipelineStage   int // graph index; interpreted only for a pipeline root
+	pipelineContext context.Context
+	pipelineCancel  context.CancelFunc
+
 	workID         string // Immutable execution provenance, distinct from inherited context values.
 	retired        bool
 	callbacks      int
@@ -223,6 +237,13 @@ func (h *Collaboration) WorkStatusResults() <-chan WorkStatusResult {
 	return h.assigned.results
 }
 func copyAssignedWork(s AssignedWorkSnapshot) AssignedWorkSnapshot {
+	s.Pipeline = append([]PipelineRecord(nil), s.Pipeline...)
+	for i := range s.Pipeline {
+		s.Pipeline[i] = copyPipelineRecord(s.Pipeline[i])
+	}
+	s.Reports = copyPipelineReports(s.Reports)
+	s.Results = copyPipelineStatusResults(s.Results)
+
 	s.ReviewRevise = copyRecipe(s.ReviewRevise)
 	s.Assignments = copyWorkAssignments(s.Assignments)
 	s.History = copyWorkAssignments(s.History)
@@ -267,6 +288,7 @@ func (h *Collaboration) assignedSnapshotLocked(w *collaborationWork) AssignedWor
 		row.ContinuationBlocked = a.blocked
 		s.History = append(s.History, row)
 	}
+	s.Pipeline = h.pipelineSnapshotLocked(w)
 	return copyAssignedWork(s)
 }
 func (h *Collaboration) assignedBusyLocked(alias string) bool {
@@ -418,15 +440,19 @@ func (h *Collaboration) admitAssigned(input AssignedWork) {
 		r := &assignedWorkRecord{row: AssignedWorkSnapshot{CollaborationID: h.id, WorkID: input.ID, Goal: input.Goal, Status: WorkPending, Revision: 1, Limits: WorkLimits{Timeout: timeout}, Deadline: deadline}, context: ctx, execution: execution, cancelExecution: cancelExecution, reports: make(map[string]*workReportRecord)}
 		// The internal row is not exposed as a partial Correlation. Native intents
 		// and coordinator projections always use the real source participant.
-		w := &collaborationWork{row: CollaborationWork{Correlation: Correlation{CollaborationID: h.id, WorkID: input.ID}, Goal: input.Goal}, cancel: cancel, routeContext: ctx, routeCancel: cancel, assigned: r, context: ctx}
-		for _, v := range input.Assignments {
+		w := &collaborationWork{pipeline: input.pipeline, row: CollaborationWork{Correlation: Correlation{CollaborationID: h.id, WorkID: input.ID}, Goal: input.Goal}, cancel: cancel, routeContext: ctx, routeCancel: cancel, assigned: r, context: ctx}
+		for index, v := range input.Assignments {
 			lease := h.leases[v.Participant]
 			v.Candidates = append([]string(nil), v.Candidates...)
 			agentID := ""
 			if lease != nil {
 				agentID = lease.agent.c.id
 			}
-			r.assignments = append(r.assignments, &assignedAssignment{workID: input.ID, row: WorkAssignmentSnapshot{WorkAssignment: v, AssignmentID: newID(), AgentID: agentID, Epoch: 1}, lease: lease, ready: make(chan struct{})})
+			stageID := ""
+			if input.pipeline != nil {
+				stageID = h.options.Pipeline.Graph.graph.Stages[index].ID
+			}
+			r.assignments = append(r.assignments, &assignedAssignment{pipelineStage: index, workID: input.ID, row: WorkAssignmentSnapshot{PipelineStageID: stageID, WorkAssignment: v, AssignmentID: newID(), AgentID: agentID, Epoch: 1}, lease: lease, ready: make(chan struct{})})
 		}
 		if err := h.reserveWorkLimitsLocked(w, input.Limits, parent); err != nil {
 			cancelExecution()
@@ -447,6 +473,9 @@ func (h *Collaboration) admitAssigned(input AssignedWork) {
 				cancel()
 				receipt.Err = roomErr
 			} else {
+				if w.pipeline != nil {
+					h.coordinator.pipelineCapacity = append(h.coordinator.pipelineCapacity, &pipelineCapacity{work: w, remaining: h.options.Pipeline.Graph.graph.Limits.MaxHistory, terminal: make([]bool, len(r.assignments))})
+				}
 				h.publishAdmissionDependenciesLocked(graph)
 				h.work = append(h.work, w)
 				h.byID[input.ID] = w
@@ -476,6 +505,9 @@ func (h *Collaboration) admitAssigned(input AssignedWork) {
 	}
 }
 func (h *Collaboration) validateAssignedLocked(w AssignedWork) error {
+	if h.options.Pipeline != nil && w.pipeline == nil {
+		return ErrPipeline
+	}
 	if err := h.connectionAdmissionLocked(w); err != nil {
 		return err
 	}
@@ -516,7 +548,7 @@ func (h *Collaboration) validateAssignedLocked(w AssignedWork) error {
 			assignees++
 			continue
 		}
-		if len(a.Candidates) != 0 || !peerName(a.Participant) || !validWorkText(a.Responsibility, o.MaxTextBytes) || seen[a.Participant] {
+		if len(a.Candidates) != 0 || !peerName(a.Participant) || !validWorkText(a.Responsibility, o.MaxTextBytes) || (seen[a.Participant] && w.pipeline == nil) {
 			return ErrWorkStatusStale
 		}
 		seen[a.Participant] = true
@@ -546,6 +578,9 @@ func (h *Collaboration) validateAssignedLocked(w AssignedWork) error {
 	return nil
 }
 func (h *Collaboration) assignmentIntent(w *collaborationWork, a *assignedAssignment) collaborationNativeIntent {
+	if w.pipeline != nil {
+		return collaborationNativeIntent{kind: "assignment", assignment: a, lease: a.lease, correlation: Correlation{CollaborationID: h.id, WorkID: w.row.WorkID, Participant: a.row.Participant}, prompt: string(h.pipelinePromptLocked(w, a)), event: h.emit}
+	}
 	r := w.assigned
 	notice := struct {
 		WorkID, Goal, AssignmentID string
@@ -721,7 +756,7 @@ func (h *Collaboration) admitWorkReportLocked(w *collaborationWork, report WorkR
 	rec := &workReportRecord{report: report, result: result}
 	r.reports[key] = rec
 	r.row.Reports = append(r.row.Reports, report)
-	if !report.Host && !report.Supervisor {
+	if !report.Host && !report.Supervisor && report.Stage == nil {
 		for _, a := range r.assignments {
 			if a.row.AssignmentID == report.AssignmentID {
 				h.liveness.updatedLocked(w, a, report)
@@ -749,7 +784,7 @@ func (h *Collaboration) admitWorkReportLocked(w *collaborationWork, report WorkR
 }
 func (h *Collaboration) publishWorkStatusLocked(result WorkStatusResult) {
 	select {
-	case h.assigned.results <- result:
+	case h.assigned.results <- copyPipelineStatusResults([]WorkStatusResult{result})[0]:
 	default:
 		h.stopLocked(ErrCollaborationOverflow)
 	}
@@ -764,7 +799,12 @@ func (h *Collaboration) evaluateWorkReport(w *collaborationWork, rec *workReport
 	} else {
 		ctx, cancel = context.WithTimeout(r.context, h.assigned.options.PolicyTimeout)
 	}
-	decision, err := h.assigned.options.StatusPolicy(ctx, rec.report, copyAssignedWork(snapshot))
+	report := copyPipelineReports([]WorkReport{rec.report})[0]
+	decision, err := h.assigned.options.StatusPolicy(ctx, report, copyAssignedWork(snapshot))
+	if decision.Stage != nil {
+		v := *decision.Stage
+		decision.Stage = &v
+	}
 	callbackErr := ctx.Err()
 	policyDeadline, _ := ctx.Deadline()
 	if rec.policyContext != nil {
@@ -814,6 +854,12 @@ func (h *Collaboration) evaluateWorkReport(w *collaborationWork, rec *workReport
 		decision = WorkStatusDecision{}
 	}
 	state := "unchanged"
+	if err == nil {
+		err = h.pipelineStageDecisionLocked(w, rec.report, decision)
+		if err == nil && decision.Stage != nil {
+			state = "committed"
+		}
+	}
 	if err == nil && decision.Status != "" {
 		if r.row.Revision == ^uint64(0) {
 			err = ErrWorkLimit
@@ -837,6 +883,7 @@ func (h *Collaboration) evaluateWorkReport(w *collaborationWork, rec *workReport
 	h.mu.Lock()
 	rec.result = WorkStatusResult{WorkID: r.row.WorkID, ReportID: rec.report.ID, State: state, Decision: decision, Err: err, participantErr: participantErr}
 	r.row.Results = append(r.row.Results, rec.result)
+
 	rec.policyCancel = nil
 	r.workers--
 	h.assigned.workers--

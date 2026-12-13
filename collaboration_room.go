@@ -326,6 +326,9 @@ func (h *Collaboration) roomReadinessLocked(input *AssignedWork) (func(), []Room
 			}
 		}
 	}
+	if h.pipelineReadinessLocked(input) != nil {
+		add("", "pipeline", "schema_or_shape")
+	}
 	return release, missing
 }
 func (h *Collaboration) roomAdmissionLocked(input *AssignedWork) (func(), error) {
