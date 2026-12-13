@@ -323,7 +323,7 @@ func (h *Collaboration) assignedTerminalLocked(w *collaborationWork, status Work
 }
 func (h *Collaboration) assignedSettleLocked(w *collaborationWork) {
 	r := w.assigned
-	if r == nil || r.row.Settled || !r.row.Status.terminal() || h.ownershipWorkBusyLocked(w) || r.workers != 0 || h.liveness.workWorkersLocked(w) != 0 || w.nativeActive != 0 || w.peerActive != 0 || w.supervisorActive != 0 {
+	if r == nil || r.row.Settled || !r.row.Status.terminal() || w.callbacks != 0 || h.ownershipWorkBusyLocked(w) || r.workers != 0 || h.liveness.workWorkersLocked(w) != 0 || w.nativeActive != 0 || w.peerActive != 0 || w.supervisorActive != 0 {
 		return
 	}
 	for _, a := range allWorkAssignments(w) {
@@ -578,8 +578,8 @@ func (h *Collaboration) assignedAdvanceLocked(w *collaborationWork) bool {
 // context. Calls return receipts, never waiting for host policy or another model.
 // Bundled native HTTP collaboration calls remain ErrCollaborationOrigin.
 func CollaborationWorkOperation() CollaborationOperation {
-	return CollaborationOperation{Name: "work", Description: "Inspect the current assignment revision or propose progress, change or completion to host Go policy. A receipt never completes aggregate work.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{
-		"action": map[string]any{"type": "string", "enum": []string{"inspect", "progress", "change", "completion"}}, "assignmentId": map[string]any{"type": "string", "minLength": 1, "maxLength": 256}, "epoch": map[string]any{"type": "integer", "minimum": 1}, "revision": map[string]any{"type": "integer", "minimum": 1}, "key": map[string]any{"type": "string", "minLength": 1, "maxLength": 256}, "content": map[string]any{"type": "string", "minLength": 1}}, "required": []string{"action", "assignmentId", "epoch"}, "additionalProperties": false}, Execute: executeWorkOperation}
+	return protocolCollaborationOperation(CollaborationOperation{Name: "work", Description: "Inspect the current assignment revision or propose progress, change or completion to host Go policy. A receipt never completes aggregate work.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{
+		"action": map[string]any{"type": "string", "enum": []string{"inspect", "progress", "change", "completion"}}, "assignmentId": map[string]any{"type": "string", "minLength": 1, "maxLength": 256}, "epoch": map[string]any{"type": "integer", "minimum": 1}, "revision": map[string]any{"type": "integer", "minimum": 1}, "key": map[string]any{"type": "string", "minLength": 1, "maxLength": 256}, "content": map[string]any{"type": "string", "minLength": 1}}, "required": []string{"action", "assignmentId", "epoch"}, "additionalProperties": false}, Execute: executeWorkOperation})
 }
 
 // WorkAssignmentView is the model-visible inspect projection. It deliberately
@@ -592,6 +592,7 @@ type WorkAssignmentView struct {
 }
 
 func executeWorkOperation(ctx context.Context, inv CollaborationInvocation, input json.RawMessage) (any, error) {
+	callback := protocolCallbackFromContext(ctx)
 	stamp, ok := ctx.Value(collaborationExecutionKey{}).(collaborationExecution)
 	if !ok || stamp.membership == nil || stamp.controller == nil {
 		return nil, ErrCollaborationTools
@@ -606,6 +607,7 @@ func executeWorkOperation(ctx context.Context, inv CollaborationInvocation, inpu
 	}
 	contextErr := ctx.Err()
 	h.mu.Lock()
+	callback.finishLocked()
 	defer h.mu.Unlock()
 	w := h.byID[inv.WorkID]
 	if h.assigned == nil || w == nil || w.assigned == nil || h.finished || h.context.Err() != nil {

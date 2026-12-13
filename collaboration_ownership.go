@@ -254,13 +254,15 @@ func (h *Collaboration) workEligibleLocked(w *collaborationWork) bool {
 	if h.ownership == nil {
 		return true
 	}
+	blocked := false
 	for _, e := range h.ownership.graph.edges {
 		if e.dependent != w.row.WorkID {
 			continue
 		}
 		p := h.byID[e.prerequisite]
 		if p == nil || !h.workSettledLocked(p) {
-			return false
+			blocked = true
+			continue
 		}
 		status := WorkStatus(p.row.State)
 		if p.assigned != nil {
@@ -284,6 +286,9 @@ func (h *Collaboration) workEligibleLocked(w *collaborationWork) bool {
 			return false
 		}
 	}
+	if blocked {
+		return false
+	}
 	if w.assigned != nil {
 		for _, a := range w.assigned.assignments {
 			if a.lease == nil || a.blocked {
@@ -302,7 +307,7 @@ func (h *Collaboration) workReadSetLocked() string {
 		return ""
 	}
 	digest := sha256.New()
-	fmt.Fprintf(digest, "%d;", h.ownership.revision)
+	fmt.Fprintf(digest, "%d/%d/%d;", h.ownership.revision, h.callbackRevision, h.callbackActive)
 	for _, w := range h.work {
 		fmt.Fprintf(digest, "%q/%q/%d/%d/%d/%d/%q/%t;", w.row.WorkID, w.row.State, w.nativeActive, w.peerActive, w.supervisorActive, w.delivery.ActivationSequence, w.delivery.Phase, w.delivery.Settled)
 		if w.assigned != nil {
@@ -464,18 +469,19 @@ func (h *Collaboration) prepareWorkEffectsLocked(e CoordinatorEffects) (*workEff
 			return nil, fmt.Errorf("%w: %w", ErrWorkDependency, err)
 		}
 	}
-	seen := map[string]bool{}
+	type effectKey struct{ kind, work, identity string }
+	seen := map[effectKey]bool{}
 	for _, c := range e.Ownership {
 		w := h.byID[c.WorkID]
 		if w == nil || w.assigned == nil || w.assigned.row.Status.terminal() || w.context.Err() != nil || w.assigned.row.Revision != c.Revision || !h.policyNow().Before(w.assigned.row.Deadline) || c.Revision == ^uint64(0) {
 			return nil, ErrWorkOwnership
 		}
-		candidateKey := "candidate:" + c.WorkID + ":" + c.Participant
+		candidateKey := effectKey{"candidate", c.WorkID, c.Participant}
 		if seen[candidateKey] {
 			return nil, ErrWorkOwnership
 		}
 		seen[candidateKey] = true
-		key := c.WorkID + ":" + c.AssignmentID
+		key := effectKey{"slot", c.WorkID, c.AssignmentID}
 		if seen[key] {
 			return nil, ErrWorkOwnership
 		}
@@ -566,7 +572,7 @@ func (h *Collaboration) prepareWorkEffectsLocked(e CoordinatorEffects) (*workEff
 		return nil, ErrWorkLimit
 	}
 	for _, r := range e.Reconciliations {
-		key := "fence:" + r.FenceID
+		key := effectKey{kind: "fence", identity: r.FenceID}
 		if seen[key] {
 			return nil, ErrWorkOwnership
 		}
@@ -996,6 +1002,8 @@ func (h *Collaboration) recordWorkTransactionLocked(input WorkTransaction, err e
 	r := WorkTransactionResult{ID: newID(), Transaction: copyWorkTransaction(input), Applied: err == nil, Err: err}
 	h.ownership.history = append(h.ownership.history, r)
 	h.ownership.byID[input.ID] = r
+	// The first caller owns its result just as snapshot/retry callers do.
+	r.Transaction = copyWorkTransaction(r.Transaction)
 	return r
 }
 

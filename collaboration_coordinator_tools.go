@@ -29,7 +29,8 @@ func CollaborationCoordinatorOperation() CollaborationOperation {
 	effects := object(map[string]any{"dependencies": array(dependency), "ownership": array(ownership), "metadata": array(metadata), "groups": array(group), "grants": array(grant), "membership": array(member)})
 	schema := object(map[string]any{"action": map[string]any{"type": "string", "enum": []string{"state", "repair"}}, "key": str, "request": str, "content": map[string]any{"type": "string", "minLength": 1}, "recipients": stringList, "group": str, "effects": effects})
 	schema["required"] = []string{"action", "key"}
-	return CollaborationOperation{Name: "coordinate", Description: "Propose host-reviewed state changes or repair a peer proposal after revision guidance. Returns a receipt without waiting.", InputSchema: schema, Execute: func(ctx context.Context, inv CollaborationInvocation, input json.RawMessage) (any, error) {
+	return protocolCollaborationOperation(CollaborationOperation{Name: "coordinate", Description: "Propose host-reviewed state changes or repair a peer proposal after revision guidance. Returns a receipt without waiting.", InputSchema: schema, Execute: func(ctx context.Context, inv CollaborationInvocation, input json.RawMessage) (any, error) {
+		callback := protocolCallbackFromContext(ctx)
 		stamp, ok := ctx.Value(collaborationExecutionKey{}).(collaborationExecution)
 		if !ok || stamp.membership == nil {
 			return nil, ErrCollaborationTools
@@ -45,6 +46,7 @@ func CollaborationCoordinatorOperation() CollaborationOperation {
 		h := stamp.membership.handle
 		contextErr := ctx.Err()
 		h.mu.Lock()
+		callback.finishLocked()
 		defer h.mu.Unlock()
 		if h.coordinator == nil {
 			return nil, ErrUnsupportedFeature
@@ -105,7 +107,7 @@ func CollaborationCoordinatorOperation() CollaborationOperation {
 			h.peerFinishLocked(parent.route, "revised", nil)
 		}
 		return PeerToolResult{Receipt: &receipt, Deliveries: h.peerInboxLocked(inv)}, nil
-	}}
+	}})
 }
 func (h *Collaboration) coordinatorStateProposalLocked(inv CollaborationInvocation, stamp collaborationExecution, key string, effects CoordinatorEffects) (any, error) {
 	p, c := h.peers, h.coordinator

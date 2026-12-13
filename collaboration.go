@@ -151,6 +151,7 @@ type collaborationLease struct {
 	revision uint64
 }
 type collaborationWork struct {
+	callbacks     int // Actual admitted host operations, including legacy work.
 	limitDeadline time.Time
 	limitErr      error
 
@@ -178,7 +179,9 @@ type collaborationWork struct {
 // Existing Backend implementations must honor cancellation; user callbacks must
 // return, as with ordinary Agent.Close. Coordination holds no native slots.
 type Collaboration struct {
-	ownership *collaborationOwnership
+	callbackActive   int
+	callbackRevision uint64
+	ownership        *collaborationOwnership
 
 	limits             *collaborationLimitState
 	limitClock         CollaborationClock
@@ -550,7 +553,7 @@ func (h *Collaboration) loop(ctx context.Context) {
 			work = nil
 			assignedWork = nil
 		}
-		if !h.accepting && h.active == 0 && h.nativeActive == 0 && !h.supervisorBusyLocked() && (h.liveness == nil || h.liveness.workers == 0) && (h.peers == nil || h.peers.pending == 0) && (h.coordinator == nil || h.coordinator.workers == 0) && (h.ownership == nil || h.ownership.workers == 0) {
+		if !h.accepting && h.active == 0 && h.nativeActive == 0 && h.callbackActive == 0 && !h.supervisorBusyLocked() && (h.liveness == nil || h.liveness.workers == 0) && (h.peers == nil || h.peers.pending == 0) && (h.coordinator == nil || h.coordinator.workers == 0) && (h.ownership == nil || h.ownership.workers == 0) {
 			for alias := range h.leases {
 				h.releaseLocked(alias)
 			}

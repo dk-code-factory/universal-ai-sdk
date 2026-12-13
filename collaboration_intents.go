@@ -96,7 +96,7 @@ func (h *Collaboration) workSettledLocked(w *collaborationWork) bool {
 	if w.assigned != nil {
 		return w.assigned.row.Settled
 	}
-	if w.row.Outcome == nil || w.peerActive != 0 || w.nativeActive != 0 || w.supervisorActive != 0 || h.liveness.workWorkersLocked(w) != 0 {
+	if w.row.Outcome == nil || w.callbacks != 0 || w.peerActive != 0 || w.nativeActive != 0 || w.supervisorActive != 0 || h.liveness.workWorkersLocked(w) != 0 {
 		return false
 	}
 	if h.coordinator != nil {

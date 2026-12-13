@@ -1357,6 +1357,8 @@ revisioned responsibility slots. `Work.Dependencies` and
 the admitted work, and zero `Condition` means `WorkDependencyCompleted`.
 Conditions combine completed, failed, and cancelled host terminal states. Every
 condition also requires actual native, route, policy, and callback settlement.
+Admitted host callbacks remain physical obligations for both legacy `Work` and
+assigned generations, even after their native task returns.
 Native answers and participant reports alone cannot satisfy an edge. Unknown
 prerequisites remain blocked under the dependent's original work deadline. A
 settled prerequisite with an unacceptable status cancels the dependent. Graph
@@ -1380,8 +1382,10 @@ Use `ApplyWorkTransaction` with a stable ID, the exact
 transactions require `WorkOwnershipOptions.Validate`; absence denies them. The
 validator receives copied input outside SDK locks and must honor cancellation.
 The SDK rechecks its complete room, membership, grant, graph, work, delivery,
-report, and effect read set before committing. Identical completed retries return
-the original receipt; conflicting payloads and stale revisions fail without
+report, and effect read set before committing, including admission and return of
+unwrapped host callbacks. Fixed SDK protocol helpers hand their requests to the
+existing policy and routing owners under the same registry lock. Identical
+completed retries return the original receipt; conflicting payloads and stale revisions fail without
 partial effects. In-flight identical retries return a conflict until the original
 receipt exists. Call `InvalidateWorkOwnershipPolicy` after an external host
 ownership-policy change to revoke outstanding validation read sets. C3 decisions can combine dependency/ownership effects with

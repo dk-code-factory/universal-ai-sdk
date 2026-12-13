@@ -571,7 +571,8 @@ func CollaborationParticipantOperation() CollaborationOperation {
 	revision := obj(map[string]any{"Work": map[string]any{"type": "string", "maxLength": 64}, "Peer": obj(map[string]any{"Membership": map[string]any{"type": "integer", "minimum": 0}, "Groups": map[string]any{"type": "integer", "minimum": 0}, "Grants": map[string]any{"type": "string"}}), "State": map[string]any{"type": "integer", "minimum": 0}})
 	schema := obj(map[string]any{"action": map[string]any{"type": "string", "enum": []string{"discover", "propose", "self_update"}}, "key": str, "permit": str, "revision": revision, "effects": effectSchema})
 	schema["required"] = []string{"action"}
-	return CollaborationOperation{Name: "participant", Description: "Discover approved participant data, propose revisioned metadata/group/access changes, or use an explicitly authorized restricted self-update permit. Returns immediately.", InputSchema: schema, Execute: func(ctx context.Context, inv CollaborationInvocation, input json.RawMessage) (any, error) {
+	return protocolCollaborationOperation(CollaborationOperation{Name: "participant", Description: "Discover approved participant data, propose revisioned metadata/group/access changes, or use an explicitly authorized restricted self-update permit. Returns immediately.", InputSchema: schema, Execute: func(ctx context.Context, inv CollaborationInvocation, input json.RawMessage) (any, error) {
+		callback := protocolCallbackFromContext(ctx)
 		stamp, ok := ctx.Value(collaborationExecutionKey{}).(collaborationExecution)
 		if !ok || stamp.membership == nil {
 			return nil, ErrCollaborationTools
@@ -590,6 +591,7 @@ func CollaborationParticipantOperation() CollaborationOperation {
 		h := stamp.membership.handle
 		contextErr := ctx.Err()
 		h.mu.Lock()
+		callback.finishLocked()
 		defer h.mu.Unlock()
 		if h.participantPolicyLocked() == nil {
 			return nil, ErrUnsupportedFeature
@@ -645,7 +647,7 @@ func CollaborationParticipantOperation() CollaborationOperation {
 			h.participantRememberReceiptLocked(result)
 		}
 		return out, err
-	}}
+	}})
 }
 
 // Reject duplicate fields before typed decoding; last-field-wins is unsuitable

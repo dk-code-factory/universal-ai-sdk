@@ -201,9 +201,10 @@ func newCollaborationPeers(options *PeerOptions, workTimeout time.Duration) (*co
 // waits for host decisions, another model, or a native execution permit.
 func CollaborationPeerOperation() CollaborationOperation {
 	stringType := map[string]any{"type": "string", "minLength": 1}
-	return CollaborationOperation{Name: "peer", Description: "Propose host-reviewed peer delivery or receive approved messages for the current work. Returns immediately; proposals do not grant approval.", InputSchema: map[string]any{
+	return protocolCollaborationOperation(CollaborationOperation{Name: "peer", Description: "Propose host-reviewed peer delivery or receive approved messages for the current work. Returns immediately; proposals do not grant approval.", InputSchema: map[string]any{
 		"type": "object", "properties": map[string]any{"action": map[string]any{"type": "string", "enum": []string{"propose", "receive"}}, "key": stringType, "content": stringType, "recipients": map[string]any{"type": "array", "minItems": 1, "uniqueItems": true, "items": stringType}, "group": stringType}, "required": []string{"action"}, "additionalProperties": false,
 	}, Execute: func(ctx context.Context, inv CollaborationInvocation, input json.RawMessage) (any, error) {
+		callback := protocolCallbackFromContext(ctx)
 		stamp, ok := ctx.Value(collaborationExecutionKey{}).(collaborationExecution)
 		if !ok || stamp.membership == nil || stamp.controller == nil {
 			return nil, ErrCollaborationTools
@@ -218,6 +219,7 @@ func CollaborationPeerOperation() CollaborationOperation {
 		h := stamp.membership.handle
 		contextErr := ctx.Err()
 		h.mu.Lock()
+		callback.finishLocked()
 		defer h.mu.Unlock()
 		if err := h.collaborationInvocationLocked(contextErr, inv, stamp, "peer"); err != nil {
 			return nil, err
@@ -236,7 +238,7 @@ func CollaborationPeerOperation() CollaborationOperation {
 			return nil, err
 		}
 		return PeerToolResult{Receipt: &receipt, Deliveries: h.peerInboxLocked(inv)}, nil
-	}}
+	}})
 }
 
 func (h *Collaboration) PeerProposals() <-chan PeerProposal {

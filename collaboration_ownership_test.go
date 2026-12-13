@@ -79,7 +79,9 @@ func TestWorkOwnershipConcurrentClaimsAndRetainedRetry(t *testing.T) {
 					results <- r
 				}(alias)
 			}
-			wg.Wait()
+			joined := make(chan struct{})
+			go func() { wg.Wait(); close(joined) }()
+			waitOwnershipSignal(t, joined)
 			close(results)
 			wins := 0
 			var winner WorkTransactionResult
@@ -514,7 +516,7 @@ func TestWorkOwnershipStaleFullReadSetAndCooperativeShutdown(t *testing.T) {
 		_, _ = f.h.ApplyWorkTransaction(context.Background(), WorkTransaction{ID: "cancelled", Revision: f.h.Snapshot().WorkOwnership.Revision, Ownership: []WorkOwnershipChange{ownershipChange(s, "claim", "a")}})
 	}()
 	waitOwnershipSignal(t, entered)
-	if err := f.h.Close(); err != nil {
+	if err := collabClose(t, f.h); err != nil {
 		t.Fatal(err)
 	}
 	waitOwnershipSignal(t, finished)
@@ -720,7 +722,8 @@ func TestWorkOwnershipScopedEffectRetainsRealCallbackAndNoReplay(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			opts := CollaborationOptions{AssignedWork: &AssignedWorkOptions{Work: f.input, StatusPolicy: rejectWorkPolicy}, Control: f.control, EventCapacity: 512, WorkTimeout: 8 * time.Second, Peers: &PeerOptions{}, Coordinator: &CoordinatorOptions{ValidateGrants: func(context.Context, CoordinatorRequest, CoordinatorDecision) error { return nil }}, Participants: &ParticipantOptions{}}
+			clock := manualClockForTest(t, time.Now())
+			opts := CollaborationOptions{AssignedWork: &AssignedWorkOptions{Work: f.input, StatusPolicy: rejectWorkPolicy}, Control: f.control, EventCapacity: 512, WorkTimeout: 8 * time.Second, Peers: &PeerOptions{}, Coordinator: &CoordinatorOptions{Clock: clock, ValidateGrants: func(context.Context, CoordinatorRequest, CoordinatorDecision) error { return nil }}, Participants: &ParticipantOptions{}, Limits: &CollaborationLimits{Clock: clock}}
 			ownershipOptions(&opts)
 			f.h, err = NewCollaboration(ctx, opts)
 			if err != nil {
@@ -792,7 +795,7 @@ func TestWorkOwnershipScopedEffectRetainsRealCallbackAndNoReplay(t *testing.T) {
 			}
 			req := collabReceive(t, f.h.CoordinatorRequests())
 			d := coordinatorDecisionFor(req, "scope-approved", "update")
-			d.Effects = CoordinatorEffects{Access: []HostAccessRequest{{Participant: "a", Operation: "write", Resource: "document:one", Actions: []string{"write"}, ExpiresAt: time.Now().Add(time.Second)}}}
+			d.Effects = CoordinatorEffects{Access: []HostAccessRequest{{Participant: "a", Operation: "write", Resource: "document:one", Actions: []string{"write"}, ExpiresAt: clock.Now().Add(time.Second)}}}
 			f.h.coordinatorDecision(d)
 			if r := collabReceive(t, f.h.CoordinatorResults()); !r.Applied {
 				t.Fatal(r)
