@@ -54,7 +54,9 @@ const (
 
 // PipelineDependencyInput describes copied evidence supplied by the existing
 // W1/C3 owners. Selectors and labels confer no execution authority. Outcome keeps
-// genuine partial data/errors and unknown accounting separate from host approval.
+// only validated declared payloads, native errors and actual accounting separate
+// from host approval. Invalid payloads have nil Outcome and nonnil ValueError;
+// raw recovery results remain in privileged assignment history and stage reports.
 // Physical settlement must include exact source tasks/accounting/routes/policies/
 // repairs/pings, not future whole-root stages. This type implements no runtime.
 type PipelineDependencyInput struct {
@@ -62,6 +64,7 @@ type PipelineDependencyInput struct {
 	Epoch, GraphRevision, OutputRevision, EvidenceRevision                       uint64
 	State                                                                        PipelineDependencyState
 	HostAccepted, PhysicallySettled                                              bool
+	ValueError                                                                   error // Invalid payload is absent from Outcome; raw native history remains privileged.
 	Outcome                                                                      *Outcome
 }
 

@@ -471,7 +471,7 @@ func (h *Collaboration) supervisorRun(s *collaborationSupervisor, r *supervisorR
 			runErr = context.DeadlineExceeded
 			return
 		}
-		if req.Revision != h.coordinatorRevisionLocked() && h.ownership == nil && h.options.Pipeline == nil {
+		if req.Revision != h.coordinatorRevisionLocked() && h.ownership == nil && h.pipeline == nil {
 			h.mu.Unlock()
 			runErr = ErrCoordinatorDecision
 			return
@@ -515,7 +515,7 @@ func (h *Collaboration) supervisorRun(s *collaborationSupervisor, r *supervisorR
 		}()
 		ctx = context.WithValue(ctx, supervisorObservationKey{}, s.lease)
 		var execution *supervisorExecutionView
-		if h.ownership != nil || h.options.Pipeline != nil {
+		if h.ownership != nil || h.pipeline != nil {
 			execution = &supervisorExecutionView{handle: h, supervisor: s, request: r, repair: repair}
 			ctx = context.WithValue(ctx, supervisorExecutionKey{}, execution)
 		}
@@ -617,7 +617,7 @@ func (h *Collaboration) supervisorStatus(s *collaborationSupervisor, r *supervis
 	c.mu.Lock()
 	live := h.supervisorLeaseValidLocked(s.lease)
 	c.mu.Unlock()
-	if s.options.AllowStatusSuggestions && r.request.Status != nil && h.assigned != nil && h.assigned.options.StatusPolicy != nil && w.assigned != nil && live && r.tasks[result.TaskID] {
+	if s.options.AllowStatusSuggestions && r.request.Status != nil && h.hasAssignedStatusPolicy() && w.assigned != nil && live && r.tasks[result.TaskID] {
 		if p.Revision != r.request.Status.Revision || r.statusRoomRevision != h.coordinatorRevisionLocked() {
 			receipt.Err = ErrWorkStatusStale
 		} else {
@@ -636,7 +636,7 @@ func (h *Collaboration) supervisorStatus(s *collaborationSupervisor, r *supervis
 					// finished. Preserve that final result on this request as well.
 					final := rec.result
 					r.record.StatusResult = &final
-				} else if h.ownership != nil || h.options.Pipeline != nil {
+				} else if h.ownership != nil || h.pipeline != nil {
 					r.statusPending = true
 				}
 			}

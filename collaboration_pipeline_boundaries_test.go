@@ -28,7 +28,7 @@ func TestPipelineRuntimeCallbackClockActualReturnAndOnce(t *testing.T) {
 	}
 	graph.Limits.CallbackTimeout = time.Second
 	clock, _ := NewManualCollaborationClock(time.Date(2040, 1, 1, 0, 0, 0, 0, time.UTC))
-	f, input := pipelineFixture(t, graph, true, pipelinePolicy, func(o *CollaborationOptions) {
+	f, input := pipelineFixture(t, graph, true, pipelinePolicy, func(o *collaborationOptions) {
 		o.Limits = &CollaborationLimits{Clock: clock}
 		o.Pipeline.MaxAdmittedWork = 1
 		o.Pipeline.MaxElapsed = 4 * time.Second
@@ -57,7 +57,7 @@ func TestPipelineRuntimeCallbackClockActualReturnAndOnce(t *testing.T) {
 	if o.Work.Status != WorkCancelled || calls.Load() != 1 || len(f.team.Ledger().Entries()) != 0 {
 		t.Fatal("callback replay/native escape", o, calls.Load())
 	}
-	for _, r := range o.Work.Pipeline {
+	for _, r := range pipelineRecords(t, f, o.Work.WorkID) {
 		if r.Kind == "transform" && (r.State != "rejected" || !errors.Is(r.Err, context.DeadlineExceeded)) {
 			t.Fatal(r)
 		}
@@ -95,7 +95,7 @@ func TestPipelineRuntimeCallbackStaleGrantAndCopy(t *testing.T) {
 	if o.Work.Status != WorkCancelled || len(f.team.Ledger().Entries()) != 1 {
 		t.Fatal(o)
 	}
-	for _, r := range o.Work.Pipeline {
+	for _, r := range pipelineRecords(t, f, o.Work.WorkID) {
 		if r.Kind == "seal" && r.Dependency.Outcome.Result.Text != "completed" {
 			t.Fatal("callback rewrote source", r)
 		}
@@ -125,7 +125,7 @@ func TestPipelineRuntimeTransformBoundaryFailures(t *testing.T) {
 					return PipelineValue{Kind: PipelineText, Text: strings.Repeat("<", 200)}, nil
 				}
 			}
-			f, input := pipelineFixture(t, graph, true, pipelinePolicy, func(o *CollaborationOptions) {
+			f, input := pipelineFixture(t, graph, true, pipelinePolicy, func(o *collaborationOptions) {
 				if mode == "prompt" {
 					o.Delivery = &WorkDeliveryOptions{MaxIntentBytes: 700}
 				}
@@ -146,7 +146,7 @@ func TestPipelineRuntimeNilRejectedAbsoluteClock(t *testing.T) {
 	for _, rejected := range []bool{false, true} {
 		t.Run(strings.Repeat("rejected", map[bool]int{true: 1, false: 0}[rejected]), func(t *testing.T) {
 			clock, _ := NewManualCollaborationClock(time.Date(2040, 1, 1, 0, 0, 0, 0, time.UTC))
-			f, input := pipelineFixture(t, pipelineLinearFixture(false), true, pipelinePolicy, func(o *CollaborationOptions) {
+			f, input := pipelineFixture(t, pipelineLinearFixture(false), true, pipelinePolicy, func(o *collaborationOptions) {
 				o.Limits = &CollaborationLimits{Clock: clock}
 				o.Pipeline.MaxAdmittedWork = 1
 				o.Pipeline.MaxElapsed = time.Second
@@ -173,7 +173,7 @@ func TestPipelineRuntimeNilRejectedAbsoluteClock(t *testing.T) {
 }
 func TestPipelineRuntimeW5AttemptsAndExplicitPolicyRevision(t *testing.T) {
 	t.Run("attempts", func(t *testing.T) {
-		f, input := pipelineFixture(t, pipelineLinearFixture(false), true, pipelinePolicy, func(o *CollaborationOptions) { o.Limits = &CollaborationLimits{MaxNativeAttempts: 1} })
+		f, input := pipelineFixture(t, pipelineLinearFixture(false), true, pipelinePolicy, func(o *collaborationOptions) { o.Limits = &CollaborationLimits{MaxNativeAttempts: 1} })
 		pipelineSubmit(t, f, input, "attempts")
 		close(input)
 		a := collabReceive(t, f.sessions)
@@ -186,9 +186,9 @@ func TestPipelineRuntimeW5AttemptsAndExplicitPolicyRevision(t *testing.T) {
 	})
 	t.Run("policy_revision", func(t *testing.T) {
 		var accept atomic.Bool
-		policy := func(ctx context.Context, r WorkReport, s AssignedWorkSnapshot) (WorkStatusDecision, error) {
+		policy := func(ctx context.Context, r PipelineWorkReport, s PipelineWorkSnapshot) (PipelineStatusDecision, error) {
 			if !accept.Load() {
-				return WorkStatusDecision{Revision: s.Revision}, nil
+				return PipelineStatusDecision{Revision: s.Revision}, nil
 			}
 			return pipelinePolicy(ctx, r, s)
 		}
@@ -198,7 +198,7 @@ func TestPipelineRuntimeW5AttemptsAndExplicitPolicyRevision(t *testing.T) {
 		a := collabReceive(t, f.sessions)
 		close(a.finish)
 		collabReceive(t, f.h.WorkStatusResults())
-		s := assignedSnapshot(t, f)
+		s := pipelineWorkSnapshot(t, f)
 		var output string
 		for _, r := range s.Pipeline {
 			if r.Kind == "output" {
@@ -253,7 +253,7 @@ func TestPipelineRuntimeBranchSelectionOnceAndUnusedHistory(t *testing.T) {
 		t.Fatal("selection replayed or unused stage ran")
 	}
 	found := false
-	for _, r := range o.Work.Pipeline {
+	for _, r := range pipelineRecords(t, f, o.Work.WorkID) {
 		if r.StageID == "unused" && r.Kind == "skipped" {
 			found = true
 			if r.Dependency.TaskID != "" || r.Dependency.Outcome != nil {
@@ -286,9 +286,9 @@ func TestPipelineRuntimeExactSameAliasInboxFallback(t *testing.T) {
 			// Starting the queued same-Agent turn can invalidate W1's full
 			// policy readset. The host explicitly revises that exact output;
 			// the SDK must not silently replay policy or native execution.
-			snapshot := assignedSnapshot(t, f)
+			snapshot := pipelineWorkSnapshot(t, f)
 			var outputID string
-			for _, report := range snapshot.Reports {
+			for _, report := range snapshot.StageReports {
 				if report.ID == result.ReportID && report.Stage != nil {
 					outputID = report.Stage.OutputID
 				}
@@ -301,7 +301,7 @@ func TestPipelineRuntimeExactSameAliasInboxFallback(t *testing.T) {
 			}
 			result = collabReceive(t, f.h.WorkStatusResults())
 		}
-		if result.Err != nil || result.State != "committed" || result.Decision.Stage == nil {
+		if result.Err != nil || result.State != "committed" || result.Stage == nil {
 			t.Fatal("exact stage policy was not accepted", result)
 		}
 	}
@@ -326,6 +326,14 @@ func TestPipelineRuntimeExactSameAliasInboxFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 	request := collabReceive(t, f.h.CoordinatorRequests())
+	projection := pipelineWorkSnapshot(t, f)
+	if len(projection.RouteTargets) != 2 || projection.RouteTargets[0].ProposalID != ambiguous.Proposal.ProposalID || projection.RouteTargets[0].StageID != "" || projection.RouteTargets[1].ProposalID != request.Proposal.ProposalID || projection.RouteTargets[1].StageID != "second" {
+		t.Fatal("exact repeated-alias target projection lost", projection.RouteTargets)
+	}
+	projection.RouteTargets[1].StageID = "source"
+	if pipelineWorkSnapshot(t, f).RouteTargets[1].StageID != "second" {
+		t.Fatal("target projection aliases route authority")
+	}
 	d = coordinatorDecisionFor(request, "target", "accept")
 	d.Revision = f.h.Snapshot().Coordinator.Revision
 	f.h.coordinatorDecision(d)
@@ -354,7 +362,7 @@ func TestPipelineRuntimeExactSameAliasInboxFallback(t *testing.T) {
 	close(b.finish)
 	fallback := collabReceive(t, f.sessions)
 	var payload PeerDelivery
-	if err := json.Unmarshal([]byte(fallback.request.Prompt), &payload); err != nil || payload.AssignmentID == "" || payload.AssignmentID == assignedSnapshot(t, f).Assignments[0].AssignmentID {
+	if err := json.Unmarshal([]byte(fallback.request.Prompt), &payload); err != nil || payload.AssignmentID == "" || payload.AssignmentID == pipelineWorkSnapshot(t, f).Assignments[0].AssignmentID {
 		t.Fatal(payload, err)
 	}
 	acceptReport(collabReceive(t, f.h.WorkStatusResults()), "second-slot-revision")
@@ -395,7 +403,7 @@ func TestPipelineRuntimeAllSettledLabeledPartialAndUnknownCost(t *testing.T) {
 					return response, err
 				})
 				nativeOutcome := make(chan Outcome, 1)
-				policy := func(ctx context.Context, r WorkReport, s AssignedWorkSnapshot) (WorkStatusDecision, error) {
+				policy := func(ctx context.Context, r PipelineWorkReport, s PipelineWorkSnapshot) (PipelineStatusDecision, error) {
 					d, e := pipelinePolicy(ctx, r, s)
 					if r.Stage != nil && r.Stage.Outcome.Err != nil {
 						d.Stage.State = state
@@ -452,13 +460,13 @@ func TestPipelineRuntimeAllSettledLabeledPartialAndUnknownCost(t *testing.T) {
 				// The workload ledger keeps the unknown failed native row; the graph adds no
 				// synthetic successful valuation or charge for callback/evidence records.
 				retained := false
-				for _, record := range o.Work.Pipeline {
+				for _, record := range pipelineRecords(t, f, o.Work.WorkID) {
 					if record.StageID == "right" && record.Kind == "seal" {
 						retained = record.Dependency != nil && record.Dependency.State == state && record.Dependency.HostAccepted && record.Dependency.PhysicallySettled && record.Dependency.Outcome != nil && record.Dependency.Outcome.Err == actual.Err && record.Dependency.Outcome.Result.Text == "partial genuine text"
 					}
 				}
 				if !retained {
-					t.Fatal("genuine labelled partial outcome not retained", o.Work.Pipeline)
+					t.Fatal("genuine labelled partial outcome not retained", pipelineRecords(t, f, o.Work.WorkID))
 				}
 				found := false
 				for _, cost := range f.team.Ledger().Entries() {
@@ -480,7 +488,7 @@ func TestPipelineRuntimeAllSettledLabeledPartialAndUnknownCost(t *testing.T) {
 func TestPipelineRuntimeGoalIncludedAndTargetPromptOverflow(t *testing.T) {
 	g := pipelineLinearFixture(false)
 	g.Stages[1].Responsibility = strings.Repeat("r", 500)
-	f, input := pipelineFixture(t, g, true, pipelinePolicy, func(o *CollaborationOptions) { o.Delivery = &WorkDeliveryOptions{MaxIntentBytes: 1024} })
+	f, input := pipelineFixture(t, g, true, pipelinePolicy, func(o *collaborationOptions) { o.Delivery = &WorkDeliveryOptions{MaxIntentBytes: 1024} })
 	goal := strings.Repeat("<", 100)
 	input <- PipelineWork{ID: "goal-bounds", Goal: goal, Input: PipelineValue{Kind: PipelineText, Text: "root"}}
 	if receipt := collabReceive(t, f.h.AssignedAdmissions()); !receipt.Admitted {

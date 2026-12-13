@@ -55,7 +55,7 @@ func TestPipelineRuntimeUnsatisfiedFailurePolicyAndOriginalClock(t *testing.T) {
 		t.Run(string(policy), func(t *testing.T) {
 			g := pipelineLinearFixture(false)
 			g.Stages[1].Join.Unsatisfied = policy
-			host := func(ctx context.Context, r WorkReport, s AssignedWorkSnapshot) (WorkStatusDecision, error) {
+			host := func(ctx context.Context, r PipelineWorkReport, s PipelineWorkSnapshot) (PipelineStatusDecision, error) {
 				d, e := pipelinePolicy(ctx, r, s)
 				if r.Stage != nil && r.Stage.Outcome.Err != nil {
 					d.Stage.State = PipelineFailed
@@ -63,7 +63,7 @@ func TestPipelineRuntimeUnsatisfiedFailurePolicyAndOriginalClock(t *testing.T) {
 				return d, e
 			}
 			clock, _ := NewManualCollaborationClock(time.Date(2040, 1, 1, 0, 0, 0, 0, time.UTC))
-			f, input := pipelineFixture(t, g, true, host, func(o *CollaborationOptions) {
+			f, input := pipelineFixture(t, g, true, host, func(o *collaborationOptions) {
 				o.Limits = &CollaborationLimits{Clock: clock}
 				o.Pipeline.MaxAdmittedWork = 1
 				o.Pipeline.MaxElapsed = time.Second
@@ -128,7 +128,7 @@ func TestPipelineRuntimePartialRequiredSet(t *testing.T) {
 	close(target.finish)
 	out := collabReceive(t, f.h.AssignedOutcomes())
 	collabDone(t, f.h.Done())
-	for _, r := range out.Work.Pipeline {
+	for _, r := range pipelineRecords(t, f, out.Work.WorkID) {
 		if r.Kind == "join" && (len(r.Consumed) != 2 || r.Consumed[0] != "right-join" || r.Consumed[1] != "left-join") {
 			t.Fatal(r)
 		}

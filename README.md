@@ -1483,5 +1483,8 @@ DAG through the same collaboration engine. Each typed input owns one WorkID and
 activation. Exact stage assignments, Go transforms, explicit branch/join policies,
 host stage acceptance and source physical seals control dependency release.
 Native answers never finalize stage or root status. Repeated participant aliases
-retain distinct assignment authority. See [pipeline configuration, policy,
+retain distinct assignment authority. `PipelineOptions.StatusPolicy` receives
+`PipelineWorkReport` and `PipelineWorkSnapshot`, and returns a
+`PipelineStatusDecision`. `PipelineSnapshot()` exposes copied graph history while
+legacy assigned-work structs keep their existing layouts. See [pipeline configuration, policy,
 accounting and lifecycle](docs/pipelines.md).

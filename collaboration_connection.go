@@ -526,11 +526,11 @@ func (h *Collaboration) recipeReadSetAfterSupervisorTurnLocked(turn *collaborati
 }
 
 func (h *Collaboration) recipeReadSetForLocked(turn *collaborationIntentRequest, protocol *collaborationCallback) string {
-	if !h.reviewEnabled() && h.options.Pipeline == nil {
+	if !h.reviewEnabled() && h.pipeline == nil {
 		return ""
 	}
 	digest := sha256.New()
-	if h.options.Pipeline != nil {
+	if h.pipeline != nil {
 		callbackRevision := h.callbackRevision
 		if protocol.finishedProtocolLocked(h) {
 			callbackRevision--

@@ -50,7 +50,7 @@ func TestPipelineRuntimePartialFailureViability(t *testing.T) {
 						return Response{Text: "cancelled partial", Accounting: testAccounting()}, ctx.Err()
 					}
 				})
-				host := func(ctx context.Context, r WorkReport, s AssignedWorkSnapshot) (WorkStatusDecision, error) {
+				host := func(ctx context.Context, r PipelineWorkReport, s PipelineWorkSnapshot) (PipelineStatusDecision, error) {
 					d, err := pipelinePolicy(ctx, r, s)
 					if r.Stage != nil && r.Stage.Outcome.Err != nil {
 						d.Stage.State = PipelineFailed
@@ -103,7 +103,7 @@ func TestPipelineRuntimePartialFailureViability(t *testing.T) {
 				if out.Work.Status != WorkCompleted || len(f.team.Ledger().Entries()) != want {
 					t.Fatal(out, f.team.Ledger().Entries())
 				}
-				for _, r := range out.Work.Pipeline {
+				for _, r := range pipelineRecords(t, f, out.Work.WorkID) {
 					if r.StageID == "left" && r.Kind == "seal" && (r.Dependency.State != PipelineFailed || r.Dependency.Outcome == nil || r.Dependency.Outcome.Err == nil || r.Dependency.Outcome.Result.Text != "genuine failed partial") {
 						t.Fatal("failure evidence was fabricated or relabeled", r)
 					}
@@ -127,11 +127,11 @@ func TestPipelineRuntimeParticipantExactRevisionProtocol(t *testing.T) {
 			t.Run(fmt.Sprint(prebound, "/", ownership), func(t *testing.T) {
 				policy := ParticipantOptions{MetadataVisibility: map[string]ParticipantVisibility{"status": {Self: true}}, SelfUpdates: map[string]RestrictedSelfUpdatePolicy{"a": {Keys: []string{"status"}, MaxValueBytes: 32, MaxUses: 2, MaxLifetime: time.Minute}}}
 				decisions := make(chan CoordinatorDecision, 8)
-				f, input := pipelineFixture(t, pipelineLinearFixture(false), prebound, pipelinePolicy, func(o *CollaborationOptions) {
+				f, input := pipelineFixture(t, pipelineLinearFixture(false), prebound, pipelinePolicy, func(o *collaborationOptions) {
 					o.Participants = &policy
 					o.Coordinator.Decisions = decisions
 					if ownership {
-						ownershipOptions(o)
+						ownershipOptions(&o.CollaborationOptions)
 					}
 				})
 				pipelineSubmit(t, f, input, "participant-revisions")
@@ -264,7 +264,7 @@ func TestPipelineRuntimeParticipantExactRevisionProtocol(t *testing.T) {
 				select {
 				case target = <-f.sessions:
 				case <-time.After(3 * time.Second):
-					t.Fatalf("target did not run after participant operations: work=%+v coordinator=%+v", assignedSnapshot(t, f), f.h.Snapshot().Coordinator)
+					t.Fatalf("target did not run after participant operations: work=%+v coordinator=%+v", pipelineWorkSnapshot(t, f), f.h.Snapshot().Coordinator)
 				}
 				close(target.finish)
 				out := collabReceive(t, f.h.AssignedOutcomes())
@@ -313,7 +313,7 @@ func TestPipelineRuntimePartialPendingFailureOnlyEdge(t *testing.T) {
 			return Response{Text: "actual cancelled partial", Accounting: testAccounting()}, ctx.Err()
 		}
 	})
-	host := func(ctx context.Context, r WorkReport, s AssignedWorkSnapshot) (WorkStatusDecision, error) {
+	host := func(ctx context.Context, r PipelineWorkReport, s PipelineWorkSnapshot) (PipelineStatusDecision, error) {
 		d, err := pipelinePolicy(ctx, r, s)
 		if r.Stage != nil && r.Stage.Outcome.Err != nil {
 			d.Stage.State = PipelineFailed

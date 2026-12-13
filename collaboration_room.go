@@ -246,7 +246,7 @@ func (h *Collaboration) roomReadinessLocked(input *AssignedWork) (func(), []Room
 	if !h.room.deadline.IsZero() && !now.Before(h.room.deadline) {
 		add("", "deadline", "expired")
 	}
-	if h.assigned == nil || h.assigned.options.StatusPolicy == nil {
+	if !h.hasAssignedStatusPolicy() {
 		add("", "status_policy", "missing")
 	}
 	if h.coordinator == nil || h.coordinator.closed {

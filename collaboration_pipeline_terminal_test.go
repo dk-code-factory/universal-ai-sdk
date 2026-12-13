@@ -12,12 +12,12 @@ func TestPipelineRuntimeTerminalRaceRetainsActualPolicyAndReservedHistory(t *tes
 	entered, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
 	defer once.Do(func() { close(release) })
-	policy := func(ctx context.Context, r WorkReport, s AssignedWorkSnapshot) (WorkStatusDecision, error) {
+	policy := func(ctx context.Context, r PipelineWorkReport, s PipelineWorkSnapshot) (PipelineStatusDecision, error) {
 		if r.Stage != nil {
 			close(entered)
 			<-ctx.Done()
 			<-release
-			return WorkStatusDecision{}, ctx.Err()
+			return PipelineStatusDecision{}, ctx.Err()
 		}
 		return pipelinePolicy(ctx, r, s)
 	}
@@ -54,17 +54,17 @@ func TestPipelineRuntimeTerminalRaceRetainsActualPolicyAndReservedHistory(t *tes
 	once.Do(func() { close(release) })
 	out := collabReceive(t, f.h.AssignedOutcomes())
 	collabDone(t, f.h.Done())
-	if !out.Work.Settled || out.Work.Status != WorkCancelled || len(f.team.Ledger().Entries()) != 1 || len(out.Work.Pipeline) > 13 {
+	if !out.Work.Settled || out.Work.Status != WorkCancelled || len(f.team.Ledger().Entries()) != 1 || len(pipelineRecords(t, f, out.Work.WorkID)) > 13 {
 		t.Fatal(out)
 	}
 	terminal := map[string]bool{}
-	for _, r := range out.Work.Pipeline {
+	for _, r := range pipelineRecords(t, f, out.Work.WorkID) {
 		if r.Kind == "terminal" || r.Kind == "seal" || r.Kind == "skipped" {
 			terminal[r.StageID] = true
 		}
 	}
 	if len(terminal) != 2 {
-		t.Fatal("reserved terminal history absent", out.Work.Pipeline)
+		t.Fatal("reserved terminal history absent", pipelineRecords(t, f, out.Work.WorkID))
 	}
 	if _, ok := <-f.h.AssignedOutcomes(); ok {
 		t.Fatal("duplicate outcome")
@@ -152,13 +152,13 @@ func TestPipelineRuntimeMalformedBranchAndJoinSelectorOnce(t *testing.T) {
 				want = 2
 			} else {
 				var rejected bool
-				for _, record := range out.Work.Pipeline {
+				for _, record := range pipelineRecords(t, f, out.Work.WorkID) {
 					if record.Kind == "branch" {
 						rejected = record.State == "rejected" && errors.Is(record.Err, ErrPipeline) && len(record.Selected) == 0
 					}
 				}
 				if !rejected {
-					t.Fatal("invalid branch selection was not rejected", out.Work.Pipeline)
+					t.Fatal("invalid branch selection was not rejected", pipelineRecords(t, f, out.Work.WorkID))
 				}
 			}
 			if len(f.team.Ledger().Entries()) != want {
@@ -202,7 +202,7 @@ func TestPipelineRuntimeScopedCallbackRelevantMembershipCancellation(t *testing.
 				}
 			default:
 				f.control <- CollaborationControl{CancelWorkID: "membership"}
-				collabEventually(t, func() bool { return assignedSnapshot(t, f).Status == WorkCancelled })
+				collabEventually(t, func() bool { return pipelineWorkSnapshot(t, f).Status == WorkCancelled })
 			}
 			once.Do(func() { close(release) })
 			out := collabReceive(t, f.h.AssignedOutcomes())

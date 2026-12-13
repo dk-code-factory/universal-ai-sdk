@@ -32,7 +32,7 @@ func TestPipelineRuntimeExhaustedCallbackRevisionFailsBeforeInvocation(t *testin
 	if active != 0 || revision != ^uint64(0) {
 		t.Fatal(active, revision)
 	}
-	for _, record := range out.Work.Pipeline {
+	for _, record := range pipelineRecords(t, f, out.Work.WorkID) {
 		if record.Kind == "transform" {
 			t.Fatal("exhausted claim consumed callback evidence", record)
 		}
@@ -138,7 +138,7 @@ func TestPipelineRuntimeUnusedReturnDoesNotInvalidateFrozenTransform(t *testing.
 			} else {
 				collabDone(t, b.ctx.Done())
 				collabEventually(t, func() bool {
-					for _, r := range assignedSnapshot(t, f).Pipeline {
+					for _, r := range pipelineWorkSnapshot(t, f).Pipeline {
 						if r.StageID == "right" && r.Kind == "seal" {
 							return true
 						}
@@ -154,7 +154,7 @@ func TestPipelineRuntimeUnusedReturnDoesNotInvalidateFrozenTransform(t *testing.
 			if out.Work.Status != WorkCompleted || len(f.team.Ledger().Entries()) != 3 {
 				t.Fatal(out)
 			}
-			for _, r := range out.Work.Pipeline {
+			for _, r := range pipelineRecords(t, f, out.Work.WorkID) {
 				if r.Kind == "join" && (len(r.Consumed) != 1 || r.Consumed[0] != "left-join") {
 					t.Fatal("late output rewrote consumption", r)
 				}

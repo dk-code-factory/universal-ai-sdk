@@ -71,11 +71,11 @@ func CollaborationCoordinatorOperation() CollaborationOperation {
 			return nil, ErrCoordinatorRepair
 		}
 		parent := h.coordinator.byID[args.Request]
-		if parent == nil || parent.row.Request.Proposal.Correlation != inv.Correlation || parent.row.Request.Proposal.AgentID != inv.AgentID || parent.route.source != stamp.membership || (h.options.Pipeline != nil && parent.route.assignment != stamp.assignment) {
+		if parent == nil || parent.row.Request.Proposal.Correlation != inv.Correlation || parent.row.Request.Proposal.AgentID != inv.AgentID || parent.route.source != stamp.membership || (h.pipeline != nil && parent.route.assignment != stamp.assignment) {
 			return nil, ErrCoordinatorRepair
 		}
 		parts := []string{inv.WorkID, inv.Participant, inv.AgentID, args.Key}
-		if h.options.Pipeline != nil {
+		if h.pipeline != nil {
 			parts = append(parts, inv.AssignmentID, fmt.Sprint(inv.Epoch))
 		}
 		dedupBytes, _ := json.Marshal(parts)
@@ -83,7 +83,7 @@ func CollaborationCoordinatorOperation() CollaborationOperation {
 			child := h.coordinator.byProposal[old.row.Proposal.ProposalID]
 			aliases := append([]string(nil), args.Recipients...)
 			sort.Strings(aliases)
-			if child == nil || child.parent != parent || old.row.Proposal.TargetStage != args.TargetStage || old.row.Proposal.Content != args.Content || old.row.Proposal.Group != args.Group || !reflect.DeepEqual(old.row.Proposal.Recipients, aliases) {
+			if child == nil || child.parent != parent || old.pipelineTarget != args.TargetStage || old.row.Proposal.Content != args.Content || old.row.Proposal.Group != args.Group || !reflect.DeepEqual(old.row.Proposal.Recipients, aliases) {
 				return nil, ErrPeerConflict
 			}
 			receipt := PeerReceipt{ProposalID: old.row.Proposal.ProposalID, WorkID: inv.WorkID, State: "proposed"}
@@ -128,7 +128,7 @@ func (h *Collaboration) coordinatorStateProposalLocked(inv CollaborationInvocati
 	}
 	encoded, _ := json.Marshal(effects)
 	parts := []string{"state", inv.WorkID, inv.Participant, inv.AgentID, key}
-	if h.options.Pipeline != nil {
+	if h.pipeline != nil {
 		parts = append(parts, inv.AssignmentID, fmt.Sprint(inv.Epoch))
 	}
 	dedupBytes, _ := json.Marshal(parts)

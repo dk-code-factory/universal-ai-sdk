@@ -38,7 +38,7 @@ func pipelineTeamFixture(t *testing.T, g PipelineGraph, teamOptions Options) (*a
 		t.Fatal(err)
 	}
 	input := make(chan PipelineWork, 4)
-	f.h, err = NewCollaboration(ctx, CollaborationOptions{Pipeline: &CollaborationPipelineOptions{Graph: graph, Work: input}, AssignedWork: &AssignedWorkOptions{StatusPolicy: pipelinePolicy}, Coordinator: &CoordinatorOptions{Decisions: make(chan CoordinatorDecision)}, Control: f.control, EventCapacity: 512})
+	f.h, err = NewPipelineCollaboration(ctx, CollaborationOptions{Coordinator: &CoordinatorOptions{Decisions: make(chan CoordinatorDecision)}, Control: f.control, EventCapacity: 512}, CollaborationPipelineOptions{Graph: graph, Work: input, StatusPolicy: pipelinePolicy})
 	if err != nil {
 		t.Fatal(err)
 	}

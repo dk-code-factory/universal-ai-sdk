@@ -11,6 +11,7 @@ import (
 // common room engine. Prepare tools before Start; attach borrowed Agents after
 // construction. Collaboration owns policies, clocks, counts and finite limits.
 type PipelineOptions struct {
+	StatusPolicy  func(context.Context, agents.PipelineWorkReport, agents.PipelineWorkSnapshot) (agents.PipelineStatusDecision, error)
 	Graph         *agents.CompiledPipelineGraph
 	Work          <-chan agents.PipelineWork
 	Control       <-chan Control
@@ -28,12 +29,12 @@ type Pipeline struct{ *Room }
 
 func newPipeline(ctx context.Context, o PipelineOptions, count int, elapsed time.Duration) (*Pipeline, error) {
 	c := o.Collaboration
-	if c.Pipeline != nil || c.Room != nil || c.Connection != nil || c.Work != nil || c.Control != nil || c.AssignedWork != nil && c.AssignedWork.Work != nil {
+	if c.Room != nil || c.Connection != nil || c.Work != nil || c.Control != nil || c.AssignedWork != nil && c.AssignedWork.Work != nil {
 		return nil, agents.ErrPipeline
 	}
-	c.Pipeline = &agents.CollaborationPipelineOptions{Graph: o.Graph, Work: o.Work, MaxAdmittedWork: count, MaxElapsed: elapsed}
+	pipeline := agents.CollaborationPipelineOptions{Graph: o.Graph, Work: o.Work, MaxAdmittedWork: count, MaxElapsed: elapsed, StatusPolicy: o.StatusPolicy}
 	c.Control = o.Control
-	core, err := agents.NewCollaboration(ctx, c)
+	core, err := agents.NewPipelineCollaboration(ctx, c, pipeline)
 	if err != nil {
 		return nil, err
 	}
@@ -47,4 +48,9 @@ func RunPipeline(ctx context.Context, o RunPipelineOptions) (*Pipeline, error) {
 		return nil, agents.ErrPipeline
 	}
 	return newPipeline(ctx, o.PipelineOptions, o.MaxAdmittedWork, o.MaxElapsed)
+}
+
+// PipelineSnapshot exposes copied evidence from the common core.
+func (p *Pipeline) PipelineSnapshot() []agents.PipelineWorkSnapshot {
+	return p.Core().PipelineSnapshot()
 }

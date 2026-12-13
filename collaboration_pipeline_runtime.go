@@ -20,7 +20,7 @@ func (h *Collaboration) pipelinePromptLocked(w *collaborationWork, a *assignedAs
 	}
 	// Store only concrete typed fields: no privileged errors, callbacks or arbitrary
 	// host JSON serializers are traversed while an SDK lock is held.
-	data, err := pipelineEncodeInputValue(h.options.Pipeline.Graph, a.pipelineStage, r.row.Value, h.options.Delivery.MaxIntentBytes)
+	data, err := pipelineEncodeInputValue(h.pipeline.Graph, a.pipelineStage, r.row.Value, h.options.Delivery.MaxIntentBytes)
 	if err != nil {
 		return nil
 	}
@@ -100,7 +100,7 @@ func (h *Collaboration) pipelineDependencyLocked(w *collaborationWork, a *assign
 	return nil
 }
 func (h *Collaboration) pipelineStageIndex(id string) int {
-	for i, s := range h.options.Pipeline.Graph.graph.Stages {
+	for i, s := range h.pipeline.Graph.graph.Stages {
 		if s.ID == id {
 			return i
 		}
@@ -108,7 +108,7 @@ func (h *Collaboration) pipelineStageIndex(id string) int {
 	return -1
 }
 func (h *Collaboration) pipelineEdge(id string) PipelineEdge {
-	for _, e := range h.options.Pipeline.Graph.graph.Edges {
+	for _, e := range h.pipeline.Graph.graph.Edges {
 		if e.ID == id {
 			return e
 		}
@@ -130,7 +130,7 @@ func pipelineEdgeMatches(e PipelineEdge, d PipelineDependencyInput) bool {
 
 // Ordered evidence is determined by Dependencies, never completion order.
 func (h *Collaboration) pipelineJoinReadyLocked(w *collaborationWork, a *assignedAssignment) ([]PipelineDependencyInput, bool, bool) {
-	g := h.options.Pipeline.Graph
+	g := h.pipeline.Graph
 	s := g.graph.Stages[a.pipelineStage]
 	j := s.Join
 	if j == nil {
@@ -229,7 +229,7 @@ func (h *Collaboration) pipelineJoinReadyLocked(w *collaborationWork, a *assigne
 	return dependencies, !unsatisfied, unsatisfied
 }
 func (h *Collaboration) pipelineInputLocked(w *collaborationWork, a *assignedAssignment, dependencies []PipelineDependencyInput) PipelineTransformInput {
-	s := h.options.Pipeline.Graph.graph.Stages[a.pipelineStage]
+	s := h.pipeline.Graph.graph.Stages[a.pipelineStage]
 	var input PipelineTransformInput
 	if s.Input.IncludeRoot {
 		v := copyPipelineValue(w.pipeline.input)
@@ -262,12 +262,12 @@ func (h *Collaboration) pipelineTransformLocked(w *collaborationWork, a *assigne
 	if h.pipelineRecordLocked(w, a, "transform") != nil {
 		return
 	}
-	s := h.options.Pipeline.Graph.graph.Stages[a.pipelineStage]
+	s := h.pipeline.Graph.graph.Stages[a.pipelineStage]
 	input := h.pipelineInputLocked(w, a, dependencies)
 	if s.Input.Mode == PipelineIdentity {
 		value, err := pipelineIdentityValue(input)
 		if err == nil {
-			value, err = pipelineStageInputValue(h.options.Pipeline.Graph, a.pipelineStage, value)
+			value, err = pipelineStageInputValue(h.pipeline.Graph, a.pipelineStage, value)
 		}
 		r := h.pipelineAppendLocked(w, a, "transform", "committed")
 		if r == nil {
@@ -315,7 +315,7 @@ func (h *Collaboration) pipelineTransformLocked(w *collaborationWork, a *assigne
 			value, err = s.Input.Apply(claim.deadlineContext, input)
 		}
 		if err == nil {
-			value, err = pipelineStageInputValue(h.options.Pipeline.Graph, a.pipelineStage, value)
+			value, err = pipelineStageInputValue(h.pipeline.Graph, a.pipelineStage, value)
 		}
 		h.mu.Lock()
 		defer h.mu.Unlock()
@@ -340,7 +340,7 @@ func (h *Collaboration) pipelineTransformLocked(w *collaborationWork, a *assigne
 	}()
 }
 func (h *Collaboration) pipelineJoinLocked(w *collaborationWork, a *assignedAssignment, dependencies []PipelineDependencyInput) {
-	s := h.options.Pipeline.Graph.graph.Stages[a.pipelineStage]
+	s := h.pipeline.Graph.graph.Stages[a.pipelineStage]
 	if s.Join == nil || s.Join.Mode != PipelinePartial {
 		h.pipelineTransformLocked(w, a, dependencies)
 		return
@@ -449,7 +449,7 @@ func (h *Collaboration) pipelineBranchLocked(w *collaborationWork, a *assignedAs
 	if h.pipelineBranchRecordLocked(w, a) != nil {
 		return
 	}
-	g := h.options.Pipeline.Graph
+	g := h.pipeline.Graph
 	s := g.graph.Stages[a.pipelineStage]
 	var outgoing []PipelineEdge
 	for _, i := range g.outgoing[a.pipelineStage] {
@@ -515,24 +515,24 @@ func (h *Collaboration) pipelinePolicyLocked(w *collaborationWork, a *assignedAs
 	}
 	stage := &PipelineStageReport{StageID: output.row.StageID, AssignmentID: a.row.AssignmentID, OutputID: output.row.ID, Epoch: a.row.Epoch, Value: copyPipelineValue(output.row.Value), Outcome: *a.row.Outcome}
 	stage.Outcome.Result = copyResult(stage.Outcome.Result)
-	report := WorkReport{Correlation: Correlation{CollaborationID: h.id, WorkID: w.row.WorkID, Participant: a.row.Participant}, Stage: stage, AssignmentID: a.row.AssignmentID, AgentID: a.row.AgentID, TaskID: a.row.TaskID, Epoch: a.row.Epoch, Proposal: WorkStatusProposal{WorkID: w.row.WorkID, Revision: w.assigned.row.Revision, Key: "pipeline-" + output.row.ID, Kind: "completion", Content: "Host stage-output acceptance requested"}}
-	_, err := h.admitWorkReportLocked(w, report)
+	report := WorkReport{Correlation: Correlation{CollaborationID: h.id, WorkID: w.row.WorkID, Participant: a.row.Participant}, AssignmentID: a.row.AssignmentID, AgentID: a.row.AgentID, TaskID: a.row.TaskID, Epoch: a.row.Epoch, Proposal: WorkStatusProposal{WorkID: w.row.WorkID, Revision: w.assigned.row.Revision, Key: "pipeline-" + output.row.ID, Kind: "completion", Content: "Host stage-output acceptance requested"}}
+	_, err := h.admitPipelineReportLocked(w, report, stage)
 	if err != nil {
 		h.assignedCancelLocked(w, err)
 	}
 }
-func (h *Collaboration) pipelineStageDecisionLocked(w *collaborationWork, report WorkReport, decision WorkStatusDecision) error {
-	if report.Stage == nil {
-		if decision.Stage != nil {
+func (h *Collaboration) pipelineStageDecisionLocked(w *collaborationWork, stage *PipelineStageReport, decision WorkStatusDecision, stageDecision *PipelineStageDecision) error {
+	if stage == nil {
+		if stageDecision != nil {
 			return ErrPipeline
 		}
 		return nil
 	}
-	if w.pipeline == nil || decision.Status != "" || decision.Stage == nil {
+	if w.pipeline == nil || decision.Status != "" || stageDecision == nil {
 		return ErrPipeline
 	}
-	d := decision.Stage
-	s := report.Stage
+	d := stageDecision
+	s := stage
 	if d.StageID != s.StageID || d.AssignmentID != s.AssignmentID || d.OutputID != s.OutputID || d.Epoch != s.Epoch {
 		return ErrPipeline
 	}
@@ -557,6 +557,18 @@ func (h *Collaboration) pipelineStageDecisionLocked(w *collaborationWork, report
 		return ErrWorkLimit
 	}
 	dep := PipelineDependencyInput{WorkID: w.row.WorkID, StageID: s.StageID, AssignmentID: a.row.AssignmentID, Epoch: a.row.Epoch, AgentID: a.row.AgentID, TaskID: a.row.TaskID, OutputID: output.row.ID, OutputRevision: output.row.Revision, EvidenceID: rec.row.ID, EvidenceRevision: rec.row.Revision, GraphRevision: 1, State: d.State, HostAccepted: d.Accept, Outcome: &Outcome{Result: copyResult(a.row.Outcome.Result), Err: a.row.Outcome.Err}}
+	// Only the validated declared output is callback data. Raw native recovery
+	// evidence remains in assignment outcomes and stage policy reports.
+	dep.ValueError = output.row.Err
+	if dep.ValueError != nil {
+		dep.Outcome = nil
+	} else if output.row.Value.Kind == PipelineText {
+		dep.Outcome.Result.Text = output.row.Value.Text
+		dep.Outcome.Result.Structured = nil
+	} else {
+		dep.Outcome.Result.Text = ""
+		dep.Outcome.Result.Structured = append(json.RawMessage(nil), output.row.Value.Structured...)
+	}
 	rec.row.Dependency = &dep
 	if h.liveness != nil {
 		if r := h.liveness.byKey[workLivenessKey{w, a}]; r != nil {
@@ -566,10 +578,10 @@ func (h *Collaboration) pipelineStageDecisionLocked(w *collaborationWork, report
 	return nil
 }
 func (h *Collaboration) advancePipelineLocked() {
-	if h.options.Pipeline == nil || h.coordinator == nil {
+	if h.pipeline == nil || h.coordinator == nil {
 		return
 	}
-	g := h.options.Pipeline.Graph
+	g := h.pipeline.Graph
 	for _, w := range h.work {
 		if w.pipeline == nil {
 			continue

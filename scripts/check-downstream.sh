@@ -17,6 +17,15 @@ import (
  agents "github.com/dkropachev/universal-ai-sdk"
  "github.com/dkropachev/universal-ai-sdk/collab"
 )
+// Legacy exported positional layouts remain source-compatible.
+var _ = agents.WorkStatusDecision{1, agents.WorkCompleted, "accepted"}
+var _ = agents.AssignedWork{nil, "w", "g", nil, nil, agents.WorkLimits{}}
+var _ = collab.Work{nil, "w", "g", nil, nil, agents.WorkLimits{}}
+var _ = agents.WorkReport{"report", agents.WorkStatusProposal{}, agents.Correlation{}, "assignment", "agent", "task", 1, false, false}
+var _ = agents.AssignedWorkSnapshot{nil, "c", "w", "g", agents.WorkPending, 1, agents.CoordinatorRevision{}, nil, nil, nil, nil, agents.WorkLimits{}, time.Time{}, false, false, nil}
+var _ = agents.PeerProposal{nil, "a", 1, agents.Correlation{}, "p", "k", "agent", "task", 1, 1, nil, "", "", nil, agents.PeerRevision{}, time.Time{}, time.Time{}}
+var _ = agents.CollaborationOptions{nil, nil, nil, nil, nil, nil, 0, 0, 0, 0, 0, 0, 0, nil, nil, nil, nil, nil, nil}
+
 type backend struct{}
 func(backend) Run(ctx context.Context,r agents.Request,emit func(agents.Event))(agents.Response,error){return agents.Response{Text:r.AgentID+":"+r.Prompt},ctx.Err()}
 func(backend) CloseAgent(context.Context,string)error{return nil}
@@ -237,7 +246,7 @@ func main(){
  textContract:=agents.PipelineValueContract{Kind:agents.PipelineText,MaxBytes:64}
  graph,err:=agents.CompilePipelineGraph(agents.PipelineGraph{Input:textContract,Stages:[]agents.PipelineStage{{ID:"source",Participant:"author",Responsibility:"produce",Input:agents.PipelineInputTransform{Mode:agents.PipelineIdentity,IncludeRoot:true,Output:textContract},Output:textContract,Branch:agents.PipelineBranchPolicy{Mode:agents.PipelineBranchTerminal}}}});if err!=nil{panic(err)}
  pipelineInput:=make(chan agents.PipelineWork,1)
- pipeline,err:=collab.RunPipeline(ctx,collab.RunPipelineOptions{PipelineOptions:collab.PipelineOptions{Graph:graph,Work:pipelineInput},MaxAdmittedWork:1,MaxElapsed:time.Second});if err!=nil{panic(err)}
+ pipeline,err:=collab.RunPipeline(ctx,collab.RunPipelineOptions{PipelineOptions:collab.PipelineOptions{Graph:graph,Work:pipelineInput,StatusPolicy:func(_ context.Context,_ agents.PipelineWorkReport,s agents.PipelineWorkSnapshot)(agents.PipelineStatusDecision,error){return agents.PipelineStatusDecision{Revision:s.Revision},nil}},MaxAdmittedWork:1,MaxElapsed:time.Second});if err!=nil{panic(err)}
  if pipeline.Core().AssignedAdmissions()!=pipeline.Admissions()||pipeline.Core().AssignedOutcomes()!=pipeline.Outcomes()||pipeline.Events()!=pipeline.Core().Events(){panic("pipeline output identity")}
  pipelineInput<-agents.PipelineWork{ID:"typed-unready",Input:agents.PipelineValue{Kind:agents.PipelineText,Text:"root"},Goal:"no borrowed Agent"}
  select{case a:=<-pipeline.Admissions():if a.Admitted||a.Err==nil{panic("unready graph admitted")};case <-ctx.Done():panic(ctx.Err())}

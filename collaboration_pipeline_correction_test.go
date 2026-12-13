@@ -113,14 +113,14 @@ func TestPipelineRuntimeUnusedTransformReturnHasNoObsoletePolicyEffect(t *testin
 	if active != 1 {
 		t.Fatal("cancelled callback occupancy released early", active)
 	}
-	for _, record := range assignedSnapshot(t, f).Pipeline {
+	for _, record := range pipelineWorkSnapshot(t, f).Pipeline {
 		if record.StageID == "right" && record.Kind == "skipped" && record.Dependency.PhysicallySettled {
 			t.Fatal("held callback-only source was physically settled", record)
 		}
 	}
 	once.Do(func() { close(release) })
 	collabEventually(t, func() bool { f.h.mu.Lock(); defer f.h.mu.Unlock(); return f.h.callbackActive == 0 })
-	if s := assignedSnapshot(t, f); s.Status.terminal() {
+	if s := pipelineWorkSnapshot(t, f); s.Status.terminal() {
 		t.Fatal("obsolete callback cancelled root", s)
 	}
 	close(target.finish)
@@ -130,16 +130,16 @@ func TestPipelineRuntimeUnusedTransformReturnHasNoObsoletePolicyEffect(t *testin
 		t.Fatal(out)
 	}
 	found := false
-	for _, r := range out.Work.Pipeline {
+	for _, r := range pipelineRecords(t, f, out.Work.WorkID) {
 		if r.StageID == "right" && r.Kind == "transform" {
 			found = r.State == "rejected" && errors.Is(r.Err, context.Canceled)
 		}
 	}
 	if !found {
-		t.Fatal("obsolete callback evidence lost", out.Work.Pipeline)
+		t.Fatal("obsolete callback evidence lost", pipelineRecords(t, f, out.Work.WorkID))
 	}
 	var skip, seal *PipelineRecord
-	for _, record := range out.Work.Pipeline {
+	for _, record := range pipelineRecords(t, f, out.Work.WorkID) {
 		record := record
 		if record.StageID == "right" && record.Kind == "skipped" {
 			skip = &record
@@ -172,7 +172,7 @@ func TestPipelineRuntimeRetiredTransformReturnCannotCancelSuccessor(t *testing.T
 		}
 		return *in.Root, nil
 	}
-	f, input := pipelineFixture(t, g, true, pipelinePolicy, ownershipOptions)
+	f, input := pipelineFixture(t, g, true, pipelinePolicy, pipelineOwnershipOptions)
 	pipelineSubmit(t, f, input, "retired-transform")
 	close(input)
 	collabDone(t, entered)
@@ -197,7 +197,7 @@ func TestPipelineRuntimeRetiredTransformReturnCannotCancelSuccessor(t *testing.T
 	if !settled {
 		t.Fatal("retired source callback did not physically settle after return")
 	}
-	if s := assignedSnapshot(t, f); s.Status.terminal() {
+	if s := pipelineWorkSnapshot(t, f); s.Status.terminal() {
 		t.Fatal("retired callback cancelled successor", s)
 	}
 	close(fresh.finish)
@@ -231,7 +231,7 @@ func TestPipelineRuntimeTerminalCallbackOnlyPhysicalSeal(t *testing.T) {
 	f.control <- CollaborationControl{CancelWorkID: "terminal-callback"}
 	collabDone(t, cancelled)
 	collabEventually(t, func() bool {
-		for _, record := range assignedSnapshot(t, f).Pipeline {
+		for _, record := range pipelineWorkSnapshot(t, f).Pipeline {
 			if record.Kind == "skipped" {
 				return !record.Dependency.PhysicallySettled
 			}
@@ -247,7 +247,7 @@ func TestPipelineRuntimeTerminalCallbackOnlyPhysicalSeal(t *testing.T) {
 	out := collabReceive(t, f.h.AssignedOutcomes())
 	collabDone(t, f.h.Done())
 	var sealed bool
-	for _, record := range out.Work.Pipeline {
+	for _, record := range pipelineRecords(t, f, out.Work.WorkID) {
 		if record.Kind == "seal" {
 			sealed = record.Dependency.PhysicallySettled && record.Dependency.Outcome == nil && record.Dependency.TaskID == ""
 		}

@@ -29,6 +29,7 @@ type CollaborationPipelineOptions struct {
 	Work            <-chan PipelineWork
 	MaxAdmittedWork int
 	MaxElapsed      time.Duration
+	StatusPolicy    func(context.Context, PipelineWorkReport, PipelineWorkSnapshot) (PipelineStatusDecision, error)
 }
 
 // PipelineStageReport is a W1 policy request about one exact native output.
@@ -64,11 +65,14 @@ type PipelineRecord struct {
 
 type pipelineRoot struct{ input PipelineValue }
 
-func normalizePipelineOptions(o *CollaborationOptions) error {
+func normalizePipelineOptions(o *collaborationOptions) error {
 	if o.Pipeline == nil {
 		return nil
 	}
 	p := *o.Pipeline
+	if p.StatusPolicy == nil {
+		return ErrWorkStatusPolicy
+	}
 	if p.Graph == nil || o.Connection != nil || o.Room != nil || o.Work != nil || (o.AssignedWork != nil && o.AssignedWork.Work != nil) {
 		return ErrPipeline
 	}
@@ -106,7 +110,7 @@ func normalizePipelineOptions(o *CollaborationOptions) error {
 }
 
 func (h *Collaboration) admitPipeline(p PipelineWork) {
-	value, err := pipelineRootValue(h.options.Pipeline.Graph, p.Input)
+	value, err := pipelineRootValue(h.pipeline.Graph, p.Input)
 	if err != nil {
 		h.mu.Lock()
 		defer h.mu.Unlock()
@@ -119,22 +123,22 @@ func (h *Collaboration) admitPipeline(p PipelineWork) {
 		}
 		return
 	}
-	input := AssignedWork{ID: p.ID, Goal: p.Goal, Context: p.Context, Limits: p.Limits, pipeline: &pipelineRoot{input: value}}
-	for _, s := range h.options.Pipeline.Graph.graph.Stages {
+	input := AssignedWork{ID: p.ID, Goal: p.Goal, Context: p.Context, Limits: p.Limits}
+	for _, s := range h.pipeline.Graph.graph.Stages {
 		input.Assignments = append(input.Assignments, WorkAssignment{Participant: s.Participant, Responsibility: s.Responsibility})
 	}
-	h.admitAssigned(input)
+	h.admitAssignedProfile(input, &pipelineRoot{input: value})
 }
 
 // Called with the same sorted controller locks as the common readiness commit.
 func (h *Collaboration) pipelineReadinessLocked(input *AssignedWork) error {
-	if h.options.Pipeline == nil {
+	if h.pipeline == nil {
 		return nil
 	}
-	if (input != nil && input.pipeline == nil) || h.coordinator == nil {
+	if h.coordinator == nil {
 		return ErrPipeline
 	}
-	g := h.options.Pipeline.Graph
+	g := h.pipeline.Graph
 	if input != nil && len(input.Assignments) != len(g.graph.Stages) {
 		return ErrPipeline
 	}
@@ -211,7 +215,7 @@ func (h *Collaboration) pipelineTargetLocked(route *peerRoute, lease *collaborat
 		if a.lease != lease {
 			continue
 		}
-		if route.row.Proposal.TargetStage != "" && h.options.Pipeline.Graph.graph.Stages[a.pipelineStage].ID != route.row.Proposal.TargetStage {
+		if route.pipelineTarget != "" && h.pipeline.Graph.graph.Stages[a.pipelineStage].ID != route.pipelineTarget {
 			continue
 		}
 		if target != nil {
@@ -242,14 +246,14 @@ func (h *Collaboration) ProposePipelineStage(p PipelineStageProposal) (WorkStatu
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	w := h.byID[p.WorkID]
-	if h.options.Pipeline == nil || w == nil || w.pipeline == nil || h.protocolStoppedLocked() {
+	if h.pipeline == nil || w == nil || w.pipeline == nil || h.protocolStoppedLocked() {
 		return WorkStatusResult{}, ErrPipeline
 	}
 	// Resolve committed receipts before current stage eligibility or capacity.
 	// A lost response must never create another policy evaluation.
 	for _, old := range w.assigned.reports {
-		if old.report.Host && old.report.Stage != nil && old.report.Proposal.Key == p.Key {
-			if old.report.Stage.OutputID != p.OutputID || old.report.Proposal.Revision != p.Revision {
+		if old.report.Host && old.stage != nil && old.report.Proposal.Key == p.Key {
+			if old.stage.OutputID != p.OutputID || old.report.Proposal.Revision != p.Revision {
 				return WorkStatusResult{}, ErrWorkReportConflict
 			}
 			return copyPipelineStatusResults([]WorkStatusResult{old.result})[0], nil
@@ -262,16 +266,16 @@ func (h *Collaboration) ProposePipelineStage(p PipelineStageProposal) (WorkStatu
 		}
 		attempts := 0
 		for _, r := range w.assigned.reports {
-			if r.report.Stage != nil && r.report.Stage.OutputID == p.OutputID {
+			if r.stage != nil && r.stage.OutputID == p.OutputID {
 				attempts++
 			}
 		}
-		if attempts >= h.options.Pipeline.Graph.graph.Limits.MaxAttempts {
+		if attempts >= h.pipeline.Graph.graph.Limits.MaxAttempts {
 			return WorkStatusResult{}, ErrWorkLimit
 		}
 		stage := &PipelineStageReport{StageID: output.row.StageID, AssignmentID: a.row.AssignmentID, Epoch: a.row.Epoch, OutputID: p.OutputID, Value: copyPipelineValue(output.row.Value), Outcome: *a.row.Outcome}
 		stage.Outcome.Result = copyResult(stage.Outcome.Result)
-		return h.admitWorkReportLocked(w, WorkReport{Host: true, Stage: stage, AssignmentID: a.row.AssignmentID, AgentID: a.row.AgentID, TaskID: a.row.TaskID, Epoch: a.row.Epoch, Proposal: WorkStatusProposal{WorkID: p.WorkID, Key: p.Key, Revision: p.Revision, Kind: "completion", Content: "Explicit host stage-output policy revision"}})
+		return h.admitPipelineReportLocked(w, WorkReport{Host: true, AssignmentID: a.row.AssignmentID, AgentID: a.row.AgentID, TaskID: a.row.TaskID, Epoch: a.row.Epoch, Proposal: WorkStatusProposal{WorkID: p.WorkID, Key: p.Key, Revision: p.Revision, Kind: "completion", Content: "Explicit host stage-output policy revision"}}, stage)
 	}
 	return WorkStatusResult{}, ErrPipeline
 }

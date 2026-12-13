@@ -20,8 +20,8 @@ func pipelineLinearFixture(same bool) PipelineGraph {
 		{ID: "target", Participant: target, Responsibility: "consume", Dependencies: []string{"data"}, Input: PipelineInputTransform{Mode: PipelineIdentity, Sources: []PipelineTransformSource{{EdgeID: "data", Kind: PipelineText}}, Output: text}, Output: text, Branch: PipelineBranchPolicy{Mode: PipelineBranchTerminal}, Join: &PipelineJoinPolicy{Mode: PipelineAllSuccessful, Unselected: PipelineUnselectedExclude, Failure: PipelineFailureWait, PartialData: PipelinePartialDataOmit, Empty: PipelineEmptyReject, Unsatisfied: PipelineCancelWork}},
 	}, Edges: []PipelineEdge{{ID: "data", From: "source", To: "target", Kind: PipelineText, Condition: PipelineEdgeSuccess}}}
 }
-func pipelinePolicy(_ context.Context, r WorkReport, s AssignedWorkSnapshot) (WorkStatusDecision, error) {
-	d := WorkStatusDecision{Revision: s.Revision}
+func pipelinePolicy(_ context.Context, r PipelineWorkReport, s PipelineWorkSnapshot) (PipelineStatusDecision, error) {
+	d := PipelineStatusDecision{Revision: s.Revision}
 	if r.Stage != nil {
 		d.Stage = &PipelineStageDecision{StageID: r.Stage.StageID, AssignmentID: r.Stage.AssignmentID, OutputID: r.Stage.OutputID, Epoch: r.Stage.Epoch, Accept: true, State: PipelineSucceeded}
 	} else if r.Host {
@@ -29,21 +29,17 @@ func pipelinePolicy(_ context.Context, r WorkReport, s AssignedWorkSnapshot) (Wo
 	}
 	return d, nil
 }
-func pipelineFixture(t *testing.T, graph PipelineGraph, prebound bool, policy func(context.Context, WorkReport, AssignedWorkSnapshot) (WorkStatusDecision, error), adjust func(*CollaborationOptions), backend ...Backend) (*assignedFixture, chan PipelineWork) {
+func pipelineFixture(t *testing.T, graph PipelineGraph, prebound bool, policy func(context.Context, PipelineWorkReport, PipelineWorkSnapshot) (PipelineStatusDecision, error), adjust func(*collaborationOptions), backend ...Backend) (*assignedFixture, chan PipelineWork) {
 	t.Helper()
 	g, err := CompilePipelineGraph(graph)
 	if err != nil {
 		t.Fatal(err)
 	}
 	input := make(chan PipelineWork, 8)
-	f := newAssignedFixture(t, prebound, 2, policy, func(o *CollaborationOptions) {
-		o.AssignedWork.Work = nil
-		o.Pipeline = &CollaborationPipelineOptions{Graph: g, Work: input}
-		o.Coordinator = &CoordinatorOptions{Decisions: make(chan CoordinatorDecision, 16)}
-		if adjust != nil {
-			adjust(o)
-		}
-	}, backend...)
+	o := collaborationOptions{Pipeline: &CollaborationPipelineOptions{Graph: g, Work: input, StatusPolicy: policy}}
+	o.Coordinator = &CoordinatorOptions{Decisions: make(chan CoordinatorDecision, 16)}
+	f := newPipelineAssignedFixture(t, prebound, 2, o, adjust, backend...)
+
 	return f, input
 }
 func pipelineSubmit(t *testing.T, f *assignedFixture, input chan PipelineWork, id string) {
@@ -92,9 +88,9 @@ func TestPipelineRuntimeLinearAndSameAliasBothOrders(t *testing.T) {
 				if len(f.team.Ledger().Entries()) != 2 {
 					t.Fatal("wrong native accounting")
 				}
-				copied := f.h.Snapshot()
-				copied.AssignedWork[0].Pipeline[0].Value.Text = "mutated"
-				if f.h.Snapshot().AssignedWork[0].Pipeline[0].Value.Text == "mutated" {
+				copied := f.h.PipelineSnapshot()
+				copied[0].Pipeline[0].Value.Text = "mutated"
+				if f.h.PipelineSnapshot()[0].Pipeline[0].Value.Text == "mutated" {
 					t.Fatal("evidence aliases")
 				}
 				runtime.KeepAlive(f.agents)
@@ -103,7 +99,7 @@ func TestPipelineRuntimeLinearAndSameAliasBothOrders(t *testing.T) {
 	}
 }
 func TestPipelineRuntimeHostRefusalDoesNotExecuteTarget(t *testing.T) {
-	f, input := pipelineFixture(t, pipelineLinearFixture(false), true, rejectWorkPolicy, nil)
+	f, input := pipelineFixture(t, pipelineLinearFixture(false), true, rejectPipelinePolicy, nil)
 	pipelineSubmit(t, f, input, "refused")
 	first := collabReceive(t, f.sessions)
 	close(first.finish)
@@ -113,7 +109,7 @@ func TestPipelineRuntimeHostRefusalDoesNotExecuteTarget(t *testing.T) {
 		t.Fatal("policy refusal executed target")
 	case <-time.After(15 * time.Millisecond):
 	}
-	if s := assignedSnapshot(t, f); s.Status.terminal() {
+	if s := pipelineWorkSnapshot(t, f); s.Status.terminal() {
 		t.Fatal(s)
 	}
 	f.control <- CollaborationControl{CancelWorkID: "refused"}
@@ -176,7 +172,7 @@ func pipelineFanInFixture(mode PipelineJoinMode) PipelineGraph {
 func pipelineWaitAccepted(t *testing.T, f *assignedFixture, stage string) {
 	t.Helper()
 	collabEventually(t, func() bool {
-		for _, r := range assignedSnapshot(t, f).Pipeline {
+		for _, r := range pipelineWorkSnapshot(t, f).Pipeline {
 			if r.StageID == stage && r.Kind == "seal" {
 				return true
 			}
@@ -240,7 +236,7 @@ func TestPipelineRuntimeFanInParallelOrderedAndPartialFreeze(t *testing.T) {
 				t.Fatal("wrong exact accepted native count")
 			}
 			if mode == PipelinePartial {
-				for _, r := range outcome.Work.Pipeline {
+				for _, r := range pipelineRecords(t, f, outcome.Work.WorkID) {
 					if r.Kind == "join" && (len(r.Consumed) != 1 || r.Consumed[0] != "right-join" || len(r.Inputs) != 1 || r.Inputs[0].StageID != "right") {
 						t.Fatal("late output rewrote frozen consumed set", r)
 					}
@@ -261,7 +257,7 @@ func TestPipelineRuntimeSourceRouteAndFutureTargetReject(t *testing.T) {
 	request := collabReceive(t, f.h.CoordinatorRequests())
 	close(source.finish)
 	collabEventually(t, func() bool {
-		for _, r := range assignedSnapshot(t, f).Pipeline {
+		for _, r := range pipelineWorkSnapshot(t, f).Pipeline {
 			if r.Kind == "acceptance" && r.StageID == "source" {
 				return true
 			}
@@ -297,7 +293,7 @@ func TestPipelineRuntimeSourceRouteAndFutureTargetReject(t *testing.T) {
 	collabDone(t, f.h.Done())
 }
 func TestPipelineRuntimeCountSealAndAdmissionErrors(t *testing.T) {
-	f, input := pipelineFixture(t, pipelineLinearFixture(false), true, pipelinePolicy, func(o *CollaborationOptions) {
+	f, input := pipelineFixture(t, pipelineLinearFixture(false), true, pipelinePolicy, func(o *collaborationOptions) {
 		o.Pipeline.MaxAdmittedWork = 1
 		o.Pipeline.MaxElapsed = 7 * time.Second
 		o.Delivery = &WorkDeliveryOptions{Mode: WorkDeliveryFIFO, MaxActive: 1}
@@ -325,7 +321,7 @@ func TestPipelineRuntimeCountSealAndAdmissionErrors(t *testing.T) {
 func TestPipelineRuntimeOverlappingRootsKeepExactAssignmentAuthority(t *testing.T) {
 	// The first target remains native-active while a second root uses its source
 	// participant. Each root still owns only its original activation token.
-	f, input := pipelineFixture(t, pipelineLinearFixture(false), false, pipelinePolicy, func(o *CollaborationOptions) {
+	f, input := pipelineFixture(t, pipelineLinearFixture(false), false, pipelinePolicy, func(o *collaborationOptions) {
 		o.Delivery = &WorkDeliveryOptions{Mode: WorkDeliveryOverlap, MaxActive: 2}
 	})
 	pipelineSubmit(t, f, input, "first-root")
@@ -363,4 +359,26 @@ func TestPipelineRuntimeOverlappingRootsKeepExactAssignmentAuthority(t *testing.
 	if rows := f.team.Ledger().Entries(); len(rows) != 4 || f.h.Snapshot().Delivery.Active != 0 {
 		t.Fatal(rows, f.h.Snapshot().Delivery)
 	}
+}
+
+func rejectPipelinePolicy(_ context.Context, _ PipelineWorkReport, s PipelineWorkSnapshot) (PipelineStatusDecision, error) {
+	return PipelineStatusDecision{Revision: s.Revision}, nil
+}
+func pipelineWorkSnapshot(t *testing.T, f *assignedFixture) PipelineWorkSnapshot {
+	t.Helper()
+	rows := f.h.PipelineSnapshot()
+	if len(rows) == 0 {
+		t.Fatal("missing pipeline work")
+	}
+	return rows[0]
+}
+func pipelineRecords(t *testing.T, f *assignedFixture, id string) []PipelineRecord {
+	t.Helper()
+	for _, w := range f.h.PipelineSnapshot() {
+		if w.WorkID == id {
+			return w.Pipeline
+		}
+	}
+	t.Fatal("missing pipeline", id)
+	return nil
 }

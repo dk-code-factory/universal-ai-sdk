@@ -622,7 +622,7 @@ func CollaborationParticipantOperation() CollaborationOperation {
 		key := participantKey(args.Action, args.Key)
 		// Exact retry lookup precedes revision/expiry checks, preserving admitted receipts.
 		parts := []string{"state", inv.WorkID, inv.Participant, inv.AgentID, key}
-		if h.options.Pipeline != nil {
+		if h.pipeline != nil {
 			parts = append(parts, inv.AssignmentID, strconv.FormatUint(inv.Epoch, 10))
 		}
 		encoded, _ := json.Marshal(parts)

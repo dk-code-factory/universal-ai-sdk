@@ -53,8 +53,6 @@ type PeerGroup struct {
 // Candidates are frozen at proposal admission. A redirect explicitly chooses a
 // different current recipient set; a group is never expanded again implicitly.
 type PeerProposal struct {
-	TargetStage string
-
 	ReviewRevise *ReviewReviseReference
 
 	AssignmentID string
@@ -131,7 +129,8 @@ type PeerSnapshot struct {
 }
 
 type peerRoute struct {
-	record *coordinatorRecord // explicit host guidance has no new byProposal entry
+	pipelineTarget string             // Exact immutable graph target; never inferred from an alias.
+	record         *coordinatorRecord // explicit host guidance has no new byProposal entry
 
 	assignment *assignedAssignment
 
@@ -388,7 +387,7 @@ func (h *Collaboration) collaborationInvocationLocked(contextErr error, inv Coll
 }
 func (h *Collaboration) peerProposeLocked(inv CollaborationInvocation, stamp collaborationExecution, key, content, group string, recipients []string, parents ...*coordinatorRecord) (PeerReceipt, error) {
 	p := h.peers
-	if stamp.pipelineTarget != "" && (h.options.Pipeline == nil || !peerName(stamp.pipelineTarget) || group != "" || len(recipients) != 1) {
+	if stamp.pipelineTarget != "" && (h.pipeline == nil || !peerName(stamp.pipelineTarget) || group != "" || len(recipients) != 1) {
 		return PeerReceipt{}, ErrPipeline
 	}
 	if err := h.connectionRecipientsLocked(inv.Participant, group, recipients); err != nil {
@@ -401,7 +400,7 @@ func (h *Collaboration) peerProposeLocked(inv CollaborationInvocation, stamp col
 		return PeerReceipt{}, &toolInputError{"peer proposal requires bounded key/content and recipients or group"}
 	}
 	keyParts := []string{inv.WorkID, inv.Participant, inv.AgentID, key}
-	if h.options.Pipeline != nil {
+	if h.pipeline != nil {
 		keyParts = append(keyParts, inv.AssignmentID, fmt.Sprint(inv.Epoch))
 	}
 	keyBytes, _ := json.Marshal(keyParts)
@@ -409,7 +408,7 @@ func (h *Collaboration) peerProposeLocked(inv CollaborationInvocation, stamp col
 	if old := p.byKey[dedup]; old != nil {
 		requestRecipients := append([]string(nil), recipients...)
 		sort.Strings(requestRecipients)
-		if old.row.Proposal.TargetStage != stamp.pipelineTarget || !sameRecipe(old.row.Proposal.ReviewRevise, stamp.recipe) || old.row.Proposal.Content != content || old.row.Proposal.Group != group || !reflect.DeepEqual(old.row.Proposal.Recipients, requestRecipients) {
+		if old.pipelineTarget != stamp.pipelineTarget || !sameRecipe(old.row.Proposal.ReviewRevise, stamp.recipe) || old.row.Proposal.Content != content || old.row.Proposal.Group != group || !reflect.DeepEqual(old.row.Proposal.Recipients, requestRecipients) {
 			return PeerReceipt{}, ErrPeerConflict
 		}
 		return PeerReceipt{ProposalID: old.row.Proposal.ProposalID, WorkID: inv.WorkID, State: "proposed"}, nil
@@ -468,8 +467,8 @@ func (h *Collaboration) peerProposeLocked(inv CollaborationInvocation, stamp col
 	}
 	requested := append([]string(nil), recipients...)
 	sort.Strings(requested)
-	proposal := PeerProposal{TargetStage: stamp.pipelineTarget, ReviewRevise: copyRecipeReference(stamp.recipe), AssignmentID: inv.AssignmentID, Epoch: inv.Epoch, Correlation: inv.Correlation, ProposalID: newID(), Key: key, AgentID: inv.AgentID, TaskID: inv.TaskID, MembershipRevision: inv.MembershipRevision, GrantRevision: inv.GrantRevision, Recipients: requested, Group: group, Content: content, Candidates: candidates, Revision: h.peerRevisionLocked(), CreatedAt: created, Deadline: deadline.UTC()}
-	route := &peerRoute{row: PeerRoutingRecord{Proposal: proposal, State: "pending"}, source: stamp.membership, work: w, context: routeCtx, cancel: cancel}
+	proposal := PeerProposal{ReviewRevise: copyRecipeReference(stamp.recipe), AssignmentID: inv.AssignmentID, Epoch: inv.Epoch, Correlation: inv.Correlation, ProposalID: newID(), Key: key, AgentID: inv.AgentID, TaskID: inv.TaskID, MembershipRevision: inv.MembershipRevision, GrantRevision: inv.GrantRevision, Recipients: requested, Group: group, Content: content, Candidates: candidates, Revision: h.peerRevisionLocked(), CreatedAt: created, Deadline: deadline.UTC()}
+	route := &peerRoute{pipelineTarget: stamp.pipelineTarget, row: PeerRoutingRecord{Proposal: proposal, State: "pending"}, source: stamp.membership, work: w, context: routeCtx, cancel: cancel}
 	c := stamp.controller
 	c.mu.Lock()
 	if c.running != nil {

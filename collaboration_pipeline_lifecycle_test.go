@@ -37,7 +37,7 @@ func TestPipelineRuntimePartialUnusedCancellationHasImmutableSeal(t *testing.T) 
 		t.Fatal(out)
 	}
 	var skipped, seal *PipelineRecord
-	for _, row := range out.Work.Pipeline {
+	for _, row := range pipelineRecords(t, f, out.Work.WorkID) {
 		row := row
 		if row.StageID == "right" {
 			switch row.Kind {
@@ -57,7 +57,7 @@ func TestPipelineRuntimeOwnershipEpochRequiresReconciliationAndFreshTransform(t 
 	g := pipelineLinearFixture(false)
 	g.Limits.MaxAttempts = 2
 	g.Limits.MaxHistory = 21
-	f, input := pipelineFixture(t, g, true, pipelinePolicy, ownershipOptions)
+	f, input := pipelineFixture(t, g, true, pipelinePolicy, pipelineOwnershipOptions)
 	pipelineSubmit(t, f, input, "fence")
 	old := collabReceive(t, f.sessions)
 	w := findOwnershipWork(t, f.h, "fence")
@@ -103,10 +103,10 @@ func TestPipelineRuntimeOwnershipEpochRequiresReconciliationAndFreshTransform(t 
 	close(input)
 	out := collabReceive(t, f.h.AssignedOutcomes())
 	collabDone(t, f.h.Done())
-	if out.Work.Status != WorkCompleted || len(out.Work.History) != 1 || len(f.team.Ledger().Entries()) != 3 || len(out.Work.Pipeline) > 21 {
+	if out.Work.Status != WorkCompleted || len(out.Work.History) != 1 || len(f.team.Ledger().Entries()) != 3 || len(pipelineRecords(t, f, out.Work.WorkID)) > 21 {
 		t.Fatal(out)
 	}
-	for _, r := range out.Work.Pipeline {
+	for _, r := range pipelineRecords(t, f, out.Work.WorkID) {
 		if r.StageID == "source" && r.Kind == "acceptance" && r.Epoch != 2 {
 			t.Fatal("old epoch accepted", r)
 		}
@@ -115,7 +115,7 @@ func TestPipelineRuntimeOwnershipEpochRequiresReconciliationAndFreshTransform(t 
 
 func TestPipelineRuntimeLivenessExactStageAndPhysicalPing(t *testing.T) {
 	clock, _ := NewManualCollaborationClock(time.Date(2040, 1, 1, 0, 0, 0, 0, time.UTC))
-	f, input := pipelineFixture(t, pipelineLinearFixture(true), true, pipelinePolicy, func(o *CollaborationOptions) { o.WorkLiveness = livenessOptions(clock) })
+	f, input := pipelineFixture(t, pipelineLinearFixture(true), true, pipelinePolicy, func(o *collaborationOptions) { o.WorkLiveness = livenessOptions(clock) })
 	pipelineSubmit(t, f, input, "ping")
 	close(input)
 	source := collabReceive(t, f.sessions)
@@ -181,12 +181,12 @@ func TestPipelineRuntimeLivenessExactStageAndPhysicalPing(t *testing.T) {
 }
 
 func TestPipelineRuntimeStagePolicyRetryReceiptAndConflict(t *testing.T) {
-	f, input := pipelineFixture(t, pipelineLinearFixture(false), true, rejectWorkPolicy, nil)
+	f, input := pipelineFixture(t, pipelineLinearFixture(false), true, rejectPipelinePolicy, nil)
 	pipelineSubmit(t, f, input, "retry-receipt")
 	first := collabReceive(t, f.sessions)
 	close(first.finish)
 	collabReceive(t, f.h.WorkStatusResults())
-	s := assignedSnapshot(t, f)
+	s := pipelineWorkSnapshot(t, f)
 	var id string
 	for _, r := range s.Pipeline {
 		if r.Kind == "output" {

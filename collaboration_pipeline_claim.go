@@ -29,7 +29,7 @@ type pipelineClaimScope struct {
 
 func (h *Collaboration) pipelineCaptureScopeLocked(r *pipelineEvidence, deps []PipelineDependencyInput) error {
 	s := &r.scope
-	s.graph = h.options.Pipeline.Graph
+	s.graph = h.pipeline.Graph
 	s.root = r.work.pipeline
 	s.status = r.work.assigned.row.Status
 	s.deadline = r.work.limitDeadline
@@ -147,8 +147,8 @@ func (h *Collaboration) pipelineScopeFingerprintLocked(r *pipelineEvidence) stri
 	d := sha256.New()
 	s := &r.scope
 	w := r.work
-	fmt.Fprintf(d, "%p/%p/%s/%s/%s;", h.options.Pipeline.Graph, w.pipeline, w.assigned.row.Status, w.limitDeadline, w.assigned.row.Deadline)
-	if h.options.Pipeline.Graph != s.graph || w.pipeline != s.root || w.assigned.row.Status != s.status || !w.limitDeadline.Equal(s.deadline) {
+	fmt.Fprintf(d, "%p/%p/%s/%s/%s;", h.pipeline.Graph, w.pipeline, w.assigned.row.Status, w.limitDeadline, w.assigned.row.Deadline)
+	if h.pipeline.Graph != s.graph || w.pipeline != s.root || w.assigned.row.Status != s.status || !w.limitDeadline.Equal(s.deadline) {
 		fmt.Fprint(d, "changed;")
 	}
 	fmt.Fprintf(d, "root:%s/%q/%x;", s.root.input.Kind, s.root.input.Text, s.root.input.Structured)

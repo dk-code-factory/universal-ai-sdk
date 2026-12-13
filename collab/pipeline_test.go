@@ -23,8 +23,8 @@ func publicPipelineGraph(t *testing.T) *agents.CompiledPipelineGraph {
 	}
 	return g
 }
-func publicPipelinePolicy(_ context.Context, r agents.WorkReport, s agents.AssignedWorkSnapshot) (agents.WorkStatusDecision, error) {
-	d := agents.WorkStatusDecision{Revision: s.Revision}
+func publicPipelinePolicy(_ context.Context, r agents.PipelineWorkReport, s agents.PipelineWorkSnapshot) (agents.PipelineStatusDecision, error) {
+	d := agents.PipelineStatusDecision{Revision: s.Revision}
 	if r.Stage != nil {
 		d.Stage = &agents.PipelineStageDecision{StageID: r.Stage.StageID, AssignmentID: r.Stage.AssignmentID, OutputID: r.Stage.OutputID, Epoch: r.Stage.Epoch, Accept: true, State: agents.PipelineSucceeded}
 	} else if r.Host {
@@ -61,7 +61,7 @@ func TestPipelinePublicPersistentRunAndBothOrders(t *testing.T) {
 				})
 				input := make(chan agents.PipelineWork, 3)
 				b := &backend{sessions: make(chan session, 16), running: map[string]int{}}
-				options := collab.PipelineOptions{Graph: publicPipelineGraph(t), Work: input, Collaboration: agents.CollaborationOptions{Coordinator: &agents.CoordinatorOptions{Decisions: make(chan agents.CoordinatorDecision)}, AssignedWork: &agents.AssignedWorkOptions{StatusPolicy: publicPipelinePolicy}, EventCapacity: 128}}
+				options := collab.PipelineOptions{StatusPolicy: publicPipelinePolicy, Graph: publicPipelineGraph(t), Work: input, Collaboration: agents.CollaborationOptions{Coordinator: &agents.CoordinatorOptions{Decisions: make(chan agents.CoordinatorDecision)}, EventCapacity: 128}}
 				var err error
 				if bounded {
 					p, err = collab.RunPipeline(ctx, collab.RunPipelineOptions{PipelineOptions: options, MaxAdmittedWork: 2, MaxElapsed: 6 * time.Second})

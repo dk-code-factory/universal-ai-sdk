@@ -63,12 +63,12 @@ func TestPipelineOfflineProviderReuseAndLoss(t *testing.T) {
 						t.Fatal(err)
 					}
 					input := make(chan PipelineWork, 2)
-					options := CollaborationOptions{Pipeline: &CollaborationPipelineOptions{Graph: compiled, Work: input}, AssignedWork: &AssignedWorkOptions{StatusPolicy: pipelinePolicy}, Coordinator: &CoordinatorOptions{Decisions: make(chan CoordinatorDecision)}, EventCapacity: 128}
+					options := collaborationOptions{Pipeline: &CollaborationPipelineOptions{Graph: compiled, Work: input, StatusPolicy: pipelinePolicy}, CollaborationOptions: CollaborationOptions{Coordinator: &CoordinatorOptions{Decisions: make(chan CoordinatorDecision)}, EventCapacity: 128}}
 					if mode == "count" {
 						options.Pipeline.MaxAdmittedWork = 1
 						options.Pipeline.MaxElapsed = 5 * time.Second
 					}
-					h, err = NewCollaboration(ctx, options)
+					h, err = newCollaboration(ctx, options)
 					if err != nil {
 						t.Fatal(err)
 					}

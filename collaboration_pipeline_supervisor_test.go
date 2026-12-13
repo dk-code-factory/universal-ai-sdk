@@ -14,10 +14,10 @@ func TestPipelineRuntimeSourceSupervisorPhysicalGate(t *testing.T) {
 	}
 }
 func pipelineSupervisorPhysicalGate(t *testing.T, owned bool) {
-	f, input := pipelineFixture(t, pipelineLinearFixture(false), true, pipelinePolicy, func(o *CollaborationOptions) {
+	f, input := pipelineFixture(t, pipelineLinearFixture(false), true, pipelinePolicy, func(o *collaborationOptions) {
 		o.Coordinator.Decisions = nil
 		if owned {
-			ownershipOptions(o)
+			ownershipOptions(&o.CollaborationOptions)
 		}
 	})
 	ctx, cancel := context.WithCancel(context.Background())
@@ -83,7 +83,7 @@ func pipelineSupervisorPhysicalGate(t *testing.T, owned bool) {
 	}
 	close(source.finish)
 	collabEventually(t, func() bool {
-		for _, r := range assignedSnapshot(t, f).Pipeline {
+		for _, r := range pipelineWorkSnapshot(t, f).Pipeline {
 			if r.StageID == "source" && r.Kind == "acceptance" {
 				return true
 			}

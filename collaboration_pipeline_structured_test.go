@@ -48,13 +48,33 @@ func TestPipelineRuntimeInstalledStructuredContractAndPrecision(t *testing.T) {
 				runtime.KeepAlive(agents)
 			})
 			input := make(chan PipelineWork, 1)
-			h, err = NewCollaboration(ctx, CollaborationOptions{Pipeline: &CollaborationPipelineOptions{Graph: compiled, Work: input}, AssignedWork: &AssignedWorkOptions{StatusPolicy: func(ctx context.Context, r WorkReport, s AssignedWorkSnapshot) (WorkStatusDecision, error) {
+			h, err = NewPipelineCollaboration(ctx, CollaborationOptions{Coordinator: &CoordinatorOptions{Decisions: make(chan CoordinatorDecision)}, EventCapacity: 128}, CollaborationPipelineOptions{Graph: compiled, Work: input, StatusPolicy: func(ctx context.Context, r PipelineWorkReport, s PipelineWorkSnapshot) (PipelineStatusDecision, error) {
 				d, e := pipelinePolicy(ctx, r, s)
 				if r.Stage != nil && r.Stage.Outcome.Err != nil {
 					d.Stage.State = PipelineFailed
 				}
+				// Mutating the policy's copied public projections must not alter
+				// retained native output, stage evidence, or the next typed prompt.
+				if r.Stage != nil {
+					if len(r.Stage.Value.Structured) > 0 {
+						r.Stage.Value.Structured[0] = 'X'
+					}
+					if len(r.Stage.Outcome.Result.Structured) > 0 {
+						r.Stage.Outcome.Result.Structured[0] = 'Y'
+					}
+				}
+				for _, row := range s.StageReports {
+					if row.Stage != nil && len(row.Stage.Outcome.Result.Structured) > 0 {
+						row.Stage.Outcome.Result.Structured[0] = 'Z'
+					}
+				}
+				for _, row := range s.Pipeline {
+					if len(row.Value.Structured) > 0 {
+						row.Value.Structured[0] = 'Z'
+					}
+				}
 				return d, e
-			}}, Coordinator: &CoordinatorOptions{Decisions: make(chan CoordinatorDecision)}, EventCapacity: 128})
+			}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -117,6 +137,20 @@ func TestPipelineRuntimeInstalledStructuredContractAndPrecision(t *testing.T) {
 				prompt := collabReceive(t, targetPrompt)
 				if !strings.Contains(prompt, `9007199254740993`) || !strings.Contains(prompt, `"kind":"structured"`) || len(team.Ledger().Entries()) != 2 || o.Work.Status != WorkCompleted {
 					t.Fatal(prompt, o)
+				}
+				projection := h.PipelineSnapshot()[0]
+				if len(projection.StageReports) != 2 || len(projection.StageReports[0].Stage.Outcome.Result.Structured) == 0 {
+					t.Fatal("missing copied policy attribution", projection)
+				}
+				projection.StageReports[0].Stage.Outcome.Result.Structured[0] = 'X'
+				projection.StageReports[0].Stage.Value.Structured[0] = 'Y'
+				if len(projection.Results) == 0 || projection.Results[0].Stage == nil {
+					t.Fatal("missing scoped receipt", projection)
+				}
+				projection.Results[0].Stage.State = PipelineFailed
+				fresh := h.PipelineSnapshot()[0]
+				if fresh.StageReports[0].Stage.Outcome.Result.Structured[0] == 'X' || fresh.StageReports[0].Stage.Value.Structured[0] == 'Y' || fresh.Results[0].Stage.State != PipelineSucceeded {
+					t.Fatal("public projection aliases immutable evidence", fresh)
 				}
 			} else {
 				select {

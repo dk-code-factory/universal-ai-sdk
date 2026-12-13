@@ -61,10 +61,9 @@ and its complete encoded native prompt must fit the declared finite byte limits.
 ```go
 input := make(chan agents.PipelineWork)
 p, err := collab.NewPipeline(ctx, collab.PipelineOptions{
-    Graph: graph, Work: input,
+    Graph: graph, Work: input, StatusPolicy: hostPolicy,
     Collaboration: agents.CollaborationOptions{
         Coordinator: &agents.CoordinatorOptions{Decisions: decisions},
-        AssignedWork: &agents.AssignedWorkOptions{StatusPolicy: hostPolicy},
     },
 })
 // Handle err. Prepare p.Tools(alias) before Start, then p.Attach(alias, agent).
@@ -72,16 +71,21 @@ p, err := collab.NewPipeline(ctx, collab.PipelineOptions{
 // and Attach each exact borrowed Agent instance.
 ```
 
-Implement `hostPolicy` with application-specific validation. A report with
+Implement `hostPolicy(context.Context, agents.PipelineWorkReport,
+agents.PipelineWorkSnapshot) (agents.PipelineStatusDecision, error)` with
+application-specific validation. A report with
 `Stage != nil` requests a decision about exactly that StageID, AssignmentID, epoch
 and OutputID. Return a matching `PipelineStageDecision`. Successful stage acceptance
 requires `Accept: true`, `State: PipelineSucceeded`, a successful actual native
 outcome and a valid declared output. A host may accept a labeled failure or
-cancellation for an appropriate settled-edge policy; the genuine Outcome/error
-stays attached. A native answer, completion tool, stop-discussion tool or supervisor
+cancellation for an appropriate settled-edge policy. Callback dependencies retain
+only the validated declared payload; invalid native payloads have `Outcome: nil`
+and `ValueError != nil`, while their source/task identity and failed/cancelled state
+remain exact. Privileged assignment history and stage reports retain the genuine
+raw Outcome/error for recovery. A native answer, completion tool, stop-discussion tool or supervisor
 suggestion does not accept a stage or set root status.
 
-Stage decisions and `WorkStatusDecision.Status` are mutually exclusive. After all
+Stage decisions and `PipelineStatusDecision.Status` are mutually exclusive. After all
 stage dispositions become available the SDK requests one host final policy decision.
 The host must inspect the graph evidence and return an authoritative root status.
 There is no default success policy. A refused or stale decision retains its finite
@@ -94,7 +98,9 @@ transform. Host root proposals use the existing common APIs.
 the original common channels/engine. No output is read for the caller and no input
 is forwarded through a hidden channel. The caller drains the ports it needs and
 owns input/control closure. The SDK owns and closes its output ports once all
-actual writers return. `Snapshot` retains copied recovery history when a bounded
+actual writers return. `PipelineSnapshot` adds copied graph records, `StageReports`
+and exact `RouteTargets` to the unchanged assigned-work view. `Snapshot` retains
+raw native recovery history when a bounded
 output fills and the common engine stops.
 
 ## Dependencies, branches and joins

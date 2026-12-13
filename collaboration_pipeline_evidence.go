@@ -66,7 +66,7 @@ func (h *Collaboration) pipelineAppendLocked(w *collaborationWork, a *assignedAs
 		capacity.terminal[a.pipelineStage] = true
 	}
 	w.recipeRevision++
-	r := &pipelineEvidence{work: w, assignment: a, row: PipelineRecord{ID: newID(), WorkID: w.row.WorkID, StageID: h.options.Pipeline.Graph.graph.Stages[a.pipelineStage].ID, AssignmentID: a.row.AssignmentID, Epoch: a.row.Epoch, Revision: w.recipeRevision, Kind: kind, State: state}}
+	r := &pipelineEvidence{work: w, assignment: a, row: PipelineRecord{ID: newID(), WorkID: w.row.WorkID, StageID: h.pipeline.Graph.graph.Stages[a.pipelineStage].ID, AssignmentID: a.row.AssignmentID, Epoch: a.row.Epoch, Revision: w.recipeRevision, Kind: kind, State: state}}
 	h.coordinator.pipeline = append(h.coordinator.pipeline, r)
 	return r
 }
@@ -78,7 +78,7 @@ func (h *Collaboration) pipelineClaimLocked(w *collaborationWork, a *assignedAss
 		h.assignedCancelLocked(w, ErrWorkLimit)
 		return nil
 	}
-	if h.callbackActive >= h.options.Pipeline.Graph.graph.Limits.MaxWorkers {
+	if h.callbackActive >= h.pipeline.Graph.graph.Limits.MaxWorkers {
 		return nil
 	}
 	r := h.pipelineAppendLocked(w, a, kind, "claimed")
@@ -91,7 +91,7 @@ func (h *Collaboration) pipelineClaimLocked(w *collaborationWork, a *assignedAss
 	w.callbacks++
 	r.pending = true
 	r.deadlineContext, r.cancel = context.WithCancelCause(w.context)
-	r.deadline = h.policyNow().Add(h.options.Pipeline.Graph.graph.Limits.CallbackTimeout)
+	r.deadline = h.policyNow().Add(h.pipeline.Graph.graph.Limits.CallbackTimeout)
 	if w.limitDeadline.Before(r.deadline) {
 		r.deadline = w.limitDeadline
 	}
@@ -102,7 +102,7 @@ func (h *Collaboration) pipelineClaimLocked(w *collaborationWork, a *assignedAss
 		r.row.Err = err
 		h.callbackActive--
 		w.callbacks--
-		s := h.options.Pipeline.Graph.graph.Stages[a.pipelineStage]
+		s := h.pipeline.Graph.graph.Stages[a.pipelineStage]
 		policy := PipelineCancelWork
 		if kind == "branch" {
 			policy = s.Branch.OnError
@@ -217,7 +217,7 @@ func (h *Collaboration) pipelineOutputLocked(w *collaborationWork, a *assignedAs
 	if r == nil {
 		return nil
 	}
-	g := h.options.Pipeline.Graph
+	g := h.pipeline.Graph
 	s := g.graph.Stages[a.pipelineStage]
 	value := PipelineValue{Kind: s.Output.Kind}
 	if value.Kind == PipelineText {
@@ -229,25 +229,11 @@ func (h *Collaboration) pipelineOutputLocked(w *collaborationWork, a *assignedAs
 	return r
 }
 
-func copyPipelineReports(in []WorkReport) []WorkReport {
-	out := append([]WorkReport(nil), in...)
-	for i := range out {
-		if in[i].Stage != nil {
-			s := *in[i].Stage
-			s.Value = copyPipelineValue(s.Value)
-			s.Outcome.Result = copyResult(s.Outcome.Result)
-			out[i].Stage = &s
-		}
-	}
-	return out
-}
+func copyPipelineReports(in []WorkReport) []WorkReport { return append([]WorkReport(nil), in...) }
 func copyPipelineStatusResults(in []WorkStatusResult) []WorkStatusResult {
 	out := append([]WorkStatusResult(nil), in...)
 	for i := range out {
-		if in[i].Decision.Stage != nil {
-			v := *in[i].Decision.Stage
-			out[i].Decision.Stage = &v
-		}
+		out[i].Stage = copyPipelineStageDecision(out[i].Stage)
 	}
 	return out
 }
