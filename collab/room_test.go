@@ -339,7 +339,9 @@ func TestRoomPublicLifetimeParity(t *testing.T) {
 					go func() { _ = f.room.Close(); close(closed) }()
 					done(t, closed)
 				case "external":
-					if err := f.agents[0].Close(); err != nil {
+					closed := make(chan error, 1)
+					go func() { closed <- f.agents[0].Close() }()
+					if err := receive(t, closed); err != nil {
 						t.Fatal(err)
 					}
 				case "context":
@@ -436,21 +438,41 @@ func TestRoomPublicCallbackSettlement(t *testing.T) {
 }
 
 func TestRoomPublicConfiguration(t *testing.T) {
-	ctx := context.Background()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	retain := func(r *collab.Room) {
+		if r == nil {
+			return
+		}
+		t.Cleanup(func() {
+			cancel()
+			closed := make(chan struct{})
+			go func() { _ = r.Close(); close(closed) }()
+			select {
+			case <-closed:
+			case <-time.After(3 * time.Second):
+				t.Error("configuration cleanup deadline")
+			}
+			runtime.KeepAlive(r)
+		})
+	}
 	required := []collab.ParticipantRequirement{{Participant: "a"}}
 	for _, o := range []collab.RunRoomOptions{{RoomOptions: collab.RoomOptions{Required: required}}, {RoomOptions: collab.RoomOptions{Required: required}, MaxAdmittedWork: 1}, {RoomOptions: collab.RoomOptions{Required: required}, MaxElapsed: time.Second}, {RoomOptions: collab.RoomOptions{Required: required}, MaxAdmittedWork: -1, MaxElapsed: time.Second}} {
-		if r, e := collab.RunRoom(ctx, o); e == nil {
-			_ = r.Close()
+		r, e := collab.RunRoom(ctx, o)
+		retain(r)
+		if e == nil {
 			t.Fatal("invalid bounded options")
 		}
 	}
 	for _, c := range []agents.CollaborationOptions{{Work: make(chan agents.Work)}, {Control: make(chan agents.CollaborationControl)}, {AssignedWork: &agents.AssignedWorkOptions{Work: make(chan agents.AssignedWork)}}, {Room: &agents.CollaborationRoomOptions{Required: required}}} {
-		if r, e := collab.NewRoom(ctx, collab.RoomOptions{Required: required, Collaboration: c}); e == nil {
-			_ = r.Close()
+		r, e := collab.NewRoom(ctx, collab.RoomOptions{Required: required, Collaboration: c})
+		retain(r)
+		if e == nil {
 			t.Fatal("duplicate input/profile owner")
 		}
 	}
 	r, e := collab.NewRoom(ctx, collab.RoomOptions{Required: required})
+	retain(r)
 	if e != nil {
 		t.Fatal(e)
 	}

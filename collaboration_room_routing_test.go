@@ -117,7 +117,9 @@ func TestRoomDelayedDecisionUsesCurrentCommonRevisions(t *testing.T) {
 			case "policy":
 				err = f.h.SetParticipantPolicy(ParticipantOptions{})
 			case "membership":
-				err = f.agents[1].Close()
+				closed := make(chan error, 1)
+				go func() { closed <- f.agents[1].Close() }()
+				err = collabReceive(t, closed)
 			}
 			if err != nil {
 				t.Fatal(err)
