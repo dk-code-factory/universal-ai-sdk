@@ -992,13 +992,9 @@ func TestWorkOwnershipBoundsCopiesAndUnresolvedShutdown(t *testing.T) {
 	if f.h.Snapshot().WorkOwnership.Dependencies[0].Prerequisite != "forward" {
 		t.Fatal("snapshot aliases graph")
 	}
-	// Dependencies are immutable once the prerequisite activates.
+	// Activate the prerequisite before testing uncertain shutdown.
 	admitOwnershipWork(t, f, ownershipWork("forward", "a"))
 	old := collabReceive(t, f.sessions)
-	_, graphErr := f.h.ApplyWorkTransaction(context.Background(), WorkTransaction{ID: "activated-graph-immutable", Revision: f.h.Snapshot().WorkOwnership.Revision, Dependencies: []WorkDependency{{Dependent: "forward", Prerequisite: "later"}}})
-	if !errors.Is(graphErr, ErrWorkDependency) || len(f.h.Snapshot().WorkOwnership.Dependencies) != 1 {
-		t.Fatal(graphErr)
-	}
 
 	w := findOwnershipWork(t, f.h, "forward")
 	applyOwnership(t, f.h, "uncertain-close", ownershipChange(w, "reassign", "b"))
@@ -1015,6 +1011,35 @@ func TestWorkOwnershipBoundsCopiesAndUnresolvedShutdown(t *testing.T) {
 	snapshot.WorkOwnership.Fences[0].TaskIDs[0] = "changed"
 	if f.h.Snapshot().WorkOwnership.Fences[0].TaskIDs[0] != old.request.TaskID {
 		t.Fatal("snapshot aliases fence")
+	}
+}
+
+func TestWorkOwnershipActivatedDependenciesRejectWithSpareCapacity(t *testing.T) {
+	for _, prebound := range []bool{false, true} {
+		t.Run(fmt.Sprint(prebound), func(t *testing.T) {
+			f := newAssignedFixture(t, prebound, 1, rejectWorkPolicy, func(o *CollaborationOptions) {
+				ownershipOptions(o)
+				o.WorkOwnership.MaxEdges = 2
+			})
+			d := ownershipWork("dependent", "a")
+			d.Dependencies = []WorkDependency{{Prerequisite: "forward"}}
+			admitOwnershipWork(t, f, d)
+			admitOwnershipWork(t, f, ownershipWork("forward", "a"))
+			old := collabReceive(t, f.sessions)
+			snapshot := f.h.Snapshot()
+			if len(snapshot.WorkOwnership.Dependencies) != 1 || snapshot.Delivery.Work[1].Phase != "active" || old.request.WorkID != "forward" {
+				t.Fatal(snapshot.Delivery, snapshot.WorkOwnership)
+			}
+			tx := WorkTransaction{ID: "active-with-spare-capacity", Revision: snapshot.WorkOwnership.Revision, Dependencies: []WorkDependency{{Dependent: "forward", Prerequisite: "later"}}}
+			if result, err := f.h.ApplyWorkTransaction(context.Background(), tx); result.Applied || !errors.Is(err, ErrWorkDependency) || len(f.h.Snapshot().WorkOwnership.Dependencies) != 1 {
+				t.Fatal("active dependency mutation was not rejected by phase", result, err)
+			}
+			// The spare edge really is usable for an unactivated dependent.
+			tx = WorkTransaction{ID: "spare-capacity-is-real", Revision: f.h.Snapshot().WorkOwnership.Revision, Dependencies: []WorkDependency{{Dependent: "future", Prerequisite: "later"}}}
+			if result, err := f.h.ApplyWorkTransaction(context.Background(), tx); err != nil || !result.Applied || len(f.h.Snapshot().WorkOwnership.Dependencies) != 2 {
+				t.Fatal(result, err)
+			}
+		})
 	}
 }
 

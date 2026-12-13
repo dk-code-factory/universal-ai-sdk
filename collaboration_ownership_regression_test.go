@@ -780,3 +780,176 @@ func TestWorkOwnershipClaimedSubmissionDefinitiveQueueRejection(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkOwnershipRetainedCallbackReturnInvalidatesUnrelatedValidator(t *testing.T) {
+	for _, prebound := range []bool{false, true} {
+		for _, owner := range []string{"c3", "w4"} {
+			for _, authority := range []string{"direct", "c3"} {
+				t.Run(fmt.Sprintf("prebound=%t/owner=%s/authority=%s", prebound, owner, authority), func(t *testing.T) {
+					oldEntered, oldRelease := make(chan struct{}), make(chan struct{})
+					probeEntered, probeRelease := make(chan struct{}), make(chan struct{})
+					var oldOnce, probeOnce sync.Once
+					clock := newCoordinatorClock()
+					var f *assignedFixture
+					f, _ = newOwnershipRegressionFixture(t, prebound, []string{"a", "b", "c"}, CollaborationOperation{}, func(o *CollaborationOptions) {
+						o.AssignedWork.StatusPolicy = rejectWorkPolicy
+						o.WorkOwnership.Validate = func(_ context.Context, tx WorkTransaction, s WorkOwnershipSnapshot) error {
+							if tx.ID == "probe" {
+								if len(s.Fences) != 1 || s.Fences[0].PhysicalSettled {
+									return ErrUnavailable
+								}
+								close(probeEntered)
+								<-probeRelease
+							}
+							return nil
+						}
+						o.Coordinator.Clock = clock
+						o.Coordinator.ValidateGrants = func(_ context.Context, _ CoordinatorRequest, d CoordinatorDecision) error {
+							if d.ID == "old-slow" {
+								close(oldEntered)
+								<-oldRelease
+							}
+							if d.ID == "probe" {
+								s := f.h.Snapshot().WorkOwnership
+								if len(s.Fences) != 1 || s.Fences[0].PhysicalSettled {
+									return ErrUnavailable
+								}
+								close(probeEntered)
+								<-probeRelease
+							}
+							return nil
+						}
+						if owner == "w4" {
+							o.WorkLiveness = livenessOptions(clock)
+							o.WorkLiveness.Handler = func(context.Context, WorkEscalation) error {
+								close(oldEntered)
+								<-oldRelease
+								return nil
+							}
+						}
+					})
+					t.Cleanup(func() {
+						oldOnce.Do(func() { close(oldRelease) })
+						probeOnce.Do(func() { close(probeRelease) })
+					})
+					admitOwnershipWork(t, f, ownershipWork("retired", "a"))
+					old := collabReceive(t, f.sessions)
+					if _, err := assignedReport(t, old, "progress", "actual-old-report"); err != nil {
+						t.Fatal(err)
+					}
+					collabReceive(t, f.h.WorkStatusResults())
+					var oldDecision CoordinatorDecision
+					var ping collaborationToolSession
+					if owner == "c3" {
+						effects := CoordinatorEffects{Grants: []CoordinatorGrant{{Participant: "b", Operations: []string{"work"}}}}
+						if _, err := assignedTool(t, old, "coordinate", map[string]any{"action": "state", "key": "old-route", "effects": effects}); err != nil {
+							t.Fatal(err)
+						}
+						req := collabReceive(t, f.h.CoordinatorRequests())
+						oldDecision = coordinatorDecisionFor(req, "old-slow", "update")
+						oldDecision.Effects = effects
+						f.h.coordinatorDecision(oldDecision)
+						waitOwnershipSignal(t, oldEntered)
+						finishPeerSession(old)
+					} else {
+						finishPeerSession(old)
+						collabEventually(t, func() bool { return findOwnershipWork(t, f.h, "retired").Assignments[0].Outcome != nil })
+						livenessTick(f.h, clock, 100*time.Millisecond)
+						ping = collabReceive(t, f.sessions)
+						livenessTick(f.h, clock, 50*time.Millisecond)
+						waitOwnershipSignal(t, oldEntered)
+					}
+					w := findOwnershipWork(t, f.h, "retired")
+					applyOwnership(t, f.h, "retire-callback-source", ownershipChange(w, "reassign", "b"))
+					if owner == "w4" {
+						finishPeerSession(ping)
+					}
+					collabEventually(t, func() bool {
+						f.h.mu.Lock()
+						defer f.h.mu.Unlock()
+						work := f.h.byID["retired"]
+						return work.nativeActive == 0 && work.peerActive == 0 && work.supervisorActive == 0 && work.callbacks == 0 && work.assigned.workers == 0 && work.assigned.retired[0].row.Outcome != nil
+					})
+					w = findOwnershipWork(t, f.h, w.WorkID)
+					if w.Status != WorkPending || w.Settled || len(w.Reports) != 1 || w.History[0].TaskID != old.request.TaskID || f.h.Snapshot().WorkOwnership.Fences[0].PhysicalSettled {
+						t.Fatal("actual retired callback was not the retained physical owner", w)
+					}
+					// All old native/route/report owners have actually returned. Only
+					// the held C3 validation or W4 handler can release this fence.
+					entries := f.team.Ledger().Entries()
+					wantRows := 1
+					if owner == "w4" {
+						wantRows++
+					}
+					if len(entries) != wantRows || entries[0].TaskID != old.request.TaskID || !reflect.DeepEqual(entries[0], w.History[0].Outcome.Result.Cost) {
+						t.Fatal(entries, w.History)
+					}
+					effects := CoordinatorEffects{Dependencies: []WorkDependency{{Dependent: "future", Prerequisite: "missing"}}}
+					result := make(chan error, 1)
+					var request CoordinatorRequest
+					var source collaborationToolSession
+					if authority == "c3" {
+						admitOwnershipWork(t, f, ownershipWork("other-source", "c"))
+						source = collabReceive(t, f.sessions)
+						if _, err := assignedTool(t, source, "coordinate", map[string]any{"action": "state", "key": "other-route", "effects": effects}); err != nil {
+							t.Fatal(err)
+						}
+						request = collabReceive(t, f.h.CoordinatorRequests())
+						d := coordinatorDecisionFor(request, "probe", "update")
+						d.Effects = effects
+						f.h.coordinatorDecision(d)
+					} else {
+						tx := WorkTransaction{ID: "probe", Revision: f.h.Snapshot().WorkOwnership.Revision, Dependencies: effects.Dependencies}
+						go func() { _, err := f.h.ApplyWorkTransaction(context.Background(), tx); result <- err }()
+					}
+					waitOwnershipSignal(t, probeEntered)
+					before := f.h.Snapshot().WorkOwnership.Revision
+					oldOnce.Do(func() { close(oldRelease) })
+					if owner == "c3" {
+						if r := coordinatorResultFor(t, f.h, oldDecision.ID); r.Applied || r.Err == nil {
+							t.Fatal("retired source callback committed", r)
+						}
+					}
+					collabEventually(t, func() bool { return f.h.Snapshot().WorkOwnership.Fences[0].PhysicalSettled })
+					after := f.h.Snapshot().WorkOwnership.Revision
+					if before.Peer != after.Peer || before.State != after.State || findOwnershipWork(t, f.h, w.WorkID).Revision != w.Revision || len(f.team.Ledger().Entries()) != wantRows {
+						t.Fatal("callback-return isolation changed another authority", before, after)
+					}
+					probeOnce.Do(func() { close(probeRelease) })
+					if authority == "c3" {
+						r := coordinatorResultFor(t, f.h, "probe")
+						if r.Applied || r.Err == nil {
+							t.Fatal("stale callback validation committed graph", r)
+						}
+					} else if err := collabReceive(t, result); !errors.Is(err, ErrWorkOwnership) {
+						t.Fatal("stale callback validation committed graph", err)
+					}
+					if before.Work == after.Work || len(f.h.Snapshot().WorkOwnership.Dependencies) != 0 {
+						t.Fatal("callback return did not invalidate the exact physical read set", before, after)
+					}
+					// Fresh unchanged validation must succeed, including C3's own
+					// active-route reservation. No lifecycle change may self-revoke it.
+					if authority == "c3" {
+						d := coordinatorDecisionFor(request, "fresh-probe", "update")
+						d.Revision = f.h.Snapshot().Coordinator.Revision
+						d.Effects = effects
+						f.h.coordinatorDecision(d)
+						if r := coordinatorResultFor(t, f.h, d.ID); !r.Applied || r.Err != nil {
+							t.Fatal("own validation reservation invalidated fresh decision", r)
+						}
+						finishPeerSession(source)
+					} else {
+						tx := WorkTransaction{ID: "fresh-probe", Revision: f.h.Snapshot().WorkOwnership.Revision, Dependencies: effects.Dependencies}
+						if r, err := f.h.ApplyWorkTransaction(context.Background(), tx); err != nil || !r.Applied {
+							t.Fatal(r, err)
+						}
+					}
+					if len(f.h.Snapshot().WorkOwnership.Dependencies) != 1 {
+						t.Fatal("fresh graph was not committed")
+					}
+					assertNoOwnershipSession(t, f)
+				})
+			}
+		}
+	}
+}

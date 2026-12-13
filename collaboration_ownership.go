@@ -333,6 +333,31 @@ func (h *Collaboration) workReadSetLocked() string {
 			}
 		}
 	}
+	if h.coordinator != nil {
+		for _, r := range h.coordinator.records {
+			// A current route already owns its physical delivery. Its validator
+			// reservation must not invalidate that same decision. Once retired,
+			// callback return is an independent retained settlement dependency.
+			if r.route.terminal || (r.route.assignment != nil && r.route.assignment.retired) {
+				fmt.Fprintf(digest, "c3:%q/%t/%d;", r.row.Request.ID, r.validating, len(r.row.Decisions))
+			}
+		}
+	}
+	if h.liveness != nil {
+		for _, r := range h.liveness.rows {
+			fmt.Fprintf(digest, "w4:%q/%q/%d/%d/%d;", r.row.WorkID, r.row.AssignmentID, r.row.Epoch, len(r.row.Pings), len(r.row.Escalations))
+			if p := r.physical; p != nil {
+				fmt.Fprintf(digest, "ping:%d/%d/%d;", p.index, p.generation, p.acceptance.Load())
+			} else {
+				fmt.Fprint(digest, "ping:none;")
+			}
+			if e := r.escalation; e != nil {
+				fmt.Fprintf(digest, "handler:%d/%d/%t;", e.index, e.generation, e.returned)
+			} else {
+				fmt.Fprint(digest, "handler:none;")
+			}
+		}
+	}
 	for _, e := range h.ownership.effects {
 		fmt.Fprintf(digest, "%q/%q/%t;", e.row.ID, e.row.State, e.row.Settled)
 	}

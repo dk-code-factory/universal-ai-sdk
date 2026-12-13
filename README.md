@@ -1383,7 +1383,8 @@ transactions require `WorkOwnershipOptions.Validate`; absence denies them. The
 validator receives copied input outside SDK locks and must honor cancellation.
 The SDK rechecks its complete room, membership, grant, graph, work, delivery,
 report, and effect read set before committing, including admission and return of
-unwrapped host callbacks. Fixed SDK protocol helpers hand their requests to the
+unwrapped host callbacks, retained coordinator validators, and physical liveness
+callbacks. Fixed SDK protocol helpers hand their requests to the
 existing policy and routing owners under the same registry lock. Identical
 completed retries return the original receipt; conflicting payloads and stale revisions fail without
 partial effects. In-flight identical retries return a conflict until the original
