@@ -296,6 +296,13 @@ func TestCollaborationSpendingSupervisorLedgerRecoveryAndFailure(t *testing.T) {
 	peerPropose(t, source, "root", "b")
 	finishPeerSession(source)
 	call = collabReceive(t, second.calls)
+	// Native capacity is released before Ledger.Record. Keep the supervisor call
+	// held, but wait for the source's actual task/accounting result before closing
+	// their shared file; successful completion includes the source append and Sync.
+	sourceOutcome := collabReceive(t, second.h.Outcomes())
+	if sourceOutcome.WorkID != "failed-persistence" || sourceOutcome.Outcome.Err != nil || sourceOutcome.Outcome.Result.TaskID != source.request.TaskID || sourceOutcome.Outcome.Result.Cost.Status != "completed" {
+		t.Fatal("source accounting did not complete before failure injection", sourceOutcome)
+	}
 	// The real file fails during the controller's actual Record, after native
 	// invocation. No fake current task or monetary entry is inserted by the test.
 	if err := reopened.file.Close(); err != nil {
@@ -338,7 +345,7 @@ func TestCollaborationSpendingSupervisorLedgerRecoveryAndFailure(t *testing.T) {
 	t.Cleanup(func() { _ = disk.Close() })
 	// The successful participant append is durable; the failed supervisor append
 	// exists only in memory. Reading history never claims lost disk data recovered.
-	if len(disk.Entries()) != 5 || !reflect.DeepEqual(expected, disk.Entries()[:4]) {
+	if len(disk.Entries()) != 5 || !reflect.DeepEqual(expected, disk.Entries()[:4]) || !reflect.DeepEqual(sourceOutcome.Outcome.Result.Cost, disk.Entries()[4]) {
 		t.Fatal("failed append corrupted previously durable history", disk.Entries())
 	}
 	if s := disk.SummaryFor(SpendingFilter{RunID: second.team.RunID()}); s.Tasks != 1 || s.KnownReportedUSD != 0 {
