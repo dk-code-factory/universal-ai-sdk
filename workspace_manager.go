@@ -95,7 +95,7 @@ func (m *LocalWorkspaceManager) Create(ctx context.Context, request WorkspaceReq
 		}
 		root = filepath.Join(temporary, fmt.Sprintf("universal-ai-sdk-workspaces-%d", os.Getuid()))
 	}
-	root, err := filepath.Abs(root)
+	root, err := localWorkspaceRoot(root)
 	if err != nil {
 		return nil, err
 	}
@@ -149,6 +149,41 @@ func (m *LocalWorkspaceManager) Create(ctx context.Context, request WorkspaceReq
 		err = ctx.Err()
 	}
 	return w, err
+}
+
+// Check the original spelling before normalization can erase symlink/.. pairs.
+// Missing components are allowed because this manager creates its own root.
+func localWorkspaceRoot(path string) (string, error) {
+	if !filepath.IsAbs(path) {
+		cwd, err := os.Getwd()
+		if err != nil {
+			return "", err
+		}
+		path = cwd + string(os.PathSeparator) + path
+	}
+	volume := filepath.VolumeName(path)
+	walked := volume + string(os.PathSeparator)
+	for _, component := range strings.Split(filepath.ToSlash(path[len(volume):]), "/") {
+		switch component {
+		case "", ".":
+			continue
+		case "..":
+			walked = filepath.Dir(walked)
+			continue
+		}
+		walked = filepath.Join(walked, component)
+		info, err := os.Lstat(walked)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			return "", typed(ErrOwnershipConflict, "workspace root must contain only plain directories")
+		}
+	}
+	return filepath.Clean(path), nil
 }
 
 // Validate the existing ancestor before creating children, so rejected symlink

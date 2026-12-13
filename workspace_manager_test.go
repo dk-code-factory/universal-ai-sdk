@@ -735,3 +735,31 @@ func TestManagedWorkspaceRejectsReplacedContainerAndSymlinkRoot(t *testing.T) {
 	}
 	assertWorkspaceExists(t, filepath.Join(root, "child"), false)
 }
+
+func TestManagedWorkspaceRejectsSymlinkBeforeParentTraversal(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	base, target := workspaceTempDir(t), workspaceTempDir(t)
+	nested := filepath.Join(target, "nested")
+	if err := os.Mkdir(nested, 0700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(base, "link")
+	if err := os.Symlink(nested, link); err != nil {
+		t.Fatal(err)
+	}
+	// Construct without filepath.Join, which would erase the parent traversal.
+	raw := link + string(os.PathSeparator) + ".." + string(os.PathSeparator) + "allocation"
+	w, err := (&LocalWorkspaceManager{Root: raw}).Create(ctx, WorkspaceRequest{})
+	if w != nil {
+		if cleanupErr := managedClose(t, ctx, func() error { return w.Cleanup(ctx) }); cleanupErr != nil {
+			t.Error(cleanupErr)
+		}
+	}
+	if !errors.Is(err, ErrOwnershipConflict) {
+		t.Fatal("symlink before parent traversal was accepted", err)
+	}
+	assertWorkspaceExists(t, filepath.Join(base, "allocation"), false)
+	assertWorkspaceExists(t, filepath.Join(target, "allocation"), false)
+}
