@@ -648,7 +648,22 @@ func TestConnectionExplicitEpochContinuationKeepsOriginalRoot(t *testing.T) {
 			}
 			finishPeerSession(author)
 			finishPeerSession(ss["b"])
-			collabEventually(t, func() bool { return f.h.Snapshot().Limits.InFlight == 0 })
+			// Physical completion wakes assignment and peer recorders. Wait for
+			// their revisions too before submitting a revision-bound host report.
+			collabEventually(t, func() bool {
+				f.h.mu.Lock()
+				defer f.h.mu.Unlock()
+				w := f.h.byID["continue"]
+				if w.nativeActive != 0 || w.peerActive != 0 {
+					return false
+				}
+				for _, a := range allWorkAssignments(w) {
+					if a.row.Outcome == nil {
+						return false
+					}
+				}
+				return true
+			})
 			now := roomStatus(t, f, "continue")
 			if !reflect.DeepEqual(historical, f.h.Snapshot().Coordinator.Records[0]) || !now.Deadline.Equal(before.Deadline) || now.ReviewRevise.Revisions != 1 || len(now.History) != 1 || now.History[0].TaskID != ss["a"].request.TaskID || len(f.h.Snapshot().Limits.Work[0].Roots) != 1 || len(f.h.Snapshot().Limits.Work[0].Roots[0].Repairs) != 1 {
 				t.Fatal(now)

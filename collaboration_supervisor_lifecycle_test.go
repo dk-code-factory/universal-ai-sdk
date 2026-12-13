@@ -186,6 +186,9 @@ func TestSupervisorInjectedClockQueueTurnAndRootDeadlines(t *testing.T) {
 				call := collabReceive(t, f.calls)
 				if mode == "root" {
 					clock.Advance(6 * time.Second)
+					// Observe expiry before releasing the model response. Advancing
+					// the clock alone does not schedule its cancellation observer.
+					collabDone(t, call.ctx.Done())
 					supervisorSend(call, supervisorReplyFor(call, "accept"))
 				} else {
 					clock.Advance(time.Second)
