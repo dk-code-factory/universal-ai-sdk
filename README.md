@@ -325,9 +325,11 @@ A collaboration filter does not assign an identity to an old unlabelled row.
 
 ### Workspace isolation and cleanup
 
-Use `PrepareWorkspace` with `CallerWorkspace` to bind a caller-prepared directory before agent startup. Resource ownership is independent of agent ownership: closing or replacing an agent never implicitly cleans its workspace. Explicit `PreserveWorkspace` and `RemoveCleanWorkspace` policies retain caller directories, modified worktrees, and uncertain leftovers. `Snapshot` keeps ownership, paths, and failures inspectable.
+Each agent instance without an explicit `AgentConfig.Directory` automatically receives a private, empty workspace. `agent.Directory()` exposes its path. `agent.Close()` removes it after backend shutdown; `team.Close()` cleans remaining agents. Save wanted output before closing: automatic cleanup discards owned files and uncommitted changes. An explicit `Directory` stays caller-owned and is never automatically deleted.
 
-Native isolation requires an optional backend contract with verified capability, creation receipts, and host-controlled cleanup. The pinned shared adapters currently reject native isolation; their ordinary working-directory options do not imply worktree creation. See [workspace ownership, usage, and provider limits](sdks/workspaces.md).
+Set `Options.WorkspaceManager` once to use `&agents.LocalWorkspaceManager{Root: "/workspaces", SourceDirectory: "/repos/project"}` for detached Git worktrees at source HEAD, or supply your own implementation of `WorkspaceManager` and `ManagedWorkspace`. The default root is a per-user directory under `os.TempDir()`. `Preserve: true` keeps local workspaces for inspection. Local allocation works with all bundled providers and recovers abandoned allocations on the next creation under the same root, while skipping live leases.
+
+`PrepareWorkspace` remains available for caller-managed resources with explicit cleanup policies. Its optional provider-native creation contract is separate from automatic local allocation. Directory assignment is not an OS sandbox. See [workspace ownership, custom managers, and cleanup](sdks/workspaces.md).
 
 ### Borrow agents through collaboration channels
 

@@ -224,7 +224,7 @@ func (r *SDKRuntime) startAgent(ctx context.Context, request Request, source str
 		n.conversation = id[:8] + "-" + id[8:12] + "-4" + id[13:16] + "-a" + id[17:20] + "-" + id[20:]
 		args = append(args, "--resume", source, "--fork-session", "--session-id", n.conversation)
 	}
-	n.conn, err = openConnection(executable, args, env, request.Agent.Directory, request.Agent.Provider != Claude, r.MaxEventBytes, n.callback)
+	n.conn, err = openConnection(executable, args, env, request.Agent.Directory, request.Agent.Provider != Claude, r.MaxEventBytes, n.callback, request.Agent.workspaceLease)
 	if err != nil {
 		endpoint.close()
 		return err

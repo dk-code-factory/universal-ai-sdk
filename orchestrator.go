@@ -23,6 +23,7 @@ type Orchestrator struct {
 	configs     map[string]AgentConfig
 	outputs     map[string]*outputValidator
 	backend     Backend
+	workspaces  WorkspaceManager
 	work        *workload
 	prices      PriceBook
 	ledger      *Ledger
@@ -36,6 +37,7 @@ type Orchestrator struct {
 	closeOnce   sync.Once
 	closeDone   chan struct{}
 	closeErr    error
+	releaseErr  error
 }
 
 // Agent owns a conversation. Keep it alive while using its task handles.
@@ -91,6 +93,8 @@ type controller struct {
 	children           controllerChildren
 	forkReserved       bool
 	lineage            ForkLineage
+	workspace          ManagedWorkspace
+	backendInitialized bool
 }
 
 func New(options Options) (*Orchestrator, error) {
@@ -131,6 +135,10 @@ func New(options Options) (*Orchestrator, error) {
 		work: newWorkload(options.QueueCapacity, options.Concurrency, options.ProviderConcurrency), prices: clone(options.Prices), ledger: options.Ledger,
 		onEvent: options.OnEvent, runID: newID(), controllers: make(map[string]*controller), wrappers: make(map[string]*controller), closeDone: make(chan struct{})}
 	o.work.spending = spending
+	o.workspaces = options.WorkspaceManager
+	if o.workspaces == nil {
+		o.workspaces = &LocalWorkspaceManager{}
+	}
 	_, nativeBackend := options.Backend.(*SDKRuntime)
 	for name, config := range options.Agents {
 		if strings.TrimSpace(name) == "" {
@@ -261,8 +269,25 @@ func (o *Orchestrator) startInstance(ctx context.Context, name, id string, linea
 	initCtx, initCancel := context.WithCancel(ctx)
 	stop := context.AfterFunc(life, initCancel)
 	var err error
-	err = c.prepareCollaborationTools()
+	if c.config.Directory == "" {
+		c.workspace, err = o.workspaces.Create(initCtx, WorkspaceRequest{
+			RunID: o.runID, AgentID: c.id, Agent: name, Provider: c.config.Provider, ForkLineage: lineage,
+		})
+		if err == nil && c.workspace == nil {
+			err = typed(ErrUnavailable, "workspace manager returned no workspace")
+		}
+		if err == nil {
+			c.config.Directory, _, err = workspaceDirectory(c.workspace.Directory())
+			if local, ok := c.workspace.(*localWorkspace); ok {
+				c.config.workspaceLease = local.lease
+			}
+		}
+	}
 	if err == nil {
+		err = c.prepareCollaborationTools()
+	}
+	if err == nil {
+		c.backendInitialized = true
 		err = initialize(initCtx, Request{AgentID: c.id, Agent: copyConfig(c.config)})
 	}
 	if err == nil {
@@ -281,6 +306,9 @@ func (o *Orchestrator) startInstance(ctx context.Context, name, id string, linea
 		c.release()
 		if err == nil {
 			err = ErrClosed
+		}
+		if c.closeErr != nil {
+			err = errors.Join(err, c.closeErr)
 		}
 		return nil, err
 	}
@@ -473,6 +501,12 @@ func (a *Agent) Close() error {
 	return a.c.closeErr
 }
 
+// Directory returns this instance's working directory, including after Close.
+func (a *Agent) Directory() string {
+	defer runtime.KeepAlive(a)
+	return a.c.config.Directory
+}
+
 func (c *controller) shutdown() {
 	c.mu.Lock()
 	c.closed = true
@@ -498,11 +532,11 @@ func (c *controller) release() {
 	c.retiring.Wait()
 	c.endChildObservation() // Fallback for backends without a final handoff.
 	var finalChildren NativeChildSnapshot
-	if b, ok := c.team.backend.(BackendNativeChildrenCloser); ok {
+	if b, ok := c.team.backend.(BackendNativeChildrenCloser); ok && c.backendInitialized {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		finalChildren, c.closeErr = b.CloseAgentWithNativeChildren(ctx, c.id)
 		cancel()
-	} else if b, ok := c.team.backend.(BackendCloser); ok {
+	} else if b, ok := c.team.backend.(BackendCloser); ok && c.backendInitialized {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		c.closeErr = b.CloseAgent(ctx, c.id)
 		cancel()
@@ -510,10 +544,18 @@ func (c *controller) release() {
 		c.endChildObservation()
 	}
 	c.retainClosedChildSnapshot(finalChildren, c.closeErr)
+	// Never remove files while backend shutdown is uncertain. Cleanup receives a
+	// fresh deadline even when initialization or the agent's work was cancelled.
+	if c.workspace != nil && c.closeErr == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		c.closeErr = c.workspace.Cleanup(ctx)
+		cancel()
+	}
 	c.cancel()
 	c.team.work.unregister(c.work)
 	c.team.mu.Lock()
 	delete(c.team.controllers, c.id)
+	c.team.releaseErr = errors.Join(c.team.releaseErr, c.closeErr)
 	c.team.mu.Unlock()
 	close(c.done)
 }
@@ -844,8 +886,10 @@ func (o *Orchestrator) Close() error {
 		o.mu.Unlock()
 		for _, c := range cs {
 			<-c.done
-			o.closeErr = errors.Join(o.closeErr, c.closeErr)
 		}
+		o.mu.Lock()
+		o.closeErr = o.releaseErr
+		o.mu.Unlock()
 		close(o.closeDone)
 	})
 	<-o.closeDone

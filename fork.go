@@ -91,8 +91,9 @@ const nativeForkTimeout = 30 * time.Second
 // attachment and forks; coordination consumes no model execution slot. Fork
 // authorization and initialization use ctx with a thirty-second limit; callbacks
 // and backends must honor it. Failed initialization then performs separate bounded
-// cleanup, which can take up to five additional seconds.
-// A successful child inherits the configured source template and directory,
+// cleanup, with separate backend and workspace cleanup deadlines.
+// A successful child inherits the configured source template. Managed children
+// receive their own workspace; explicit caller directories remain shared. It
 // receives fresh tool bindings, and is never attached or substituted automatically.
 func (o *Orchestrator) Fork(ctx context.Context, source *Agent, options NativeForkOptions) (child *Agent, receipt NativeForkReceipt, err error) {
 	defer runtime.KeepAlive(source)

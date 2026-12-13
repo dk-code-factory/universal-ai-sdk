@@ -55,7 +55,7 @@ type connection struct {
 	callbackParent context.Context
 }
 
-func openConnection(executable string, args, env []string, cwd string, rpc bool, maximum int, handler func(context.Context, wireFrame) (any, error)) (*connection, error) {
+func openConnection(executable string, args, env []string, cwd string, rpc bool, maximum int, handler func(context.Context, wireFrame) (any, error), leases ...*os.File) (*connection, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	c := &connection{rpc: rpc, ctx: ctx, cancel: cancel, pending: make(map[string]chan wireFrame), callbacks: make(map[string]context.CancelFunc), events: make(chan wireFrame, 256), done: make(chan struct{}), exited: make(chan struct{}), closeDone: make(chan struct{}), handler: handler, maximum: maximum}
 	if c.maximum <= 0 {
@@ -64,6 +64,11 @@ func openConnection(executable string, args, env []string, cwd string, rpc bool,
 	c.cmd = exec.Command(executable, args...)
 	c.cmd.Env = env
 	c.cmd.Dir = cwd
+	for _, lease := range leases {
+		if lease != nil {
+			c.cmd.ExtraFiles = append(c.cmd.ExtraFiles, lease)
+		}
+	}
 	configureProcess(c.cmd)
 	// Native diagnostics may contain credentials. Drain without retaining them.
 	c.cmd.Stderr = io.Discard

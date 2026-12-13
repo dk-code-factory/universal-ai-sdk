@@ -3,6 +3,7 @@ package agents
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"time"
 )
 
@@ -58,6 +59,8 @@ type AgentConfig struct {
 	// in source code; prefer the runtime environment or a secret store.
 	Native  map[string]any `json:"native,omitempty"`
 	Billing BillingMode    `json:"-"`
+	// Keeps built-in workspace ownership alive in native processes.
+	workspaceLease *os.File
 }
 
 // Request identifies a logical agent; native conversation state is private.
@@ -170,6 +173,9 @@ type Outcome struct {
 type Options struct {
 	Agents  map[string]AgentConfig
 	Backend Backend
+	// WorkspaceManager allocates a workspace for each instance without an explicit
+	// AgentConfig.Directory. Nil uses LocalWorkspaceManager with its default root.
+	WorkspaceManager WorkspaceManager
 	// Concurrency limits simultaneous turns across all named agents. Each agent
 	// has a separate FIFO queue and private conversation. Defaults to four.
 	Concurrency int
