@@ -26,8 +26,10 @@ func (b *limitSubmissionValueBarrier) Value(key any) any {
 }
 
 func TestExecutionLimitsAssignmentParentErrorAfterPreflight(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"deadline", "cancel"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
 			clock := manualClockForTest(t, manualClockTestTime)
 			legacy := make(chan Work, 1)
 			f := newAssignedFixture(t, false, 1, rejectWorkPolicy, func(o *CollaborationOptions) {

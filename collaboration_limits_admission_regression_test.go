@@ -56,9 +56,11 @@ func assertEmptyLimitAdmission(t *testing.T, f *assignedFixture) {
 }
 
 func TestExecutionLimitsParentExpiresDuringAdmission(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"work", "assigned"} {
 		for _, mode := range []string{"deadline", "cancel-first", "cancel-no-deadline"} {
 			t.Run(kind+"/"+mode, func(t *testing.T) {
+				t.Parallel()
 				clock := manualClockForTest(t, manualClockTestTime)
 				legacy := make(chan Work, 1)
 				f := newAssignedFixture(t, false, 1, rejectWorkPolicy, func(o *CollaborationOptions) {
