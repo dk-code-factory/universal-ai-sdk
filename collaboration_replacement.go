@@ -215,6 +215,12 @@ func replacementBounded(r ReplacementRequest, o ReplacementOptions) bool {
 // RequestReplacement reserves one immutable C3 proposal; it never invokes a factory.
 // Identical retries return the original request identity, including after replacement.
 func (h *Collaboration) RequestReplacement(ctx context.Context, input ReplacementRequest) (ReplacementRecord, error) {
+	return h.requestReplacement(ctx, input, nil, nil, "")
+}
+
+// expectedSource is an opaque capability from the genuine Run callback. Public
+// host requests use the complete explicit revision/readset instead.
+func (h *Collaboration) requestReplacement(ctx context.Context, input ReplacementRequest, expectedSource *collaborationLease, expectedAssignment *assignedAssignment, workID string) (ReplacementRecord, error) {
 	if h == nil || ctx == nil {
 		return ReplacementRecord{}, ErrReplacement
 	}
@@ -234,6 +240,9 @@ func (h *Collaboration) RequestReplacement(ctx context.Context, input Replacemen
 	c := h.coordinator
 	if c == nil || c.replacementOptions == nil {
 		return ReplacementRecord{}, ErrUnsupportedFeature
+	}
+	if expectedSource != nil && (h.leases[input.Participant] != expectedSource || expectedSource.agent.c.id != input.AgentID || !h.assignmentCurrentLocked(expectedAssignment, workID)) {
+		return ReplacementRecord{}, ErrReplacement
 	}
 	if old := c.replacements[input.ID]; old != nil {
 		if reflect.DeepEqual(old.row.Preparation.Request, input) {
@@ -399,10 +408,6 @@ func (h *Collaboration) replacementCheckLocked(r *replacementRecord) error {
 // decision identity/history, revisions, worker quotas, output overflow and shutdown.
 func (h *Collaboration) replacementDecisionLocked(r *replacementRecord, d CoordinatorDecision) {
 	c := h.coordinator
-	if len(c.decisions)+c.workers >= c.options.MaxDecisions {
-		h.stopLocked(ErrCollaborationOverflow)
-		return
-	}
 	if old, ok := c.byDecision[d.ID]; ok {
 		if reflect.DeepEqual(old.Decision, d) {
 			h.coordinatorPublishLocked(old)
@@ -415,6 +420,10 @@ func (h *Collaboration) replacementDecisionLocked(r *replacementRecord, d Coordi
 		if !reflect.DeepEqual(r.decision, d) {
 			h.stopLocked(ErrPeerConflict)
 		}
+		return
+	}
+	if len(c.decisions)+c.workers >= c.options.MaxDecisions {
+		h.stopLocked(ErrCollaborationOverflow)
 		return
 	}
 	err := h.replacementCheckLocked(r)
@@ -520,7 +529,7 @@ func (h *Collaboration) reserveReplacementCandidateLocked(r *replacementRecord) 
 	if c.forkReserved || c.unfinishedLocked() {
 		return ErrAgentBusy
 	}
-	if !h.toolsReadyLocked(c, r.row.Preparation.Request.Participant) {
+	if !h.replacementCandidateReadyLocked(c, r.row.Preparation.Request) {
 		return ErrCollaborationTools
 	}
 	if c.collaborationTools.grantRevision == ^uint64(0) {
@@ -538,6 +547,9 @@ func (h *Collaboration) replacementCommitLocked(r *replacementRecord) error {
 		return err
 	}
 	p := r.row.Preparation.Request
+	if err := h.replacementCapacityLocked(p); err != nil {
+		return err
+	}
 	c := h.coordinator
 	s := h.ownership
 	source, target := r.source.agent.c, r.candidate.c
@@ -551,7 +563,7 @@ func (h *Collaboration) replacementCommitLocked(r *replacementRecord) error {
 			controllers[i].mu.Unlock()
 		}
 	}()
-	if source.closed || source.ctx.Err() != nil || source.membership != r.source || source.lease != h || !r.reserved || !target.forkReserved || target.closed || target.ctx.Err() != nil || target.interruptLost || target.unfinishedLocked() || target.lease != nil || !h.toolsReadyLocked(target, p.Participant) {
+	if source.closed || source.ctx.Err() != nil || source.membership != r.source || source.lease != h || !r.reserved || !target.forkReserved || target.closed || target.ctx.Err() != nil || target.interruptLost || target.unfinishedLocked() || target.lease != nil || !h.replacementCandidateReadyLocked(target, p) {
 		return ErrReplacement
 	}
 	if h.membershipRevision == ^uint64(0) || c.revision == ^uint64(0) || s.revision == ^uint64(0) || target.collaborationTools.grantRevision == ^uint64(0) {
@@ -610,10 +622,6 @@ func (h *Collaboration) replacementCommitLocked(r *replacementRecord) error {
 		if w.assigned != nil && !target.collaborationTools.grants["work"] {
 			cancel()
 			return ErrCollaborationTools
-		}
-		if h.liveness != nil && len(h.liveness.rows)+len(p.Assignments) >= h.liveness.options.MaxRecords {
-			cancel()
-			return ErrWorkLimit
 		}
 		row := old.row
 		row.Epoch++
@@ -731,8 +739,10 @@ func executeReplacementOperation(ctx context.Context, inv CollaborationInvocatio
 	w := h.byID[inv.WorkID]
 	valid := contextErr == nil && w != nil && h.leases[inv.Participant] == stamp.membership && stamp.membership.agent.c.id == inv.AgentID && h.assignmentCurrentLocked(stamp.assignment, inv.WorkID)
 	var parent context.Context
+	var view ReplacementRequest
 	if valid {
 		parent = w.context
+		view = ReplacementRequest{Participant: inv.Participant, AgentID: inv.AgentID, Revision: h.coordinatorRevisionLocked(), Assignments: h.replacementAssignmentsLocked(stamp.membership)}
 		// A genuine retry retains the original capture even though finishing
 		// this callback advanced the coordinator's physical readset.
 		if h.coordinator != nil {
@@ -752,15 +762,11 @@ func executeReplacementOperation(ctx context.Context, inv CollaborationInvocatio
 	if !valid {
 		return nil, ErrReplacement
 	}
-	view, err := h.ReplacementView(inv.Participant)
-	if err != nil {
-		return nil, ErrReplacement
-	}
 	view.ID = args.Key
 	view.Profile = args.Profile
 	view.Reason = args.Reason
 	view.Material.Summary = args.Summary
-	r, err := h.RequestReplacement(parent, view)
+	r, err := h.requestReplacement(parent, view, stamp.membership, stamp.assignment, inv.WorkID)
 	if err != nil {
 		return nil, ErrReplacement
 	}
@@ -773,8 +779,23 @@ func (h *Collaboration) replacementCapacityLocked(r ReplacementRequest) error {
 	if h.membershipRevision == ^uint64(0) || h.coordinator.revision == ^uint64(0) || s.revision == ^uint64(0) || len(r.Assignments) > s.options.MaxHistory-len(s.fences) || len(r.Assignments) > s.options.MaxHistory-s.generations {
 		return ErrWorkLimit
 	}
-	if h.liveness != nil && len(r.Assignments) > h.liveness.options.MaxRecords-len(h.liveness.rows) {
-		return ErrWorkLimit
+	if h.liveness != nil {
+		added := 0
+		for _, expected := range r.Assignments {
+			w := h.byID[expected.WorkID]
+			if w.assigned == nil {
+				added++
+				continue
+			}
+			for _, a := range w.assigned.assignments {
+				if a.row.AssignmentID == expected.AssignmentID && !a.row.Supervisor {
+					added++
+				}
+			}
+		}
+		if added > h.liveness.options.MaxRecords-len(h.liveness.rows) {
+			return ErrWorkLimit
+		}
 	}
 	for _, expected := range r.Assignments {
 		if expected.Epoch == ^uint64(0) || expected.Revision == ^uint64(0) {
@@ -786,4 +807,39 @@ func (h *Collaboration) replacementCapacityLocked(r ReplacementRequest) error {
 		}
 	}
 	return nil
+}
+
+// Called with h.mu and the candidate controller lock held. Check the staged
+// participant's canonical required subset without publishing a temporary lease.
+func (h *Collaboration) replacementCandidateReadyLocked(c *controller, r ReplacementRequest) bool {
+	if !h.toolsReadyLocked(c, r.Participant) {
+		return false
+	}
+	required := map[string]bool{}
+	if h.room != nil {
+		for _, p := range h.room.options.Required {
+			if p.Participant == r.Participant {
+				for _, name := range p.Operations {
+					required[name] = true
+				}
+			}
+		}
+	}
+	for _, a := range r.Assignments {
+		if w := h.byID[a.WorkID]; w != nil && w.assigned != nil {
+			required["work"] = true
+		}
+	}
+	canonical := map[string]CollaborationOperation{}
+	for _, op := range ConnectionOperations() {
+		canonical[op.Name] = op
+	}
+	for name := range required {
+		op, ok := c.collaborationTools.catalog.operations[name]
+		expected, known := canonical[name]
+		if !ok || !known || !op.definition.protocolOwned() || reflect.ValueOf(op.definition.Execute).Pointer() != reflect.ValueOf(expected.Execute).Pointer() || !reflect.DeepEqual(op.definition.InputSchema, clone(expected.InputSchema)) || !c.collaborationTools.grants[name] {
+			return false
+		}
+	}
+	return true
 }

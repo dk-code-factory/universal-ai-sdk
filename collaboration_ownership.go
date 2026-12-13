@@ -881,12 +881,20 @@ func (h *Collaboration) assignmentCurrentLocked(a *assignedAssignment, workID st
 }
 func (h *Collaboration) fenceSettledLocked(f *ownershipFence) bool {
 	if f.work.assigned == nil {
+		if f.assignment.callbacks != 0 || !h.workSettledLocked(f.work) {
+			return false
+		}
 		for _, r := range f.assignment.intents {
 			if !r.finished {
 				return false
 			}
 		}
-		return f.work.row.Outcome != nil && f.work.nativeActive == 0 && f.work.peerActive == 0
+		for _, e := range h.ownership.effects {
+			if e.assignment == f.assignment && !e.row.Settled {
+				return false
+			}
+		}
+		return true
 	}
 
 	if f.work.pipeline != nil {

@@ -9,6 +9,8 @@ import (
 
 // S16 uses each actual public factory and genuine native Run-context tools.
 func conformanceReplacement(t *testing.T, factory conformanceFactory) {
+	t.Run("required_protocols", func(t *testing.T) { conformanceReplacementRequiredProtocols(t, factory) })
+	t.Run("shared_boundaries", func(t *testing.T) { conformanceReplacementBoundaries(t, factory) })
 	for _, mode := range []string{"success", "fresh_success", "wrong_candidate", "grant_denial"} {
 		t.Run(mode, func(t *testing.T) {
 			f := conformanceNew(t, factory, func(s *conformanceSettings, _ *agents.Options) {
