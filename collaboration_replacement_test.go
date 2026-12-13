@@ -426,7 +426,19 @@ func TestReplacement500ActualTurnsPreserveSharedMoneyAndCount(t *testing.T) {
 	}
 	for i := 0; i < 500; i++ {
 		if i == 250 {
+			// Outcomes publication precedes the core's delivery retirement. The
+			// complete CAS readset must be captured after that actual transition,
+			// rather than racing it or retrying a stale replacement view.
+			collabEventually(t, func() bool {
+				h.mu.Lock()
+				defer h.mu.Unlock()
+				last := h.byID["turn-249"]
+				return last != nil && last.delivery.Settled && h.workSettledLocked(last) && h.active == 0 && h.nativeActive == 0 && h.callbackActive == 0
+			})
 			before := h.Snapshot().Limits.Accepted
+			if before != 250 {
+				t.Fatal("halfway accepted count", before)
+			}
 			eligibility, e := team.SpendingEligibility("same")
 			if e != nil || eligibility.Run.KnownSpentUSD != 250 || eligibility.NamedAgent.KnownSpentUSD != 250 {
 				t.Fatal(eligibility, e)
