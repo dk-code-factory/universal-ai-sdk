@@ -105,6 +105,15 @@ func (h *Collaboration) reserveWorkLimitsLocked(w *collaborationWork, l WorkLimi
 	if err := w.context.Err(); err != nil {
 		return err
 	}
+	if h.room != nil && !h.room.deadline.IsZero() {
+		remaining := h.room.deadline.Sub(now)
+		if remaining <= 0 {
+			return context.DeadlineExceeded
+		}
+		if remaining < timeout {
+			timeout = remaining
+		}
+	}
 	deadline, err := limitDeadline(now, timeout)
 	if err != nil {
 		return err
@@ -269,6 +278,13 @@ func (h *Collaboration) advanceLimitsLocked() {
 		return
 	}
 	now := h.limitClock.Now()
+	if h.ownership != nil {
+		for _, p := range h.ownership.pending {
+			if !now.Before(p.deadline) {
+				p.cancel(context.DeadlineExceeded)
+			}
+		}
+	}
 	if h.peers != nil {
 		for _, route := range h.peers.routes {
 			if !route.terminal && route.context.Err() == nil && !now.Before(route.row.Proposal.Deadline) {
@@ -347,6 +363,16 @@ func (h *Collaboration) deadlineTimerChannelLocked() <-chan time.Time {
 				}
 			}
 		}
+	}
+	if h.ownership != nil {
+		for _, p := range h.ownership.pending {
+			if p.context.Err() == nil {
+				include(p.deadline)
+			}
+		}
+	}
+	if h.room != nil {
+		include(h.room.deadline)
 	}
 	include(h.liveness.nextDeadlineLocked())
 	if next.IsZero() {

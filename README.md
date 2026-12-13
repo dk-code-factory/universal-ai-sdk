@@ -1347,3 +1347,119 @@ before `Done`. Closing all configured work inputs drains admitted work under its
 original deadline,
 including work awaiting policy after every native answer. Detach stays busy until
 all obligations for the participant settle, and never closes borrowed agents.
+
+
+### Work dependencies and ownership
+
+Set `CollaborationOptions.WorkOwnership` to enable bounded dependencies and
+revisioned responsibility slots. `Work.Dependencies` and
+`AssignedWork.Dependencies` declare prerequisite IDs; omitted `Dependent` means
+the admitted work, and zero `Condition` means `WorkDependencyCompleted`.
+Conditions combine completed, failed, and cancelled host terminal states. Every
+condition also requires actual native, route, policy, and callback settlement.
+Admitted host callbacks remain physical obligations for both legacy `Work` and
+assigned generations, even after their native task returns.
+Native answers and participant reports alone cannot satisfy an edge. Unknown
+prerequisites remain blocked under the dependent's original work deadline. A
+settled prerequisite with an unacceptable status cancels the dependent. Graph
+admission rejects cycles, self edges, duplicates, conflicting conditions, and
+capacity violations atomically, including cycles through forward references.
+Dependencies cannot change after activation. FIFO chooses the oldest eligible
+work, so a blocked dependent holds no native permit or activation token needed
+by its later prerequisite.
+
+Ordinary assignments remain owned on admission. To declare an unowned slot,
+leave `Participant` empty and supply `Claimable: true` and a finite `Candidates`
+list of attached, prepared aliases. Unowned work consumes bounded registry
+capacity and no native task. Each slot has a stable `AssignmentID`; ownership
+changes advance its `Epoch` and retain the old immutable generation in
+`AssignedWorkSnapshot.History`. Snapshot flags distinguish unowned, blocked
+continuation, and retired generations. Multiple slots remain independent.
+
+Use `ApplyWorkTransaction` with a stable ID, the exact
+`Snapshot().WorkOwnership.Revision`, and exact work revision/slot epoch.
+`WorkOwnershipChange.Kind` is `claim`, `reassign`, or `continue`. Direct
+transactions require `WorkOwnershipOptions.Validate`; absence denies them. The
+validator receives copied input outside SDK locks and must honor cancellation.
+The SDK rechecks its complete room, membership, grant, graph, work, delivery,
+report, and effect read set before committing, including admission and return of
+unwrapped host callbacks, retained coordinator validators, and physical liveness
+callbacks. Fixed SDK protocol helpers hand their requests to the
+existing policy and routing owners under the same registry lock. Identical
+completed retries return the original receipt; conflicting payloads and stale revisions fail without
+partial effects. In-flight identical retries return a conflict until the original
+receipt exists. Call `InvalidateWorkOwnershipPolicy` after an external host
+ownership-policy change to revoke outstanding validation read sets. C3 decisions can combine dependency/ownership effects with
+routing and state effects; their complete decision requires `ValidateGrants`.
+Fixed tools submit proposals, and never approve their own ownership.
+
+Reassignment changes responsibility among existing attached Agents. It does not
+replace an Agent or change its native conversation. Old reports, TaskIDs,
+partial results, costs, and routing recipients retain their original attribution.
+Unclaimed old intents lose permission through the same final acceptance guard
+used by limits and liveness, including when both are disabled. Claimed or
+accepted tasks retain their actual `Wait` and accounting obligations. Recovery
+`Executions` distinguishes pending invalidation, claimed submission, acceptance,
+and physical settlement. Definite rejection by every submitting owner can record
+`not_started` automatically; a fresh explicit continuation is still required.
+`InterruptAssignment` retains its original epoch-one
+target; `InterruptAssignmentEpoch` requires an exact retained generation.
+
+Any potentially started old execution creates an explicit unresolved fence.
+Reassignment supplies fresh content and cannot automatically replay an old turn,
+route, or external effect. A successor continuation requires both actual old
+physical settlement and a privileged `WorkReconciliation` against exact work and
+fence revisions, followed by a separate `continue` transaction with new content.
+A disposition records the host's external knowledge/fencing; it cannot establish
+native settlement, approve aggregate completion, or reset a limit. Cancellation
+and Close drain real obligations while keeping unresolved history inspectable;
+they do not wait indefinitely for semantic reconciliation.
+
+Scoped host operations can call `RunCollaborationEffect` immediately before their
+external resource transaction. It binds an opaque genuine Run/grant/assignment
+to a canonical operation/resource/action and stable key, retains callback
+occupancy, and rejects duplicate keys or retired authority. The callback returns
+`not_started`, `completed`, `failed`, or `unresolved`; errors remain unresolved
+unless the operation definitely did not start. The host still owns resource
+idempotency, exclusion, and rollback. Arbitrary native built-ins and unwrapped
+tools have no portable rollback proof and remain conservatively uncertain.
+
+Claims, reassignment, and reconciliation preserve original work/root deadlines,
+accepted-attempt counts, repair history, liveness lifetime budgets, and financial
+owners. A successor's liveness timer arms only when its new initial task is
+actually queued. Old accepted pings keep their physical gate until settlement.
+The existing controller/workload remains the sole spending and ledger owner.
+All graph, transaction, generation, fence, effect, and validation capacities are
+finite; overflow stops new intake and retains recovery state. Both prebound
+tools and an installed-before-start generic bridge use these same boundaries.
+
+### Persistent and bounded rooms
+
+The public `collab` package composes the common collaboration engine with required
+membership, canonical prepared tools, coordinator readiness and host-controlled
+AssignedWork status. Both entry points return live outputs immediately:
+
+```go
+import "github.com/dkropachev/universal-ai-sdk/collab"
+
+room, err := collab.NewRoom(ctx, collab.RoomOptions{
+    Work: workInput, Control: controlInput,
+    Required: []collab.ParticipantRequirement{{Participant: "builder"}, {Participant: "reviewer"}},
+    Collaboration: agents.CollaborationOptions{
+        Coordinator: &agents.CoordinatorOptions{Decisions: decisions},
+        AssignedWork: &agents.AssignedWorkOptions{StatusPolicy: hostStatusPolicy},
+    },
+})
+// Handle err. Install room.Tools(alias) before Agent.Start, then room.Attach.
+// Or prepare a generic bridge first and explicitly Bind before Attach.
+_ = room
+_ = err
+```
+
+`collab.RunRoom` accepts the same RoomOptions plus positive MaxAdmittedWork and
+MaxElapsed. The committed count cap seals intake without consuming buffered extras;
+accepted work keeps progressing. The absolute elapsed deadline cancels unfinished
+work. Native answers never finalize room work: host status and actual settlement
+are both required. Close releases borrowed Agents without closing them. Core()
+exposes the same profile-bearing engine for common extensions and recovery. See
+[room configuration, ownership and limits](docs/rooms.md).
