@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -331,13 +332,29 @@ func TestReplacementLiveMoneyAcceptedQueueDenialAndPreacceptRejection(t *testing
 	actual := outcomes["first-accepted"]
 	denied := outcomes["queued-accepted"]
 	f.assertOriginal(t, actual, Request{TaskID: first.TaskID, AgentID: first.AgentID, Correlation: Correlation{WorkID: first.WorkID}}, 1)
-	if !errors.Is(denied.Outcome.Err, ErrBudgetExhausted) || denied.Outcome.Result.TaskID != second.TaskID || denied.Outcome.Result.Cost.Status != "budget_denied" {
+	// Lease cancellation and admission share the actual queued task owner. Either
+	// can win after the held observer returns; both must prove no native work.
+	cancelled := errors.Is(denied.Outcome.Err, context.Canceled) && denied.Outcome.Result.Cost.Status == "cancelled"
+	budgetDenied := errors.Is(denied.Outcome.Err, ErrBudgetExhausted) && denied.Outcome.Result.Cost.Status == "budget_denied"
+	if (!cancelled && !budgetDenied) || denied.Outcome.Result.TaskID != second.TaskID || !strings.Contains(strings.Join(denied.Outcome.Result.Cost.Notes, ","), "model_work_not_started") {
 		t.Fatal(denied)
 	}
 	f.assertOriginal(t, denied, Request{TaskID: second.TaskID, AgentID: second.AgentID, Correlation: Correlation{WorkID: second.WorkID}}, 0)
-	if calls.Load() != 1 || len(f.team.Ledger().Entries()) != 2 || budgetRead(t, f.team, "same").Run.ReservedUSD != 0 {
-		t.Fatal("queue/replacement lost exact financial finalization")
+	// A fresh caller-authorized turn on the detached old instance establishes
+	// accepted financial denial independently of the queue/cancel race.
+	handle, err := f.old.Message(f.ctx, "explicit post-transfer admission")
+	if err != nil || handle == nil {
+		t.Fatal(handle, err)
 	}
+	result, err := handle.Wait(f.ctx)
+	if !errors.Is(err, ErrBudgetExhausted) || result.TaskID == "" || result.AgentID != f.old.c.id || result.Cost.Status != "budget_denied" {
+		t.Fatal(result, err)
+	}
+	rows := f.team.Ledger().Entries()
+	if calls.Load() != 1 || len(rows) != 3 || rows[2].TaskID != result.TaskID || rows[2].AgentID != f.old.c.id || rows[2].RunID != f.team.RunID() || rows[2].Status != "budget_denied" || budgetRead(t, f.team, "same").Run.ReservedUSD != 0 {
+		t.Fatal("queue/replacement lost exact financial finalization", rows)
+	}
+	closeEnough(t, rows[2].ReportedUSD, 0)
 }
 
 func TestReplacementLiveMoneyCumulativeAndNoCallBaseline(t *testing.T) {
