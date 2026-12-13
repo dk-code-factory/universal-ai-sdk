@@ -214,6 +214,10 @@ func (l *collaborationLiveness) reserveLocked(w *collaborationWork) error {
 		}
 	}
 	deadline, err := livenessDeadline(now, timeout, time.Time{})
+	if !w.limitDeadline.IsZero() {
+		deadline = w.limitDeadline
+		err = nil
+	}
 	if err != nil {
 		return err
 	}
@@ -621,17 +625,12 @@ func (l *collaborationLiveness) workWorkersLocked(w *collaborationWork) int {
 	}
 	return n
 }
-func (l *collaborationLiveness) timerChannelLocked() <-chan time.Time {
-	if l != nil && l.owner.stopping {
-		l.stopTimerLocked()
-		return nil
-	}
+
+// nextDeadlineLocked owns liveness eligibility for both the legacy timer and
+// the combined Limits timer. An outstanding physical ping suppresses inactivity waits.
+func (l *collaborationLiveness) nextDeadlineLocked() time.Time {
 	if l == nil {
-		return nil
-	}
-	now, ok := l.nowLocked()
-	if !ok {
-		return nil
+		return time.Time{}
 	}
 	var next time.Time
 	include := func(deadline time.Time) {
@@ -654,6 +653,24 @@ func (l *collaborationLiveness) timerChannelLocked() <-chan time.Time {
 			include(e.deadline)
 		}
 	}
+	return next
+}
+func (l *collaborationLiveness) timerChannelLocked() <-chan time.Time {
+	if l != nil && l.owner.limits != nil {
+		return l.owner.deadlineTimerChannelLocked()
+	}
+	if l != nil && l.owner.stopping {
+		l.stopTimerLocked()
+		return nil
+	}
+	if l == nil {
+		return nil
+	}
+	now, ok := l.nowLocked()
+	if !ok {
+		return nil
+	}
+	next := l.nextDeadlineLocked()
 	if next.IsZero() {
 		l.stopTimerLocked()
 		return nil

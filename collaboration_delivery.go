@@ -20,9 +20,9 @@ const (
 // FIFO requires MaxActive zero or one. Limits must be positive after defaults;
 // MaxActive cannot exceed MaxPending. Existing controller/provider admission is
 // still authoritative for execution and spending. A nil Delivery option preserves
-// immediate controller queuing when WorkLiveness is nil or Disabled. Enabled
-// WorkLiveness with nil Delivery selects default fair overlap; a nonnil Delivery
-// uses its configured mode and limits.
+// immediate controller queuing when Limits is nil and WorkLiveness is nil or
+// Disabled. Opted-in Limits or enabled WorkLiveness with nil Delivery selects
+// default fair overlap; a nonnil Delivery uses its configured mode and limits.
 type WorkDeliveryOptions struct {
 	Mode           WorkDeliveryMode
 	MaxActive      int
@@ -68,6 +68,8 @@ type WorkDeliverySnapshot struct {
 }
 
 type collaborationIntentRequest struct {
+	limit *collaborationAttemptClaim
+
 	context      context.Context
 	intent       collaborationNativeIntent
 	work         *collaborationWork
@@ -185,6 +187,7 @@ func (h *Collaboration) advanceDeliveryLocked() {
 			}
 			h.active--
 			w.delivery.Phase, w.delivery.Settled = "settled", true
+			h.retireLimitWorkLocked(w)
 			if w.stopWake != nil {
 				w.stopWake()
 			}
@@ -234,7 +237,9 @@ func (h *Collaboration) enqueueNativeIntentLocked(ctx context.Context, intent co
 			h.rejectNativeIntentLocked(r, ErrWorkStatusStale)
 			return r
 		}
-		r.context = context.WithValue(ctx, nativeIntentGuardKey{}, &nativeIntentGuard{liveness: intent.ping})
+		if h.limits == nil {
+			r.context = context.WithValue(ctx, nativeIntentGuardKey{}, &nativeIntentGuard{liveness: intent.ping})
+		}
 	}
 	if !h.deliveryConfigured {
 		if r.intent.assignment == nil && w != nil && w.assigned != nil {
@@ -286,6 +291,10 @@ func (h *Collaboration) enqueueNativeIntentLocked(ctx context.Context, intent co
 	if r.intent.assignment != nil {
 		r.context = context.WithValue(r.context, assignmentContextKey{}, r.intent.assignment)
 	}
+	if err := h.prepareNativeLimitLocked(r); err != nil {
+		h.rejectNativeIntentLocked(r, err)
+		return r
+	}
 	q := h.intentQueues[intent.lease]
 	if q == nil {
 		q = &collaborationIntentQueue{byWork: make(map[string][]*collaborationIntentRequest)}
@@ -319,6 +328,7 @@ func (h *Collaboration) bindNativeTaskLocked(r *collaborationIntentRequest, task
 }
 func (h *Collaboration) rejectNativeIntentLocked(r *collaborationIntentRequest, err error) {
 	r.err = err
+	h.finishNativeLimitLocked(r)
 	if r.intent.ping != nil {
 		h.liveness.pingSettledLocked(r.intent.ping, Result{}, err)
 	}
@@ -341,6 +351,9 @@ func (h *Collaboration) dispatchNativeIntentsLocked() {
 				err := r.context.Err()
 				if err == nil {
 					err = lease.context.Err()
+				}
+				if err == nil {
+					err = h.nativeLimitReadyLocked(r)
 				}
 				if err == nil && r.intent.ping != nil && !h.liveness.validPingLocked(r.intent.ping) {
 					err = ErrWorkStatusStale
@@ -398,6 +411,7 @@ func (h *Collaboration) finishNativeIntentLocked(q *collaborationIntentQueue, r 
 		q.busy = nil
 	}
 	r.result, r.err = result, err
+	h.finishNativeLimitLocked(r)
 	if r.intent.ping != nil {
 		h.liveness.pingSettledLocked(r.intent.ping, result, err)
 	}
@@ -435,10 +449,23 @@ func (h *Collaboration) submitNativeIntent(q *collaborationIntentQueue, r *colla
 			err = ErrWorkStatusStale
 		}
 	}
+	if err == nil && r.limit != nil {
+		eligibility, e := h.nativeSpendingEligibility(r)
+		if e != nil {
+			err = e
+		} else if !eligibility.Eligible {
+			err = eligibility.Reason
+		}
+	}
 	if err == nil {
 		task, err = c.submitOwned(r.context, r.intent.prompt, nil, MessageOptions{Correlation: r.intent.correlation}, h, func(e Event) {
 			if e.Type == "task.queued" {
 				h.mu.Lock()
+				if r.limit != nil {
+					if e := h.limits.queuedLocked(r.limit, e.TaskID); e != nil {
+						h.stopLocked(e)
+					}
+				}
 				if r.announcement >= 0 {
 					a := &r.work.delivery.Announcements[r.announcement]
 					a.Accepted = true
@@ -458,6 +485,19 @@ func (h *Collaboration) submitNativeIntent(q *collaborationIntentQueue, r *colla
 				r.intent.event(e)
 			}
 		})
+	}
+	// The final guard samples only SDK-owned channels under controller/clock
+	// locks. Reconcile its generic cancellation after returning without a task,
+	// when context methods are safe. The original work context retains a parent
+	// deadline even if aggregate cancellation already canceled its execution child.
+	if r.limit != nil && task == nil && err == context.Canceled {
+		contextErr := r.context.Err()
+		if contextErr == context.Canceled && r.work != nil {
+			contextErr = r.work.context.Err()
+		}
+		if contextErr != nil && contextErr != context.Canceled {
+			err = errors.Join(err, contextErr)
+		}
 	}
 	h.mu.Lock()
 	h.bindNativeTaskLocked(r, task)

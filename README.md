@@ -624,6 +624,123 @@ busy `Detach` preserves monitoring and ownership. Reusing an alias cannot inheri
 the old instance's timer or authority. The native HTTP collaboration origin
 restriction remains unchanged.
 
+### Execution limits and spending eligibility
+
+Set `CollaborationOptions.Limits` to add a shared lifetime budget across legacy
+work, assignee announcements, peer fallback turns, participant corrections,
+supervisor turns, supervisor schema retries, and liveness reminders. A nil
+`Limits` preserves the existing configuration. Enabling limits selects bounded
+native delivery when `Delivery` is nil; it does not enable liveness or install a
+coordinator handler.
+
+```go
+clock, err := agents.NewManualCollaborationClock(time.Date(2040, 1, 1, 0, 0, 0, 0, time.UTC))
+if err != nil { panic(err) }
+options.Limits = &agents.CollaborationLimits{
+    Clock: clock,
+    MaxNativeAttempts: 12,
+    MaxTotalNativeAttempts: 200,
+    MaxClaimRecords: 400,
+    MaxRepairsPerRoot: 2,
+    WorkTimeout: 5 * time.Minute,
+    CoordinationTimeout: 20 * time.Second,
+}
+// For deterministic tests, Advance publishes SDK time before returning.
+if err := clock.Advance(time.Second); err != nil { panic(err) }
+```
+
+Zero count fields use 64 accepted attempts per work, 4096 per collaboration,
+8192 retained attempt records, and eight repairs per original root. Existing
+coordinator repair limits can narrow the root default. Zero durations inherit
+the original owner; overlapping duration and repair bounds use the minimum.
+Negative limits reject configuration. `WorkLimits` can narrow `Timeout`,
+`MaxNativeAttempts` and `MaxRepairsPerRoot`; zero inherits, and widening rejects
+that admission. Count overrides require a nonnil collaboration `Limits`.
+`Snapshot().Limits.Effective` contains copied scalar bounds. Its `Capacities`
+and `Timeouts` maps expose normalized bounds from the enabled original owners.
+Request deadlines additionally narrow these timeout maxima to the original
+remaining work/root lifetime.
+
+| Bound | Admission owner and exhaustion behavior |
+| --- | --- |
+| Pending work, lifetime work history, participants, outputs | Existing `CollaborationOptions` capacities reject admission or fail output delivery with snapshot recovery. Caller input capacity stays caller-owned. |
+| Active work and native queue/content | `WorkDeliveryOptions` controls activation and retained intents. FIFO pending time consumes the original work lifetime. Saturated activation waits; an exhausted intent/byte capacity fails clearly. |
+| Accepted native attempts and claim history | `CollaborationLimits` reserves before outside-lock submission. Per-work exhaustion cancels that work; total-attempt or claim-history exhaustion stops the collaboration. |
+| Repair attempts | Participant repaired-child admission and supervisor schema-retry admission each consume the same original root budget once. Exhaustion rejects that correction without approving it or completing host work. |
+| Peer and coordinator queues, decisions, effects, bytes, workers, waits | `PeerOptions` and `CoordinatorOptions` remain the owners. Receipts return without waiting for another model; original deadlines cannot be refreshed by guidance or retries. |
+| Supervisor pending/history/turns, prompt/response bytes, outputs | `SupervisorOptions` remains the owner, including turn timeout and local retry limits narrowed by the shared bounds. A separate supervisor Orchestrator keeps its own native concurrency and money domain. |
+| Assignee reports, text, policy workers/results and wait | `AssignedWorkOptions` remains the owner. Host policy alone commits semantic work status. Expiry requests lifecycle cancellation and retains actual partial outcomes. |
+| Reminder/escalation/history/output/handler bounds | `WorkLivenessOptions` remains the owner. Only an actual reminder task consumes a native attempt; timer ticks, reports and escalations do not. |
+| Participant grants, audit history, view bytes and access lifetime | `ParticipantOptions` remains the owner; metadata or access observations create no model task or accounting row. |
+
+An attempt is a controller-accepted task (`task.queued`), even if it is later
+cancelled in the queue or denied spending before model invocation. Permission
+to submit does not prove acceptance. Only proven nonacceptance refunds a
+reservation; uncertain or accepted tasks retain their physical obligations
+until actual settlement. Settlement does not replenish lifetime counts. Copied
+attempt records bind the actual TaskID, exact AgentID/lease role, assignment and
+work/root lineage. `CollaborationLimitError` identifies the affected work,
+limit kind and scope and matches `ErrCollaborationLimit` and `ErrWorkLimit`.
+Output overflow and original owner errors keep their existing categories.
+
+All opted-in owners share one clock domain. Nil clocks inherit the explicitly
+selected SDK manual clock, or the SDK real clock by default. Use the exact same
+manual-clock pointer for explicit coordinator/liveness settings. Different
+manual clocks, mixed explicit real/manual clocks, uninitialized manual clocks,
+and arbitrary custom `Now`/`NewTimer` implementations reject construction with
+`ErrCollaborationClock` when `Limits` is enabled. Disabled liveness ignores its
+clock. Existing custom clocks remain supported when `Limits` is nil. Replace a
+legacy test clock with `NewManualCollaborationClock` to test opted-in expiry.
+The existing `CollaborationClock` interface is unchanged.
+
+SDK manual `Advance` and final native authorization are synchronized. If an
+advance to the original deadline completes first, no new native task can be
+accepted from that permission, even if lifecycle processing or timer notification
+is delayed. A permission that wins first can still produce a late accepted task;
+its original identity, count and actual accounting remain retained. Original
+work/root/turn/reminder deadlines never extend on reset or retry. A supplied
+real parent context retains cancellation and contributes its remaining duration
+once at admission, including when the SDK clock uses a distant epoch. Timers
+request cancellation; a backend or callback must cooperate to finish.
+
+The privileged Go query reads the actual current lease's financial owner:
+
+```go
+eligibility, err := collaboration.SpendingEligibility(agents.CollaborationEligibilityRequest{
+    Participant: "builder", // use Role: "supervisor" for the separate role lease
+    WorkID: "task-42",       // optional count/deadline view; no work money cap
+})
+if err != nil { return err }
+fmt.Println(eligibility.AgentID, eligibility.Spending.RunID, eligibility.Spending.Agent)
+fmt.Println(eligibility.Spending.Eligible, eligibility.Spending.NamedAgent)
+```
+
+The query captures the exact participant/role lease, reads its actual
+Orchestrator outside collaboration locks, then rechecks that identity. A changed
+lease returns stale instead of following a replacement. It reserves neither
+money nor an attempt and installs no model tool. Known ineligible admissions
+fail before a task is accepted. Actual execution still rechecks run/name scopes
+atomically, so a later financial denial can consume an already accepted attempt
+and records the controller's one known-no-model accounting result.
+
+Run and configured-name allowances intersect; do not add them together.
+Same-name replacements share the original Orchestrator's allowance. Separate
+Orchestrators report distinct RunIDs. `SpentUSD == nil` remains unknown;
+`KnownSpentUSD`, active reservations, uncertain retained remainder, available
+admission allowance and overflow flags remain copied and explicit. The host's
+`DenyUnknownCost` or `ReserveUnknownCost` policy controls subsequent admission.
+Failed/cancelled participant and supervisor turns retain genuine partial data
+and incurred accounting once. Filtered historical ledger totals do not become a
+second remaining-money policy.
+
+Observable autonomous native children consume no host attempt or work token and
+create no extra ledger row. Authoritative cumulative parent cost 7 then 10
+charges total 10, regardless of repeated child progress 3 or 500; child counters
+are never added to that aggregate. Incomplete child coverage stays incomplete,
+and missing usage/prices remain unknown. These limits bound host admissions;
+they do not guarantee native-child concurrency, exhaustive child visibility, or
+an invoice cap.
+
 ### Prepare and bind collaboration tools
 
 Both construction orders use the same operation validation and authority checks

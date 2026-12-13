@@ -220,14 +220,14 @@ func (h *Collaboration) participantApplyLocked(plan participantCommitPlan) {
 			}
 		}
 		g.context, g.cancel = context.WithCancel(g.work.routeContext)
-		g.timer = h.coordinator.options.Clock.NewTimer(g.row.ExpiresAt.Sub(h.coordinator.options.Clock.Now()))
+		g.timer = h.newDeadlineTimer(h.coordinator.options.Clock, g.row.ExpiresAt)
 		p.grants = append(p.grants, g)
 		h.participantEventLocked(g.row.ID, "access", "issued", g.row.RequestID, g.row.Participant, g.row.AgentID, g.row.WorkID)
 		go h.participantWatchGrant(g)
 	}
 	for _, s := range plan.permits {
 		s.context, s.cancel = context.WithCancel(s.work.routeContext)
-		s.timer = h.coordinator.options.Clock.NewTimer(s.row.ExpiresAt.Sub(h.coordinator.options.Clock.Now()))
+		s.timer = h.newDeadlineTimer(h.coordinator.options.Clock, s.row.ExpiresAt)
 		p.permits = append(p.permits, s)
 		go h.participantWatchPermit(s)
 		h.participantEventLocked(s.row.ID, "self_update", "issued", s.row.RequestID, s.row.Participant, s.row.AgentID, s.row.WorkID)

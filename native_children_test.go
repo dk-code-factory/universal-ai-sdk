@@ -32,7 +32,11 @@ func fixtureNativeChildren(p Provider, prompt, root, turn, endpoint, token strin
 	}
 	finish := func(total int) {
 		if p == Claude {
-			send(map[string]any{"type": "result", "subtype": "success", "session_id": root, "parent_tool_use_id": nil, "result": "parent done", "total_cost_usd": float64(total) / 100, "modelUsage": map[string]any{"test": map[string]any{"inputTokens": total, "outputTokens": 0, "cacheReadInputTokens": 0, "cacheCreationInputTokens": 0, "webSearchRequests": 0}}})
+			cost := float64(total) / 100
+			if os.Getenv("FIXTURE_CHILD_WHOLE_USD") == "1" {
+				cost = float64(total)
+			}
+			send(map[string]any{"type": "result", "subtype": "success", "session_id": root, "parent_tool_use_id": nil, "result": "parent done", "total_cost_usd": cost, "modelUsage": map[string]any{"test": map[string]any{"inputTokens": total, "outputTokens": 0, "cacheReadInputTokens": 0, "cacheCreationInputTokens": 0, "webSearchRequests": 0}}})
 		} else {
 			notify("item/completed", map[string]any{"threadId": root, "turnId": turn, "item": map[string]any{"id": "answer", "type": "agentMessage", "text": "parent done", "phase": "final_answer"}})
 			notify("thread/tokenUsage/updated", map[string]any{"threadId": root, "turnId": turn, "tokenUsage": map[string]any{"total": map[string]any{"inputTokens": total, "outputTokens": 0, "cachedInputTokens": 0, "reasoningOutputTokens": 0, "totalTokens": total}}})
@@ -42,7 +46,11 @@ func fixtureNativeChildren(p Provider, prompt, root, turn, endpoint, token strin
 	if prompt == "native-children-followup" {
 		if p == Claude {
 			task("task_updated", map[string]any{"patch": map[string]any{"status": "completed"}})
-			task("task_notification", map[string]any{"status": "completed", "summary": "private-summary-sentinel", "usage": map[string]any{"total_tokens": 10, "tool_uses": 2, "duration_ms": 9}})
+			childTokens := 10
+			if os.Getenv("FIXTURE_CHILD_LARGE_USAGE") == "1" {
+				childTokens = 500
+			}
+			task("task_notification", map[string]any{"status": "completed", "summary": "private-summary-sentinel", "usage": map[string]any{"total_tokens": childTokens, "tool_uses": 2, "duration_ms": 9}})
 		} else {
 			notify("item/completed", map[string]any{"threadId": root, "turnId": "turn-1", "item": map[string]any{"type": "subAgentActivity", "agentThreadId": child, "kind": "completed"}})
 			notify("turn/completed", map[string]any{"threadId": child, "turn": map[string]any{"id": "private-child-turn", "status": "completed"}})

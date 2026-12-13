@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"reflect"
 	"runtime"
@@ -146,6 +147,14 @@ func (h *Collaboration) AttachSupervisor(alias string, agent *Agent, options Sup
 	if !h.accepting || h.context.Err() != nil {
 		return ErrClosed
 	}
+	if h.limits != nil {
+		if o.TurnTimeout > h.limits.effective.CoordinationTimeout {
+			o.TurnTimeout = h.limits.effective.CoordinationTimeout
+		}
+		if o.MaxRepairs > h.limits.effective.MaxRepairsPerRoot {
+			o.MaxRepairs = h.limits.effective.MaxRepairsPerRoot
+		}
+	}
 	old := h.supervisor
 	if h.coordinator == nil || h.coordinator.options.Decisions != nil || old == nil && len(h.coordinator.records) != 0 || old != nil && (old.attached || old.active != 0 || old.policies != 0) {
 		return ErrSupervisorConfiguration
@@ -247,6 +256,7 @@ func (h *Collaboration) supervisorReleaseLocked() {
 	if s == nil || !s.attached {
 		return
 	}
+	h.invalidateLimitLeaseLocked(s.lease)
 	c := s.lease.agent.c
 	c.mu.Lock()
 	if c.lease == h {
@@ -260,6 +270,7 @@ func (h *Collaboration) supervisorReleaseLocked() {
 }
 func (h *Collaboration) supervisorStopLocked() {
 	if s := h.supervisor; s != nil {
+		h.invalidateLimitLeaseLocked(s.lease)
 		s.cancel()
 		s.lease.cancel()
 	}
@@ -471,13 +482,19 @@ func (h *Collaboration) supervisorRun(s *collaborationSupervisor, r *supervisorR
 			runErr = ErrCollaborationOverflow
 			return
 		}
+		if h.limits != nil && repair > 0 {
+			if err := h.limits.recordRepairLocked(req.Proposal.WorkID, req.RootID, req.ID+"-schema-"+fmt.Sprint(repair), "schema", req.RootDeadline, h.limitClock.Now()); err != nil {
+				h.mu.Unlock()
+				runErr = err
+				return
+			}
+		}
 		s.turns++
 		s.rootTurns[req.RootID]++
 		r.record.State = "queued"
 		ctx, cancel := context.WithCancelCause(r.source.route.context)
 		stopSupervisor := context.AfterFunc(s.context, func() { cancel(context.Cause(s.context)) })
-		duration := r.deadline.Sub(h.coordinator.options.Clock.Now())
-		timer := h.coordinator.options.Clock.NewTimer(duration)
+		timer := h.newDeadlineTimer(h.coordinator.options.Clock, r.deadline)
 		h.mu.Unlock()
 		turnDone := make(chan struct{})
 		go func() {
@@ -488,7 +505,11 @@ func (h *Collaboration) supervisorRun(s *collaborationSupervisor, r *supervisorR
 			}
 		}()
 		ctx = context.WithValue(ctx, supervisorObservationKey{}, s.lease)
-		result, taskErr := h.runNativeIntent(ctx, collaborationNativeIntent{kind: "supervisor", lease: s.lease, correlation: Correlation{CollaborationID: h.id, WorkID: req.Proposal.WorkID, Participant: s.alias}, prompt: string(prompt), event: func(e Event) {
+		kind := "supervisor"
+		if repair > 0 {
+			kind = "schema_repair"
+		}
+		result, taskErr := h.runNativeIntent(ctx, collaborationNativeIntent{kind: kind, rootID: req.RootID, proposalID: req.Proposal.ProposalID, deadline: r.deadline, lease: s.lease, correlation: Correlation{CollaborationID: h.id, WorkID: req.Proposal.WorkID, Participant: s.alias}, prompt: string(prompt), event: func(e Event) {
 			if e.Type == "task.queued" {
 				h.mu.Lock()
 				r.tasks[e.TaskID] = true

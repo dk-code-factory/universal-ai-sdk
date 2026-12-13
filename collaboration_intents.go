@@ -3,6 +3,8 @@ package agents
 import (
 	"context"
 	"runtime"
+	"sync/atomic"
+	"time"
 )
 
 // collaborationNativeIntent is the shared submission/actual-settlement boundary
@@ -12,6 +14,9 @@ import (
 // Configured delivery orders this boundary without adding a second delivery
 // claim, accounting owner, or guessed native completion.
 type collaborationNativeIntent struct {
+	rootID, proposalID string
+	deadline           time.Time
+
 	ping        *workLivenessPing
 	kind        string
 	assignment  *assignedAssignment
@@ -25,10 +30,53 @@ type collaborationNativeIntent struct {
 // The controller consumes it under c.mu immediately before workload acceptance.
 // Future internal predicates compose here, using the same key and submit path.
 type nativeIntentGuardKey struct{}
-type nativeIntentGuard struct{ liveness *workLivenessPing }
+type nativeIntentGuard struct {
+	liveness        *workLivenessPing
+	state           atomic.Uint32
+	manual          *manualCollaborationClockState
+	deadline        time.Time
+	expired         error // SDK-owned immutable cause; never a host error callback
+	done, leaseDone <-chan struct{}
+}
 
+func (g *nativeIntentGuard) authorization() *atomic.Uint32 {
+	if g.liveness != nil {
+		return &g.liveness.acceptance
+	}
+	return &g.state
+}
+func (g *nativeIntentGuard) invalidate() { g.authorization().CompareAndSwap(0, 2) }
 func (g *nativeIntentGuard) claim() error {
-	if g != nil && g.liveness != nil && !g.liveness.accept() {
+	if g == nil {
+		return nil
+	}
+	if g.manual != nil {
+		g.manual.mu.Lock()
+		defer g.manual.mu.Unlock()
+	}
+	if !g.deadline.IsZero() {
+		now := time.Now()
+		if g.manual != nil {
+			now = g.manual.now
+		}
+		if !now.Before(g.deadline) {
+			g.invalidate()
+			return g.expired
+		}
+	}
+	select {
+	case <-g.done:
+		g.invalidate()
+		return context.Canceled
+	default:
+	}
+	select {
+	case <-g.leaseDone:
+		g.invalidate()
+		return ErrClosed
+	default:
+	}
+	if !g.authorization().CompareAndSwap(0, 1) {
 		return ErrWorkStatusStale
 	}
 	return nil

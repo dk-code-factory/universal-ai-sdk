@@ -147,6 +147,26 @@ func main(){
  _=agents.WorkPingReceipt{Correlation:correlation,Accepted:true,TaskID:"ping",Generation:1,Physical:true}
  _=agents.WorkLivenessState{Correlation:correlation,Armed:true,LastReportID:"report",Pings:[]agents.WorkPingReceipt{}}
  _=agents.WorkLivenessOptions{Disabled:true}
+ limitCtx,limitCancel:=context.WithCancel(context.Background())
+ manual,err:=agents.NewManualCollaborationClock(time.Date(2040,1,1,0,0,0,0,time.UTC));if err!=nil{panic(err)}
+ if err:=manual.Advance(time.Second);err!=nil{panic(err)}
+ if err:=manual.Advance(-time.Nanosecond);!errors.Is(err,agents.ErrCollaborationClock){panic("backwards SDK clock accepted")}
+ limitInput:=make(chan agents.Work,2)
+ bounded,err:=agents.NewCollaboration(limitCtx,agents.CollaborationOptions{Work:limitInput,Limits:&agents.CollaborationLimits{Clock:manual,MaxNativeAttempts:1,MaxTotalNativeAttempts:1,MaxClaimRecords:2,MaxRepairsPerRoot:1,WorkTimeout:time.Minute,CoordinationTimeout:time.Second}})
+ if err!=nil{panic(err)}
+ defer closeWithin(limitCancel,func()error{err:=bounded.Close();if errors.Is(err,context.Canceled)||errors.Is(err,agents.ErrCollaborationLimit){return nil};return err})
+ limitTools,err:=bounded.Tools("bounded",agents.CollaborationWorkOperation());if err!=nil{panic(err)}
+ limitTeam,err:=agents.New(agents.Options{Backend:backend{},Agents:map[string]agents.AgentConfig{"bounded":{Provider:agents.Codex,Tools:limitTools}}});if err!=nil{panic(err)};defer closeWithin(limitCancel,limitTeam.Close)
+ limitAgent,err:=limitTeam.Start(limitCtx,"bounded");if err!=nil{panic(err)};defer closeWithin(limitCancel,limitAgent.Close)
+ if err:=bounded.Attach("bounded",limitAgent);err!=nil{panic(err)}
+ limitInput<-agents.Work{ID:"bounded-first",Goal:"work",Assignee:"bounded",Limits:agents.WorkLimits{MaxNativeAttempts:1,MaxRepairsPerRoot:1,Timeout:time.Second}}
+ select{case admission:=<-bounded.Admissions():if !admission.Admitted{panic(admission.Err)};case <-ctx.Done():panic(ctx.Err())}
+ select{case outcome:=<-bounded.Outcomes():if outcome.Outcome.Err!=nil||outcome.Outcome.Result.TaskID==""{panic("bounded execution failed")};case <-ctx.Done():panic(ctx.Err())}
+ budgetView,err:=bounded.SpendingEligibility(agents.CollaborationEligibilityRequest{Participant:"bounded",WorkID:"bounded-first"});if err!=nil||budgetView.AgentID!=limitAgent.Status().AgentID||budgetView.Spending.RunID==""||budgetView.Spending.Agent!="bounded"||budgetView.NativeAttempts==nil{panic("missing exact financial/count attribution")}
+ limitInput<-agents.Work{ID:"bounded-denied",Goal:"work",Assignee:"bounded"}
+ select{case admission:=<-bounded.Admissions():if !admission.Admitted{panic(admission.Err)};case <-ctx.Done():panic(ctx.Err())}
+ select{case outcome:=<-bounded.Outcomes():var exhausted *agents.CollaborationLimitError;if !errors.Is(outcome.Outcome.Err,agents.ErrCollaborationLimit)||!errors.As(outcome.Outcome.Err,&exhausted)||exhausted.WorkID!="bounded-denied"{panic("missing typed execution exhaustion")};case <-ctx.Done():panic(ctx.Err())}
+ if s:=bounded.Snapshot().Limits;s==nil||s.Accepted!=1||s.Effective.MaxNativeAttempts!=1||s.Capacities["delivery.active"]<=0||s.Timeouts["work"]<=0{panic("missing bounded recovery")}
  assignedCtx,assignedCancel:=context.WithCancel(context.Background())
  assignedInput:=make(chan agents.AssignedWork,1)
  assigned,err:=agents.NewCollaboration(assignedCtx,agents.CollaborationOptions{AssignedWork:&agents.AssignedWorkOptions{Work:assignedInput,StatusPolicy:func(ctx context.Context,r agents.WorkReport,s agents.AssignedWorkSnapshot)(agents.WorkStatusDecision,error){return agents.WorkStatusDecision{Revision:s.Revision},ctx.Err()}}})

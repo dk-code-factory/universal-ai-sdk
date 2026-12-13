@@ -328,6 +328,13 @@ func (h *Collaboration) coordinatorProposalLocked(route *peerRoute, effects Coor
 		parentID = parent.row.Request.ID
 	}
 	deadline := now.Add(c.options.Timeout)
+	if h.limits != nil {
+		var err error
+		deadline, err = h.limits.waitDeadlineLocked(route.work.row.WorkID, rootDeadline, now)
+		if err != nil {
+			return err
+		}
+	}
 	if rootDeadline.Before(deadline) {
 		deadline = rootDeadline
 	}
@@ -374,6 +381,11 @@ func (h *Collaboration) coordinatorProposalLocked(route *peerRoute, effects Coor
 	r.root = r
 	if parent != nil {
 		r.root = parent.root
+		if h.limits != nil {
+			if err := h.limits.recordRepairLocked(req.Proposal.WorkID, req.RootID, req.ID, "participant", req.RootDeadline, now); err != nil {
+				return err
+			}
+		}
 		r.root.repairs++
 	}
 	c.records = append(c.records, r)
@@ -649,7 +661,7 @@ func (h *Collaboration) coordinatorArmLocked(r *coordinatorRecord, deadline time
 	h.coordinatorEndRequestLocked(r)
 	r.deadline = deadline
 	r.done = make(chan struct{})
-	timer := h.coordinator.options.Clock.NewTimer(deadline.Sub(h.coordinator.options.Clock.Now()))
+	timer := h.newDeadlineTimer(h.coordinator.options.Clock, deadline)
 	r.timer = timer
 	done := r.done
 	go func() {

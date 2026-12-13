@@ -24,7 +24,10 @@ var (
 
 // WorkLimits bounds a work item's complete lifetime, including scheduler waits.
 // Zero Timeout uses the collaboration's WorkTimeout; a larger value is rejected.
-type WorkLimits struct{ Timeout time.Duration }
+type WorkLimits struct {
+	Timeout                              time.Duration
+	MaxNativeAttempts, MaxRepairsPerRoot int
+}
 
 // Work is a proposal, not an admission. ID defaults to an SDK-generated ID.
 // Assignee is an attached participant alias. Context may be nil. Goal is the
@@ -47,6 +50,8 @@ type CollaborationControl struct{ CancelWorkID string }
 // The SDK reads Work directly without an additional intake queue; the caller
 // chooses its channel capacity. Neither input is ever closed by the SDK.
 type CollaborationOptions struct {
+	Limits *CollaborationLimits
+
 	Work              <-chan Work
 	Control           <-chan CollaborationControl
 	MaxPending        int
@@ -114,6 +119,8 @@ type CollaborationParticipant struct {
 // in admission order; participants are sorted by alias. Err is the first engine
 // failure (ordinary work failures do not fail the collaboration).
 type CollaborationSnapshot struct {
+	Limits *CollaborationLimitSnapshot
+
 	ID                string
 	Closed            bool // admission has stopped
 	Done              bool
@@ -138,6 +145,9 @@ type collaborationLease struct {
 	revision uint64
 }
 type collaborationWork struct {
+	limitDeadline time.Time
+	limitErr      error
+
 	assigned         *assignedWorkRecord
 	row              CollaborationWork
 	cancel           context.CancelFunc
@@ -162,6 +172,12 @@ type collaborationWork struct {
 // Existing Backend implementations must honor cancellation; user callbacks must
 // return, as with ordinary Agent.Close. Coordination holds no native slots.
 type Collaboration struct {
+	limits             *collaborationLimitState
+	limitClock         CollaborationClock
+	limitManual        *manualCollaborationClockState
+	limitTimer         CollaborationTimer
+	limitTimerDeadline time.Time
+
 	context            context.Context
 	mu                 sync.Mutex
 	id                 string
@@ -226,7 +242,11 @@ func NewCollaboration(ctx context.Context, options CollaborationOptions) (*Colla
 	if options.WorkTimeout == 0 {
 		options.WorkTimeout = 5 * time.Minute
 	}
-	deliveryConfigured := options.Delivery != nil || (options.WorkLiveness != nil && !options.WorkLiveness.Disabled)
+	clock, manual, clockErr := normalizeCollaborationClockOptions(&options)
+	if clockErr != nil {
+		return nil, clockErr
+	}
+	deliveryConfigured := options.Limits != nil || options.Delivery != nil || (options.WorkLiveness != nil && !options.WorkLiveness.Disabled)
 	if err := normalizeWorkDelivery(&options); err != nil {
 		return nil, err
 	}
@@ -246,6 +266,31 @@ func NewCollaboration(ctx context.Context, options CollaborationOptions) (*Colla
 		return nil, err
 	}
 	h := &Collaboration{deliveryConfigured: deliveryConfigured, assigned: assigned, coordinator: coordinator, peers: peers, context: ctx, id: newID(), options: options, accepting: true, leases: make(map[string]*collaborationLease), byID: make(map[string]*collaborationWork), intentQueues: make(map[*collaborationLease]*collaborationIntentQueue), wake: make(chan struct{}, 1), admissions: make(chan WorkAdmission, options.AdmissionCapacity), outcomes: make(chan WorkOutcome, options.OutcomeCapacity), events: make(chan Event, options.EventCapacity), done: make(chan struct{})}
+	h.limitClock, h.limitManual = clock, manual
+	if options.Limits != nil {
+		aliases := collaborationLimitAliases{WorkTimeout: options.WorkTimeout, CoordinationTimeout: 30 * time.Second}
+		if coordinator != nil {
+			aliases.CoordinationTimeout = coordinator.options.Timeout
+			aliases.MaxRepairsPerRoot = coordinator.options.MaxRepairs
+		}
+		effective, e := normalizeCollaborationLimits(options.Limits, aliases)
+		if e != nil {
+			return nil, e
+		}
+		h.options.WorkTimeout = effective.WorkTimeout
+		if coordinator != nil {
+			coordinator.options.Timeout = effective.CoordinationTimeout
+			coordinator.options.MaxRepairs = effective.MaxRepairsPerRoot
+		}
+		roots := options.MaxWork
+		if peers != nil {
+			roots = peers.options.MaxProposals
+		}
+		h.limits, err = newCollaborationLimitState(h.id, *effective, options.MaxWork, roots)
+		if err != nil {
+			return nil, err
+		}
+	}
 	h.liveness, err = newCollaborationLiveness(h, options.WorkLiveness)
 	if err != nil {
 		return nil, err
@@ -365,6 +410,7 @@ func (h *Collaboration) releaseLocked(participant string) {
 	if lease == nil {
 		return
 	}
+	h.invalidateLimitLeaseLocked(lease)
 	h.liveness.retireLeaseLocked(lease)
 	c := lease.agent.c
 	c.mu.Lock()
@@ -415,6 +461,7 @@ func (h *Collaboration) signal() {
 	}
 }
 func (h *Collaboration) stopLocked(err error) {
+	h.retireAllLimitsLocked()
 	h.supervisorStopLocked()
 	h.stopping = true
 	h.liveness.stopLocked("closed")
@@ -479,6 +526,7 @@ func (h *Collaboration) loop(ctx context.Context) {
 				h.assignedSettleLocked(w)
 			}
 		}
+		h.advanceLimitsLocked()
 		h.advanceLivenessLocked()
 		h.advanceDeliveryLocked()
 		if !h.accepting {
@@ -490,6 +538,7 @@ func (h *Collaboration) loop(ctx context.Context) {
 				h.releaseLocked(alias)
 			}
 			h.supervisorReleaseLocked()
+			h.stopLimitTimerLocked()
 			h.finished = true
 			close(h.admissions)
 			close(h.outcomes)
@@ -519,12 +568,16 @@ func (h *Collaboration) loop(ctx context.Context) {
 			h.mu.Unlock()
 			return
 		}
-		timerChannel := h.liveness.timerChannelLocked()
+		timerChannel := h.deadlineTimerChannelLocked()
 		h.mu.Unlock()
 		select {
 		case <-timerChannel:
 			h.mu.Lock()
-			h.liveness.timerFiredLocked()
+			if h.limits != nil {
+				h.stopLimitTimerLocked()
+			} else {
+				h.liveness.timerFiredLocked()
+			}
 			h.mu.Unlock()
 		case <-ctx.Done():
 			h.mu.Lock()
@@ -586,6 +639,7 @@ func (h *Collaboration) loop(ctx context.Context) {
 			}
 			h.mu.Lock()
 			if w := h.byID[command.CancelWorkID]; w != nil {
+				h.retireLimitWorkLocked(w)
 				if w.assigned != nil {
 					h.assignedCancelLocked(w, context.Canceled)
 				}
@@ -602,6 +656,7 @@ func (h *Collaboration) loop(ctx context.Context) {
 	}
 }
 func (h *Collaboration) admit(proposal Work) {
+	preflight, preflightErr := h.admissionSpending(proposal.Assignee)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if !h.accepting {
@@ -636,6 +691,15 @@ func (h *Collaboration) admit(proposal Work) {
 	if err == nil && (proposal.Limits.Timeout < 0 || proposal.Limits.Timeout > h.options.WorkTimeout) {
 		err = errors.New("work timeout exceeds collaboration limit")
 	}
+	if err == nil {
+		err = h.validateWorkCountOptions(proposal.Limits)
+	}
+	if err == nil {
+		err = preflightErr
+	}
+	if err == nil {
+		err = h.admissionSourceLocked(proposal.Assignee, preflight)
+	}
 	parent := proposal.Context
 	if parent == nil {
 		parent = context.Background()
@@ -650,13 +714,24 @@ func (h *Collaboration) admit(proposal Work) {
 		if timeout == 0 {
 			timeout = h.options.WorkTimeout
 		}
-		workCtx, cancel := context.WithTimeout(parent, timeout)
+		workCtx, cancel := h.workContext(parent, timeout)
 		w := &collaborationWork{row: CollaborationWork{Correlation: correlation, Goal: proposal.Goal, AgentID: lease.agent.c.id, State: "admitted"}, cancel: cancel, ready: make(chan struct{}), context: workCtx, lease: lease}
 		if h.peers != nil {
-			deadline, _ := workCtx.Deadline()
-			w.routeContext, w.routeCancel = context.WithDeadline(parent, deadline)
+			if h.limits != nil {
+				w.routeContext, w.routeCancel = context.WithCancel(parent)
+			} else {
+				deadline, _ := workCtx.Deadline()
+				w.routeContext, w.routeCancel = context.WithDeadline(parent, deadline)
+			}
 		}
-		if err := h.liveness.reserveLocked(w); err != nil {
+		if err := h.reserveWorkLimitsLocked(w, proposal.Limits, parent); err != nil {
+			cancel()
+			if w.routeCancel != nil {
+				w.routeCancel()
+			}
+			receipt.Err = err
+		} else if err := h.liveness.reserveLocked(w); err != nil {
+			h.rollbackWorkLimitsLocked(w)
 			cancel()
 			if w.routeCancel != nil {
 				w.routeCancel()
@@ -706,6 +781,19 @@ func (h *Collaboration) execute(ctx context.Context, w *collaborationWork, lease
 	// SDK locks and retain its safe result alongside the privileged original.
 	terminal.participantErr = classifyParticipantError(terminal.Outcome.Err)
 	h.mu.Lock()
+	// Final submission can observe expiry before the core timer runs. Reconcile
+	// this work under its existing limit owner before publishing its sole outcome.
+	if h.limits != nil {
+		row := h.limits.works[w.row.WorkID]
+		if row != nil && !row.row.Retired && !h.limitClock.Now().Before(row.row.Deadline) {
+			err := h.limits.exhaustionLocked(row, CollaborationWorkLifetime, CollaborationLimitWork, 0, 0, 0, collaborationLimitTarget{})
+			h.exhaustLimitWorkLocked(w, err)
+		}
+	}
+	if w.limitErr != nil {
+		terminal.Outcome.Err = errors.Join(terminal.Outcome.Err, w.limitErr)
+		terminal.State = "cancelled"
+	}
 	w.row.State = terminal.State
 	stored := copyWorkOutcome(terminal)
 	w.row.Outcome = &stored
@@ -730,6 +818,11 @@ func (h *Collaboration) Snapshot() CollaborationSnapshot {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	snapshot := CollaborationSnapshot{ID: h.id, Closed: !h.accepting, Done: h.finished, Err: h.err, Peers: h.peerSnapshotLocked(), Coordinator: h.coordinatorSnapshotLocked(), ParticipantPolicy: h.participantPolicySnapshotLocked(), Delivery: h.deliverySnapshotLocked(), WorkLiveness: h.liveness.snapshotLocked(), Supervisor: h.supervisorSnapshotLocked()}
+	if h.limits != nil {
+		row := h.limits.snapshotLocked()
+		row.Capacities, row.Timeouts = h.limitOwnerBoundsLocked()
+		snapshot.Limits = &row
+	}
 	for alias, lease := range h.leases {
 		snapshot.Participants = append(snapshot.Participants, CollaborationParticipant{Participant: alias, AgentID: lease.agent.c.id})
 	}

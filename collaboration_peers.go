@@ -410,15 +410,24 @@ func (h *Collaboration) peerProposeLocked(inv CollaborationInvocation, stamp col
 	if len(parents) > 0 {
 		parent = parents[0]
 	}
-	routeCtx, cancel := context.WithTimeout(w.routeContext, p.options.Timeout)
-	if parent != nil {
-		cancel()
+	var routeCtx context.Context
+	var cancel context.CancelFunc
+	if h.limits != nil {
+		routeCtx, cancel = context.WithCancel(w.routeContext)
+	} else if parent != nil {
 		routeCtx, cancel = context.WithDeadline(w.routeContext, parent.row.Request.RootDeadline)
+	} else {
+		routeCtx, cancel = context.WithTimeout(w.routeContext, p.options.Timeout)
 	}
 	deadline, _ := routeCtx.Deadline()
+	created, deadline, deadlineErr := h.rootLimitDeadlineLocked(w, parent, deadline)
+	if deadlineErr != nil {
+		cancel()
+		return PeerReceipt{}, deadlineErr
+	}
 	requested := append([]string(nil), recipients...)
 	sort.Strings(requested)
-	proposal := PeerProposal{Correlation: inv.Correlation, ProposalID: newID(), Key: key, AgentID: inv.AgentID, TaskID: inv.TaskID, MembershipRevision: inv.MembershipRevision, GrantRevision: inv.GrantRevision, Recipients: requested, Group: group, Content: content, Candidates: candidates, Revision: h.peerRevisionLocked(), CreatedAt: time.Now().UTC(), Deadline: deadline.UTC()}
+	proposal := PeerProposal{Correlation: inv.Correlation, ProposalID: newID(), Key: key, AgentID: inv.AgentID, TaskID: inv.TaskID, MembershipRevision: inv.MembershipRevision, GrantRevision: inv.GrantRevision, Recipients: requested, Group: group, Content: content, Candidates: candidates, Revision: h.peerRevisionLocked(), CreatedAt: created, Deadline: deadline.UTC()}
 	route := &peerRoute{row: PeerRoutingRecord{Proposal: proposal, State: "pending"}, source: stamp.membership, work: w, context: routeCtx, cancel: cancel}
 	c := stamp.controller
 	c.mu.Lock()
@@ -444,6 +453,11 @@ func (h *Collaboration) peerProposeLocked(inv CollaborationInvocation, stamp col
 		}
 	}
 	go h.peerWatch(route)
+	if h.limits != nil {
+		// Original roots now use SDK expiry, so wake the existing nearest-timer
+		// owner even while the source native turn is still running.
+		h.signal()
+	}
 	return PeerReceipt{ProposalID: proposal.ProposalID, WorkID: inv.WorkID, State: "proposed"}, outputErr
 }
 func (h *Collaboration) peerWatch(route *peerRoute) {
@@ -571,7 +585,11 @@ func (h *Collaboration) peerPrepareLocked(route *peerRoute, d PeerDecision, grou
 	if err := route.context.Err(); err != nil {
 		return plan, err
 	}
-	if !time.Now().Before(route.row.Proposal.Deadline) {
+	now := time.Now()
+	if h.limits != nil {
+		now = h.limitClock.Now()
+	}
+	if !now.Before(route.row.Proposal.Deadline) {
 		return plan, context.DeadlineExceeded
 	}
 	if d.Revision != h.peerRevisionLocked() {
@@ -760,10 +778,17 @@ func (h *Collaboration) peerDeliver(route *peerRoute, delivery *peerDelivery) {
 	}
 	h.mu.Unlock()
 	encoded, _ := json.Marshal(payload)
-	result, err := h.runNativeIntent(route.context, collaborationNativeIntent{kind: kind, lease: delivery.lease, correlation: payload.Correlation, prompt: string(encoded), event: func(e Event) { h.peerEmit(delivery, e) }})
+	rootID := ""
+	deadline := payload.Repair
+	sourceDeadline := route.row.Proposal.Deadline
+	if deadline != nil {
+		rootID = deadline.RootID
+		sourceDeadline = deadline.Deadline
+	}
+	result, err := h.runNativeIntent(route.context, collaborationNativeIntent{kind: kind, rootID: rootID, proposalID: payload.ProposalID, deadline: sourceDeadline, lease: delivery.lease, correlation: payload.Correlation, prompt: string(encoded), event: func(e Event) { h.peerEmit(delivery, e) }})
 	h.mu.Lock()
 	delivery.row.TaskID = result.TaskID
-	if errors.Is(err, ErrBackpressure) {
+	if errors.Is(err, ErrBackpressure) && !errors.Is(err, ErrCollaborationLimit) {
 		h.stopLocked(ErrCollaborationOverflow)
 	}
 	state := "completed"
