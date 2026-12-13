@@ -88,8 +88,8 @@ func protocolCallbackFromContext(ctx context.Context) *collaborationCallback {
 	callback, _ := ctx.Value(collaborationCallbackKey{}).(*collaborationCallback)
 	return callback
 }
-func (callback *collaborationCallback) finishLocked() {
-	if callback == nil || !callback.active {
+func (callback *collaborationCallback) finishLocked(h *Collaboration) {
+	if callback == nil || callback.h != h || !callback.active {
 		return
 	}
 	callback.active = false
@@ -105,7 +105,7 @@ func (callback *collaborationCallback) finishLocked() {
 func (callback *collaborationCallback) finish() {
 	if callback != nil {
 		callback.h.mu.Lock()
-		callback.finishLocked()
+		callback.finishLocked(callback.h)
 		callback.h.mu.Unlock()
 	}
 }

@@ -443,3 +443,69 @@ func TestWorkOwnershipProtocolHandoffRetainsAdmission(t *testing.T) {
 		})
 	}
 }
+
+type ownershipChangedStampContext struct {
+	context.Context
+	other context.Context
+	calls atomic.Int32
+}
+
+func (ctx *ownershipChangedStampContext) Value(key any) any {
+	if _, ok := key.(collaborationExecutionKey); ok && ctx.calls.Add(1) > 1 {
+		return ctx.other.Value(key)
+	}
+	return ctx.Context.Value(key)
+}
+
+func TestWorkOwnershipChangedStampCannotRelinquishForeignTicket(t *testing.T) {
+	for _, prebound := range []bool{false, true} {
+		t.Run(fmt.Sprint(prebound), func(t *testing.T) {
+			original, firstInput := newOwnershipRegressionFixture(t, prebound, []string{"a"}, CollaborationOperation{}, nil)
+			foreign, secondInput := newOwnershipRegressionFixture(t, prebound, []string{"a"}, CollaborationOperation{}, nil)
+			firstInput <- Work{ID: "source", Goal: "first actual source", Assignee: "a"}
+			secondInput <- Work{ID: "source", Goal: "second actual source", Assignee: "a"}
+			collabReceive(t, original.h.Admissions())
+			collabReceive(t, foreign.h.Admissions())
+			first, second := collabReceive(t, original.sessions), collabReceive(t, foreign.sessions)
+			observed, stop, joined := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			var stopOnce sync.Once
+			go func() {
+				defer close(joined)
+				_ = original.h.Snapshot()
+				close(observed)
+				for {
+					select {
+					case <-stop:
+						return
+					default:
+						// Snapshot reads callback occupancy under its actual registry
+						// mutex while the other registry rejects the changed source.
+						_ = original.h.Snapshot()
+					}
+				}
+			}()
+			t.Cleanup(func() { stopOnce.Do(func() { close(stop) }); waitOwnershipSignal(t, joined) })
+			waitOwnershipSignal(t, observed)
+			for i := 0; i < 100; i++ {
+				call := first
+				// Both stamps are genuine SDK Run values. The caller changes
+				// which parent supplies Value only after C1 admitted the first.
+				call.ctx = &ownershipChangedStampContext{Context: first.ctx, other: second.ctx}
+				if _, err := assignedTool(t, call, "coordinate", map[string]any{"action": "state", "key": fmt.Sprint(i), "effects": CoordinatorEffects{Metadata: []CoordinatorMetadata{{Participant: "a", Values: map[string]string{"test": "changed source"}}}}}); !errors.Is(err, ErrCollaborationTools) {
+					t.Fatal("changed source gained protocol authority", err)
+				}
+			}
+			stopOnce.Do(func() { close(stop) })
+			waitOwnershipSignal(t, joined)
+			for _, f := range []*assignedFixture{original, foreign} {
+				f.h.mu.Lock()
+				active := f.h.callbackActive
+				workActive := f.h.byID["source"].callbacks
+				f.h.mu.Unlock()
+				if active != 0 || workActive != 0 || len(f.h.Snapshot().Coordinator.Records) != 0 {
+					t.Fatal("changed source leaked callback or proposal ownership", active, workActive)
+				}
+			}
+		})
+	}
+}

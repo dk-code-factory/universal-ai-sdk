@@ -46,7 +46,7 @@ func CollaborationCoordinatorOperation() CollaborationOperation {
 		h := stamp.membership.handle
 		contextErr := ctx.Err()
 		h.mu.Lock()
-		callback.finishLocked()
+		callback.finishLocked(h)
 		defer h.mu.Unlock()
 		if h.coordinator == nil {
 			return nil, ErrUnsupportedFeature

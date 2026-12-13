@@ -219,7 +219,7 @@ func CollaborationPeerOperation() CollaborationOperation {
 		h := stamp.membership.handle
 		contextErr := ctx.Err()
 		h.mu.Lock()
-		callback.finishLocked()
+		callback.finishLocked(h)
 		defer h.mu.Unlock()
 		if err := h.collaborationInvocationLocked(contextErr, inv, stamp, "peer"); err != nil {
 			return nil, err

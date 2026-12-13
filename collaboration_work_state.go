@@ -607,7 +607,7 @@ func executeWorkOperation(ctx context.Context, inv CollaborationInvocation, inpu
 	}
 	contextErr := ctx.Err()
 	h.mu.Lock()
-	callback.finishLocked()
+	callback.finishLocked(h)
 	defer h.mu.Unlock()
 	w := h.byID[inv.WorkID]
 	if h.assigned == nil || w == nil || w.assigned == nil || h.finished || h.context.Err() != nil {
