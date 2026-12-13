@@ -87,7 +87,13 @@ func (m *LocalWorkspaceManager) Create(ctx context.Context, request WorkspaceReq
 	}
 	root := m.Root
 	if root == "" {
-		root = filepath.Join(os.TempDir(), fmt.Sprintf("universal-ai-sdk-workspaces-%d", os.Getuid()))
+		// System temporary paths may contain trusted aliases (for example /var
+		// or a symlinked TMPDIR). Explicit caller paths retain strict validation.
+		temporary, err := filepath.EvalSymlinks(os.TempDir())
+		if err != nil {
+			return nil, err
+		}
+		root = filepath.Join(temporary, fmt.Sprintf("universal-ai-sdk-workspaces-%d", os.Getuid()))
 	}
 	root, err := filepath.Abs(root)
 	if err != nil {

@@ -84,7 +84,7 @@ func TestManagedWorkspaceCleanupCancellationDuringDeletion(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	w, err := (&LocalWorkspaceManager{Root: t.TempDir()}).Create(ctx, WorkspaceRequest{})
+	w, err := (&LocalWorkspaceManager{Root: workspaceTempDir(t)}).Create(ctx, WorkspaceRequest{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,10 +150,45 @@ func TestManagedWorkspaceDefaultAndIndependentInstances(t *testing.T) {
 	assertWorkspaceExists(t, b.Directory(), false)
 }
 
+func TestManagedWorkspaceDefaultWithSymlinkedTempDirectory(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	physical := workspaceTempDir(t)
+	link := filepath.Join(workspaceTempDir(t), "temporary-alias")
+	if err := os.Symlink(physical, link); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestManagedWorkspaceTempRootHelper$")
+	cmd.Env = mergeEnv(os.Environ(), []string{"TMPDIR=" + link, "SDK_WORKSPACE_TEMP_HELPER=1"})
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("symlinked temporary root: %s: %v", output, err)
+	}
+}
+
+func TestManagedWorkspaceTempRootHelper(t *testing.T) {
+	if os.Getenv("SDK_WORKSPACE_TEMP_HELPER") != "1" {
+		return
+	}
+	o, ctx := managedTeam(t, &lifecycleBackend{}, nil, "")
+	a, err := o.Start(ctx, "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	physical, err := filepath.EvalSymlinks(a.Directory())
+	if err != nil || physical != a.Directory() {
+		t.Fatal("default workspace was not canonicalized", physical, err)
+	}
+	if err := managedClose(t, ctx, a.Close); err != nil {
+		t.Fatal(err)
+	}
+	assertWorkspaceExists(t, physical, false)
+}
+
 func TestManagedWorkspaceCustomManagerAndExplicitOverride(t *testing.T) {
 	t.Parallel()
 	var creates, cleanups atomic.Int32
-	dir := t.TempDir()
+	dir := workspaceTempDir(t)
 	manager := workspaceManagerFunc(func(ctx context.Context, r WorkspaceRequest) (ManagedWorkspace, error) {
 		creates.Add(1)
 		if r.AgentID == "" || r.RunID == "" || r.Agent != "a" || r.Provider != Codex {
@@ -212,7 +247,7 @@ func TestManagedWorkspaceCleanupFollowsBackendAndRunningWork(t *testing.T) {
 			assertWorkspaceExists(t, dir, true)
 			return os.WriteFile(filepath.Join(dir, "last-output"), []byte("done"), 0600)
 		}}
-	o, ctx := managedTeam(t, b, &LocalWorkspaceManager{Root: t.TempDir()}, "")
+	o, ctx := managedTeam(t, b, &LocalWorkspaceManager{Root: workspaceTempDir(t)}, "")
 	a, err := o.Start(ctx, "a")
 	if err != nil {
 		t.Fatal(err)
@@ -234,7 +269,7 @@ func TestManagedWorkspaceFailureCleanupAndErrorPropagation(t *testing.T) {
 			defer cancel()
 			failure := errors.New("startup failure")
 			var creates, cleanups, starts atomic.Int32
-			dir := t.TempDir()
+			dir := workspaceTempDir(t)
 			manager := workspaceManagerFunc(func(context.Context, WorkspaceRequest) (ManagedWorkspace, error) {
 				creates.Add(1)
 				w := &managedWorkspaceFixture{dir: dir, cleanup: func(cleanup context.Context) error {
@@ -306,7 +341,7 @@ func TestManagedWorkspaceTeamCloseCancelsAllocation(t *testing.T) {
 func TestManagedWorkspaceFailedBackendClosePreservesFiles(t *testing.T) {
 	t.Parallel()
 	failure := errors.New("backend still running")
-	o, ctx := managedTeam(t, &lifecycleBackend{close: func(context.Context, string) error { return failure }}, &LocalWorkspaceManager{Root: t.TempDir()}, "", failure)
+	o, ctx := managedTeam(t, &lifecycleBackend{close: func(context.Context, string) error { return failure }}, &LocalWorkspaceManager{Root: workspaceTempDir(t)}, "", failure)
 	a, err := o.Start(ctx, "a")
 	if err != nil {
 		t.Fatal(err)
@@ -328,7 +363,7 @@ func TestManagedWorkspaceCleanupFailureReachesTeamClose(t *testing.T) {
 	t.Parallel()
 	failure := errors.New("cleanup failed")
 	manager := workspaceManagerFunc(func(context.Context, WorkspaceRequest) (ManagedWorkspace, error) {
-		return &managedWorkspaceFixture{dir: t.TempDir(), cleanup: func(context.Context) error { return failure }}, nil
+		return &managedWorkspaceFixture{dir: workspaceTempDir(t), cleanup: func(context.Context) error { return failure }}, nil
 	})
 	o, ctx := managedTeam(t, &lifecycleBackend{}, manager, "", failure)
 	a, err := o.Start(ctx, "a")
@@ -344,11 +379,14 @@ func TestManagedWorkspaceCleanupFailureReachesTeamClose(t *testing.T) {
 }
 
 func TestManagedWorkspaceGitWorktreeAndPreserve(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is required for the worktree fixture")
+	}
 	for _, preserve := range []bool{false, true} {
 		t.Run(map[bool]string{false: "remove", true: "preserve"}[preserve], func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			source := t.TempDir()
+			source := workspaceTempDir(t)
 			workspaceGit(t, ctx, source, "init", "-q")
 			workspaceGit(t, ctx, source, "config", "user.email", "fixture@example.invalid")
 			workspaceGit(t, ctx, source, "config", "user.name", "Fixture")
@@ -358,7 +396,7 @@ func TestManagedWorkspaceGitWorktreeAndPreserve(t *testing.T) {
 			workspaceGit(t, ctx, source, "add", ".")
 			workspaceGit(t, ctx, source, "commit", "-qm", "base")
 			base := workspaceGit(t, ctx, source, "rev-parse", "HEAD")
-			manager := &LocalWorkspaceManager{Root: t.TempDir(), SourceDirectory: source, Preserve: preserve}
+			manager := &LocalWorkspaceManager{Root: workspaceTempDir(t), SourceDirectory: source, Preserve: preserve}
 			o, ctx := managedTeam(t, &lifecycleBackend{}, manager, "")
 			a, err := o.Start(ctx, "a")
 			if err != nil {
@@ -404,7 +442,7 @@ func TestManagedWorkspaceGitWorktreeAndPreserve(t *testing.T) {
 func TestManagedWorkspaceForkGetsIndependentDirectory(t *testing.T) {
 	t.Parallel()
 	b := newForkTestBackend()
-	o, ctx := managedTeam(t, b, &LocalWorkspaceManager{Root: t.TempDir()}, "")
+	o, ctx := managedTeam(t, b, &LocalWorkspaceManager{Root: workspaceTempDir(t)}, "")
 	a, err := o.Start(ctx, "a")
 	if err != nil {
 		t.Fatal(err)
@@ -427,7 +465,7 @@ func TestManagedWorkspaceWrappersReuseUntilTeamClose(t *testing.T) {
 	t.Parallel()
 	o, ctx := managedTeam(t, backendFunc(func(_ context.Context, r Request, _ func(Event)) (Response, error) {
 		return Response{Text: r.Agent.Directory}, nil
-	}), &LocalWorkspaceManager{Root: t.TempDir()}, "")
+	}), &LocalWorkspaceManager{Root: workspaceTempDir(t)}, "")
 	first, err := contentTestRun(t, ctx, o, "a", "first")
 	if err != nil {
 		t.Fatal(err)
@@ -448,8 +486,8 @@ func TestManagedWorkspaceWrappersReuseUntilTeamClose(t *testing.T) {
 
 func TestManagedWorkspaceInvalidGitSourceDoesNotAllocate(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
-	manager := &LocalWorkspaceManager{Root: root, SourceDirectory: t.TempDir()}
+	root := workspaceTempDir(t)
+	manager := &LocalWorkspaceManager{Root: root, SourceDirectory: workspaceTempDir(t)}
 	o, ctx := managedTeam(t, &lifecycleBackend{}, manager, "")
 	if _, err := o.Start(ctx, "a"); err == nil {
 		t.Fatal("non-Git source accepted")
@@ -464,7 +502,7 @@ func TestManagedWorkspaceRecoveryAndLiveLease(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	root := t.TempDir()
+	root := workspaceTempDir(t)
 	m := &LocalWorkspaceManager{Root: root}
 	live, err := m.Create(ctx, WorkspaceRequest{})
 	if err != nil {
@@ -521,7 +559,7 @@ func TestManagedWorkspaceInheritedLeaseProtectsSurvivingHarness(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	manager := &LocalWorkspaceManager{Root: t.TempDir()}
+	manager := &LocalWorkspaceManager{Root: workspaceTempDir(t)}
 	w, err := manager.Create(ctx, WorkspaceRequest{})
 	if err != nil {
 		t.Fatal(err)
@@ -533,7 +571,7 @@ func TestManagedWorkspaceInheritedLeaseProtectsSurvivingHarness(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.close()
+	contentTestCleanup(t, cancel, func() error { conn.close(); return nil })
 	select {
 	case <-conn.events:
 	case <-ctx.Done():
@@ -549,7 +587,9 @@ func TestManagedWorkspaceInheritedLeaseProtectsSurvivingHarness(t *testing.T) {
 	}
 	defer live.Cleanup(ctx)
 	assertWorkspaceExists(t, w.Directory(), true)
-	conn.close()
+	if err := managedClose(t, ctx, func() error { conn.close(); return nil }); err != nil {
+		t.Fatal(err)
+	}
 	next, err := manager.Create(ctx, WorkspaceRequest{})
 	if err != nil {
 		t.Fatal(err)
@@ -576,7 +616,7 @@ func TestManagedWorkspaceRejectsReplacedContainerAndSymlinkRoot(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	root := t.TempDir()
+	root := workspaceTempDir(t)
 	w, err := (&LocalWorkspaceManager{Root: root}).Create(ctx, WorkspaceRequest{})
 	if err != nil {
 		t.Fatal(err)
@@ -593,7 +633,7 @@ func TestManagedWorkspaceRejectsReplacedContainerAndSymlinkRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertWorkspaceExists(t, local.container, true)
-	link := filepath.Join(t.TempDir(), "link")
+	link := filepath.Join(workspaceTempDir(t), "link")
 	if err := os.Symlink(root, link); err != nil {
 		t.Fatal(err)
 	}
