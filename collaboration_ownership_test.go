@@ -1195,7 +1195,9 @@ func TestWorkOwnershipExternalOldClosePreservesNewSlotAndBorrowedAgent(t *testin
 	old := collabReceive(t, f.sessions)
 	w := findOwnershipWork(t, f.h, "external-old")
 	applyOwnership(t, f.h, "before-external-close", ownershipChange(w, "reassign", "b"))
-	if err := f.agents[0].Close(); err != nil {
+	closed := make(chan error, 1)
+	go func() { closed <- f.agents[0].Close() }()
+	if err := collabReceive(t, closed); err != nil {
 		t.Fatal(err)
 	}
 	collabEventually(t, func() bool { return f.h.Snapshot().WorkOwnership.Fences[0].PhysicalSettled })
