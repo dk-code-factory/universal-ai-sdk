@@ -37,6 +37,9 @@ jobs:
       - run: go mod download
       - run: go mod verify
       - run: go test -race -count=1 ./...
+        env:
+          # Native fixtures also run this race-instrumented test binary.
+          GORACE: atexit_sleep_ms=0
       - run: go vet ./...
       - run: ./scripts/check-downstream.sh
       - name: Check dependency metadata
