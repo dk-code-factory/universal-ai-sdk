@@ -370,24 +370,56 @@ func (h *Collaboration) supervisorDecisionResultLocked(result CoordinatorResult)
 func (h *Collaboration) supervisorLoop(s *collaborationSupervisor) {
 	defer runtime.KeepAlive(s.lease.agent)
 	for {
+		// Once shutdown is known, drain before dispatching another request.
+		// The accepted turn above this boundary has still settled physically.
+		if s.context.Err() != nil {
+			h.supervisorDrain(s)
+			return
+		}
 		select {
 		case r := <-s.queue:
+			if s.context.Err() != nil {
+				h.supervisorFinish(s, r, "cancelled", nil)
+				h.supervisorDrain(s)
+				return
+			}
 			h.supervisorRun(s, r)
 		case <-s.context.Done():
-			for {
-				select {
-				case r := <-s.queue:
-					h.supervisorFinish(s, r, "cancelled", s.context.Err())
-				default:
-					return
-				}
-			}
+			h.supervisorDrain(s)
+			return
 		}
 	}
+}
+func (h *Collaboration) supervisorDrain(s *collaborationSupervisor) {
+	for {
+		select {
+		case r := <-s.queue:
+			h.supervisorFinish(s, r, "cancelled", nil)
+		default:
+			return
+		}
+	}
+}
+
+// h.mu is held. Every failed/cancelled terminal producer retains its explicit
+// error and the original C3/route/role causes. Successful decisions stay separate
+// because their own commit may legitimately cancel the completed route.
+func (h *Collaboration) supervisorTerminalErrorLocked(s *collaborationSupervisor, r *supervisorRequest, err error) error {
+	err = errors.Join(err, r.source.row.Err, context.Cause(r.source.route.context), context.Cause(s.context))
+	if err != nil {
+		return err
+	}
+	if !h.coordinator.options.Clock.Now().Before(r.request.Request.Deadline) {
+		return context.DeadlineExceeded
+	}
+	return ErrCoordinatorClosed
 }
 func (h *Collaboration) supervisorFinish(s *collaborationSupervisor, r *supervisorRequest, state string, err error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if state != "decided" || err != nil {
+		err = h.supervisorTerminalErrorLocked(s, r, err)
+	}
 	r.record.State = state
 	r.record.Err = err
 	if err != nil && !r.source.route.terminal && (r.source.row.State == "pending" || r.source.row.State == "repair") {
@@ -410,15 +442,7 @@ func (h *Collaboration) supervisorRun(s *collaborationSupervisor, r *supervisorR
 		h.mu.Lock()
 		expired := !h.coordinator.options.Clock.Now().Before(req.Deadline)
 		if s.context.Err() != nil || r.source.route.context.Err() != nil || r.source.row.State != "pending" || expired {
-			// C3 records expiry before cancelling its route. Retain that cause
-			// alongside context causes, including a caller's custom cancellation.
-			runErr = errors.Join(r.source.row.Err, context.Cause(r.source.route.context), context.Cause(s.context))
-			if runErr == nil {
-				runErr = ErrCoordinatorClosed
-				if expired {
-					runErr = context.DeadlineExceeded
-				}
-			}
+			// The common terminal recorder selects the retained cause.
 			h.mu.Unlock()
 			return
 		}
@@ -530,7 +554,6 @@ func (h *Collaboration) supervisorRun(s *collaborationSupervisor, r *supervisorR
 			} else if recorded && reflect.DeepEqual(stored.Decision, decision) {
 				receipt = stored
 			} else {
-				runErr = ErrCoordinatorClosed
 				return
 			}
 		}
