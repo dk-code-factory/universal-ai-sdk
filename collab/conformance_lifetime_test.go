@@ -17,6 +17,10 @@ func conformanceReadiness(t *testing.T, factory conformanceFactory) {
 	t.Run("prepared_instance", func(t *testing.T) { conformancePreparation(t, factory) })
 	for _, missing := range []string{"member", "policy", "coordinator", "grant", "counterfeit"} {
 		t.Run(missing, func(t *testing.T) {
+			if factory.Pipeline && missing == "policy" {
+				conformancePipelineMissingPolicy(t, factory)
+				return
+			}
 			selected := factory
 			if missing == "counterfeit" {
 				selected.Operations = func() []agents.CollaborationOperation {
@@ -123,7 +127,13 @@ func conformanceIdentity(t *testing.T, factory conformanceFactory) {
 		t.Fatal("same instance accepted twice")
 	}
 	// An independently constructed actual facade cannot borrow this instance.
-	rival, _, e := factory.New(f.ctx, conformanceSettings{Members: []string{"a"}, MaxAdmittedWork: 1, MaxElapsed: time.Hour})
+	rivalSettings := conformanceSettings{Members: []string{"a"}, MaxAdmittedWork: 1, MaxElapsed: time.Hour}
+	if factory.Pipeline {
+		// The companion API requires an explicit construction-time policy even
+		// for this idle rival, which admits no work and grants no status.
+		rivalSettings.PipelinePolicy = conformancePipelineNoStatus
+	}
+	rival, _, e := factory.New(f.ctx, rivalSettings)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -767,6 +777,9 @@ func conformanceConfigurationBounds(t *testing.T, factory conformanceFactory) {
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
 			s := conformanceSettings{Members: []string{"a", "b"}, MaxAdmittedWork: 1, MaxElapsed: time.Second}
+			if factory.Pipeline {
+				s.PipelinePolicy = conformancePipelineNoStatus
+			}
 			v.change(&s)
 			handle, _, e := factory.New(ctx, s)
 			// Retain every actual partial handle before any assertion can abort.

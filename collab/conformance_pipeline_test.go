@@ -77,7 +77,7 @@ func conformancePipelineFactory(bounded, prebound bool) conformanceFactory {
 			}
 			return input.SendPipeline(ctx, agents.PipelineWork{ID: w.ID, Goal: w.Goal, Context: w.Context, Limits: w.Limits, Input: agents.PipelineValue{Kind: agents.PipelineText, Text: "root value"}})
 		}
-		o := collab.PipelineOptions{Graph: graph, Work: work, Control: control, Collaboration: s.Common}
+		o := collab.PipelineOptions{Graph: graph, Work: work, Control: control, Collaboration: s.Common, StatusPolicy: s.PipelinePolicy}
 		var p *collab.Pipeline
 		if bounded {
 			p, e = collab.RunPipeline(ctx, collab.RunPipelineOptions{PipelineOptions: o, MaxAdmittedWork: s.MaxAdmittedWork, MaxElapsed: s.MaxElapsed})
@@ -279,9 +279,38 @@ func conformancePipelineLimits(t *testing.T, factory conformanceFactory) {
 	}
 }
 
+// Pipeline's companion API rejects an absent mandatory policy at construction,
+// before any handle, borrowed Agent, native admission or ledger can exist.
+func conformancePipelineMissingPolicy(t *testing.T, factory conformanceFactory) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	s := conformanceSettings{Members: []string{"a", "b"}, MaxAdmittedWork: 1, MaxElapsed: time.Hour,
+		Common: agents.CollaborationOptions{Coordinator: &agents.CoordinatorOptions{Decisions: make(chan agents.CoordinatorDecision)}, AssignedWork: &agents.AssignedWorkOptions{}}}
+	handle, _, err := factory.New(ctx, s)
+	// Preserve any actual partial handle before assertions and always cancel
+	// first. Cleanup joins with its own finite context after constructor failure.
+	t.Cleanup(func() {
+		cancel()
+		if handle != nil {
+			closed := make(chan struct{})
+			go func() { _ = handle.Close(); close(closed) }()
+			conformanceWait(t, conformanceCleanupContext(t), closed)
+		}
+	})
+	conformanceError(t, err, agents.ErrWorkStatusPolicy)
+	if handle != nil {
+		t.Fatal("missing policy acquired a native-admitting handle")
+	}
+}
+
+// These constructor-only negative/lease fixtures admit no work. Supplying a
+// mandatory policy explicitly prevents its absence from masking another error.
+func conformancePipelineNoStatus(_ context.Context, _ agents.PipelineWorkReport, w agents.PipelineWorkSnapshot) (agents.PipelineStatusDecision, error) {
+	return agents.PipelineStatusDecision{Revision: w.Revision}, nil
+}
+
 // Stage decisions remain explicit and separate from final root status.
-func conformancePipelineAcceptStage(_ context.Context, r agents.WorkReport, w agents.AssignedWorkSnapshot) (agents.WorkStatusDecision, error) {
-	d := agents.WorkStatusDecision{Revision: w.Revision}
+func conformancePipelineAcceptStage(_ context.Context, r agents.PipelineWorkReport, w agents.PipelineWorkSnapshot) (agents.PipelineStatusDecision, error) {
+	d := agents.PipelineStatusDecision{Revision: w.Revision}
 	if r.Stage != nil {
 		state := agents.PipelineSucceeded
 		if r.Stage.Outcome.Err != nil {
@@ -300,7 +329,18 @@ func conformancePipelineJoin(mode agents.PipelineJoinMode) *agents.PipelineJoinP
 	}
 	return &agents.PipelineJoinPolicy{Mode: mode, Unselected: agents.PipelineUnselectedExclude, Failure: agents.PipelineFailureWait, PartialData: partial, Empty: agents.PipelineEmptyReject, Unsatisfied: agents.PipelineCancelWork}
 }
-func conformancePipelineRecord(w agents.AssignedWorkSnapshot, stage, kind string) agents.PipelineRecord {
+
+// Return the exact admission-ordered SDK companion projection for this WorkID.
+// No graph/status/accounting data is synthesized from the legacy snapshot.
+func conformancePipelineState(f *conformanceFixture, id string) agents.PipelineWorkSnapshot {
+	for _, row := range f.pattern.Core().PipelineSnapshot() {
+		if row.WorkID == id {
+			return row
+		}
+	}
+	return agents.PipelineWorkSnapshot{}
+}
+func conformancePipelineRecord(w agents.PipelineWorkSnapshot, stage, kind string) agents.PipelineRecord {
 	for _, r := range w.Pipeline {
 		if r.StageID == stage && r.Kind == kind {
 			return r
@@ -310,10 +350,10 @@ func conformancePipelineRecord(w agents.AssignedWorkSnapshot, stage, kind string
 }
 func conformancePipelineSealed(t *testing.T, f *conformanceFixture, id, stage string) agents.PipelineRecord {
 	t.Helper()
-	s := conformanceObserve(t, f, func(s agents.CollaborationSnapshot) bool {
-		return conformancePipelineRecord(conformanceFind(s, id), stage, "seal").ID != ""
+	conformanceObserve(t, f, func(agents.CollaborationSnapshot) bool {
+		return conformancePipelineRecord(conformancePipelineState(f, id), stage, "seal").ID != ""
 	})
-	return conformancePipelineRecord(conformanceFind(s, id), stage, "seal")
+	return conformancePipelineRecord(conformancePipelineState(f, id), stage, "seal")
 }
 
 var errConformanceStageRefused = errors.New("explicit common-scenario host refusal of stage acceptance")
@@ -328,7 +368,7 @@ func conformanceStatusResult(t *testing.T, f *conformanceFixture) agents.WorkSta
 			return result
 		}
 		stage := false
-		for _, r := range conformanceState(t, f, result.WorkID).Reports {
+		for _, r := range conformancePipelineState(f, result.WorkID).StageReports {
 			if r.ID == result.ReportID && r.Stage != nil {
 				stage = true
 			}
@@ -344,10 +384,16 @@ func conformanceStatusResult(t *testing.T, f *conformanceFixture) agents.WorkSta
 
 // Ordinary assignee/supervisor/host reports retain their original assertions;
 // automatic typed stage reports are additionally retained in the raw snapshot.
-func conformanceOrdinaryReports(w agents.AssignedWorkSnapshot) []agents.WorkReport {
+func conformanceOrdinaryReports(f *conformanceFixture, w agents.AssignedWorkSnapshot) []agents.WorkReport {
+	stageReports := map[string]bool{}
+	if f.factory.Pipeline {
+		for _, r := range conformancePipelineState(f, w.WorkID).StageReports {
+			stageReports[r.ID] = true
+		}
+	}
 	var out []agents.WorkReport
 	for _, r := range w.Reports {
-		if r.Stage == nil {
+		if !stageReports[r.ID] {
 			out = append(out, r)
 		}
 	}

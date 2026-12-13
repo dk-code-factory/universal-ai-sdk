@@ -113,8 +113,8 @@ func pipeline(ctx context.Context, own *collabdemo.Owners, mode agents.PipelineJ
 	}))
 	input := make(chan agents.PipelineWork, 1)
 	proposals := make(chan agents.WorkStatusProposal, 1)
-	p := must(collab.RunPipeline(ctx, collab.RunPipelineOptions{MaxAdmittedWork: 1, MaxElapsed: 12 * time.Second, PipelineOptions: collab.PipelineOptions{Graph: graph, Work: input, Collaboration: agents.CollaborationOptions{Coordinator: &agents.CoordinatorOptions{Decisions: make(chan agents.CoordinatorDecision)}, AssignedWork: &agents.AssignedWorkOptions{Proposals: proposals, StatusPolicy: func(_ context.Context, r agents.WorkReport, w agents.AssignedWorkSnapshot) (agents.WorkStatusDecision, error) {
-		d := agents.WorkStatusDecision{Revision: w.Revision}
+	p := must(collab.RunPipeline(ctx, collab.RunPipelineOptions{MaxAdmittedWork: 1, MaxElapsed: 12 * time.Second, PipelineOptions: collab.PipelineOptions{Graph: graph, Work: input, Collaboration: agents.CollaborationOptions{Coordinator: &agents.CoordinatorOptions{Decisions: make(chan agents.CoordinatorDecision)}, AssignedWork: &agents.AssignedWorkOptions{Proposals: proposals}}, StatusPolicy: func(_ context.Context, r agents.PipelineWorkReport, w agents.PipelineWorkSnapshot) (agents.PipelineStatusDecision, error) {
+		d := agents.PipelineStatusDecision{Revision: w.Revision}
 		if r.Stage != nil {
 			state := agents.PipelineSucceeded
 			if r.Stage.Outcome.Err != nil {
@@ -125,7 +125,7 @@ func pipeline(ctx context.Context, own *collabdemo.Owners, mode agents.PipelineJ
 			d.Status = agents.WorkCompleted
 		}
 		return d, nil
-	}}}}}))
+	}}}))
 	own.Pattern(p)
 	configs := map[string]agents.AgentConfig{}
 	for _, alias := range []string{"author", "reviewer", "joiner"} {
@@ -179,7 +179,7 @@ func pipeline(ctx context.Context, own *collabdemo.Owners, mode agents.PipelineJ
 		ids = append(ids, d.EdgeID)
 		require(d.HostAccepted && d.PhysicallySettled && d.WorkID == "typed" && d.TaskID == initial[d.StageID].taskID && d.AgentID == initial[d.StageID].agentID && d.OutputID != "" && d.EvidenceID != "", "exact accepted sealed input")
 		if mode == agents.PipelineAllSettled && d.StageID == "review" {
-			require(d.State == agents.PipelineFailed && d.Outcome.Err != nil && d.Outcome.Result.Text == "retained review partial", "retained labeled failure")
+			require(d.State == agents.PipelineFailed && d.ValueError == nil && d.Outcome != nil && d.Outcome.Err != nil && d.Outcome.Result.Text == "retained review partial", "retained labeled failure")
 		}
 	}
 	require(reflect.DeepEqual(ids, want), "declared typed input order/subset")
@@ -276,12 +276,12 @@ func await(ctx context.Context, p func() bool) {
 		}
 	}
 }
-func state(p *collab.Pipeline) agents.AssignedWorkSnapshot {
-	s := p.Snapshot()
-	require(len(s.AssignedWork) == 1, "one graph/root")
-	return s.AssignedWork[0]
+func state(p *collab.Pipeline) agents.PipelineWorkSnapshot {
+	s := p.PipelineSnapshot()
+	require(len(s) == 1 && s[0].WorkID == "typed", "one exact graph/root")
+	return s[0]
 }
-func record(w agents.AssignedWorkSnapshot, stage, kind string) agents.PipelineRecord {
+func record(w agents.PipelineWorkSnapshot, stage, kind string) agents.PipelineRecord {
 	for _, r := range w.Pipeline {
 		if r.StageID == stage && r.Kind == kind {
 			return r

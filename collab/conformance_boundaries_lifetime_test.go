@@ -130,7 +130,7 @@ func conformanceBoundaryLifetime(t *testing.T, factory conformanceFactory) {
 				assignment := conformanceState(t, f, "bounded").Assignments[0]
 				_, e = conformanceInvoke(t, f, turns["a"], "work", map[string]any{"action": "progress", "assignmentId": assignment.AssignmentID, "epoch": assignment.Epoch + 1, "revision": revision, "key": "forged-epoch", "content": "no authority"})
 				conformanceError(t, e, agents.ErrCollaborationTools)
-				if len(conformanceOrdinaryReports(conformanceState(t, f, "bounded"))) != 1 {
+				if len(conformanceOrdinaryReports(f, conformanceState(t, f, "bounded"))) != 1 {
 					t.Fatal("invalid/retry grew reports")
 				}
 				if factory.Pipeline {

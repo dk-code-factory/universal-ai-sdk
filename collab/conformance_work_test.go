@@ -503,7 +503,7 @@ func conformanceSameParticipant(t *testing.T, factory conformanceFactory) {
 	}
 	for _, id := range []string{"overlap-one", "overlap-two"} {
 		w := conformanceState(t, f, id)
-		if len(conformanceOrdinaryReports(w)) != 1 || conformanceOrdinaryReports(w)[0].WorkID != id || conformanceOrdinaryReports(w)[0].TaskID != w.Assignments[0].TaskID {
+		if len(conformanceOrdinaryReports(f, w)) != 1 || conformanceOrdinaryReports(f, w)[0].WorkID != id || conformanceOrdinaryReports(f, w)[0].TaskID != w.Assignments[0].TaskID {
 			t.Fatal("report crossed overlapping work", w)
 		}
 		conformanceAccept(t, f, id)

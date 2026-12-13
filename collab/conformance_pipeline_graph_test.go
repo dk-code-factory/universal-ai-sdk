@@ -42,11 +42,11 @@ func conformancePipelineFanIn(mode agents.PipelineJoinMode, transform func(conte
 	g.Edges = []agents.PipelineEdge{{ID: "left-join", From: "left", To: "join", Kind: agents.PipelineText, Condition: condition}, {ID: "right-join", From: "right", To: "join", Kind: agents.PipelineText, Condition: condition}}
 	return g
 }
-func conformancePipelineGraphFixture(t *testing.T, factory conformanceFactory, g agents.PipelineGraph, policy func(context.Context, agents.WorkReport, agents.AssignedWorkSnapshot) (agents.WorkStatusDecision, error)) *conformanceFixture {
+func conformancePipelineGraphFixture(t *testing.T, factory conformanceFactory, g agents.PipelineGraph, policy func(context.Context, agents.PipelineWorkReport, agents.PipelineWorkSnapshot) (agents.PipelineStatusDecision, error)) *conformanceFixture {
 	return conformanceNew(t, factory, func(s *conformanceSettings, _ *agents.Options) {
 		s.PipelineGraph = &g
 		s.PipelineStagePolicy = true
-		s.Common.AssignedWork.StatusPolicy = policy
+		s.PipelinePolicy = policy
 	})
 }
 func conformancePipelinePrompt(t *testing.T, turn conformanceTurn, stage string) {
@@ -88,7 +88,7 @@ func conformancePipelineGraphJoin(t *testing.T, factory conformanceFactory, mode
 	if f.teams[0].Status().Running != 2 {
 		t.Fatal("independent branches did not overlap")
 	}
-	original := conformanceState(t, f, "fan-in").Deadline
+	original := conformancePipelineState(f, "fan-in").Deadline
 	conformanceFinish(t, f, initial["a"], agents.Response{Text: "left result"}, nil)
 	left := conformancePipelineSealed(t, f, "fan-in", "left")
 	if left.Dependency == nil || left.Dependency.TaskID != initial["a"].call.TaskID || !left.Dependency.HostAccepted || !left.Dependency.PhysicallySettled {
@@ -127,7 +127,7 @@ func conformancePipelineGraphJoin(t *testing.T, factory conformanceFactory, mode
 			t.Fatal("source crossed actual task", d)
 		}
 		if mode == agents.PipelineAllSettled && d.StageID == "right" {
-			if d.State != agents.PipelineFailed || d.Outcome.Err == nil || d.Outcome.Result.Text != "right partial" {
+			if d.State != agents.PipelineFailed || d.ValueError != nil || d.Outcome == nil || d.Outcome.Err == nil || d.Outcome.Result.Text != "right partial" {
 				t.Fatal("failed partial promoted or lost", d)
 			}
 		} else if d.State != agents.PipelineSucceeded {
@@ -143,18 +143,18 @@ func conformancePipelineGraphJoin(t *testing.T, factory conformanceFactory, mode
 		t.Fatal("same alias distinct stage authority", target.call, target.pipeline)
 	}
 	if mode == agents.PipelinePartial {
-		frozen := conformancePipelineRecord(conformanceState(t, f, "fan-in"), "join", "join")
+		frozen := conformancePipelineRecord(conformancePipelineState(f, "fan-in"), "join", "join")
 		if !reflect.DeepEqual(frozen.Consumed, []string{"left-join"}) || len(frozen.Inputs) != 1 {
 			t.Fatal("partial consume set not frozen", frozen)
 		}
 		conformanceFinish(t, f, target, agents.Response{Text: "join result"}, nil)
 		conformancePipelineSealed(t, f, "fan-in", "join")
-		if conformanceState(t, f, "fan-in").Settled {
+		if conformancePipelineState(f, "fan-in").Settled {
 			t.Fatal("partial join erased held accepted sibling")
 		}
 		conformanceFinish(t, f, initial["b"], agents.Response{Text: "late right result"}, nil)
 		conformancePipelineSealed(t, f, "fan-in", "right")
-		after := conformancePipelineRecord(conformanceState(t, f, "fan-in"), "join", "join")
+		after := conformancePipelineRecord(conformancePipelineState(f, "fan-in"), "join", "join")
 		if !reflect.DeepEqual(frozen, after) || calls.Load() != 1 {
 			t.Fatal("late history rewrote/replayed consumed join", frozen, after, calls.Load())
 		}
@@ -162,7 +162,7 @@ func conformancePipelineGraphJoin(t *testing.T, factory conformanceFactory, mode
 		conformanceFinish(t, f, target, agents.Response{Text: "join result"}, nil)
 		conformancePipelineSealed(t, f, "fan-in", "join")
 	}
-	w := conformanceState(t, f, "fan-in")
+	w := conformancePipelineState(f, "fan-in")
 	if w.Status != agents.WorkPending || !w.Deadline.Equal(original) {
 		t.Fatal("graph/native answer acquired root authority or reset deadline", w)
 	}
@@ -218,7 +218,7 @@ func conformancePipelineStructured(t *testing.T, factory conformanceFactory) {
 			f := conformanceNew(t, factory, func(s *conformanceSettings, _ *agents.Options) {
 				s.PipelineGraph = &g
 				s.PipelineStagePolicy = true
-				s.Common.AssignedWork.StatusPolicy = conformancePipelineAcceptStage
+				s.PipelinePolicy = conformancePipelineAcceptStage
 				s.ParticipantSchema = g.Stages[0].Output.Schema
 			})
 			conformancePipelineAdmit(t, f, "structured")
@@ -236,9 +236,22 @@ func conformancePipelineStructured(t *testing.T, factory conformanceFactory) {
 				conformanceWait(t, f.ctx, f.pattern.Done())
 				conformanceLedger(t, f, 1)
 				conformanceNoTurn(t, f)
-				w := conformanceState(t, f, "structured")
-				if w.Assignments[1].TaskID != "" || w.Assignments[0].Outcome == nil || w.Assignments[0].Outcome.Err == nil || len(w.Assignments[0].Outcome.Result.Structured) != 0 {
+				w := conformancePipelineState(f, "structured")
+				if w.Assignments[1].TaskID != "" || w.Assignments[0].Outcome == nil || w.Assignments[0].Outcome.Err == nil || w.Assignments[0].Outcome.Result.Text != response.Text || len(w.Assignments[0].Outcome.Result.Structured) != 0 {
 					t.Fatal("text JSON substituted genuine Structured", w)
+				}
+				acceptance := conformancePipelineRecord(w, "source", "acceptance")
+				if acceptance.Dependency == nil || acceptance.Dependency.ValueError == nil || acceptance.Dependency.Outcome != nil || acceptance.Dependency.TaskID != source.call.TaskID || acceptance.Dependency.AssignmentID != source.pipeline.AssignmentID || acceptance.Dependency.Epoch != source.pipeline.Epoch {
+					t.Fatal("invalid declared dependency payload or exact source lost", acceptance)
+				}
+				found := false
+				for _, r := range w.StageReports {
+					if r.Stage != nil && r.Stage.AssignmentID == source.pipeline.AssignmentID && r.Stage.Epoch == source.pipeline.Epoch && r.Stage.Outcome.Result.TaskID == source.call.TaskID && r.Stage.Outcome.Result.Text == response.Text && r.Stage.Outcome.Err != nil {
+						found = true
+					}
+				}
+				if !found {
+					t.Fatal("raw stage report recovery outcome lost", w.StageReports)
 				}
 				return
 			}
@@ -284,7 +297,7 @@ func conformancePipelineCallbackAuthority(t *testing.T, factory conformanceFacto
 			source := conformanceReceive(t, f.ctx, f.turns)
 			conformanceNative(t, f, source)
 			conformanceReceive(t, f.ctx, entered)
-			before := conformanceState(t, f, "stale-transform")
+			before := conformancePipelineState(f, "stale-transform")
 			if len(f.backend.Calls()) != 1 || f.pattern.Snapshot().Limits.Accepted != 1 {
 				t.Fatal("Go transform consumed native attempt")
 			}
@@ -304,7 +317,7 @@ func conformancePipelineCallbackAuthority(t *testing.T, factory conformanceFacto
 				}
 			}
 			if change == "cancel" {
-				current := conformanceState(t, f, "stale-transform")
+				current := conformancePipelineState(f, "stale-transform")
 				if current.Settled {
 					t.Fatal("held callback erased physical obligation")
 				}
@@ -320,7 +333,7 @@ func conformancePipelineCallbackAuthority(t *testing.T, factory conformanceFacto
 			conformanceWait(t, f.ctx, f.pattern.Done())
 			conformanceLedger(t, f, 1)
 			conformanceNoTurn(t, f)
-			after := conformanceState(t, f, "stale-transform")
+			after := conformancePipelineState(f, "stale-transform")
 			if after.Assignments[1].TaskID != "" || calls.Load() != 1 || !after.Deadline.Equal(before.Deadline) {
 				t.Fatal("stale transform dispatched/replayed/reset clock", after, calls.Load())
 			}
@@ -335,9 +348,9 @@ func conformancePipelineStageRefusal(t *testing.T, factory conformanceFactory) {
 	var accept atomic.Bool
 	g := conformancePipelineLinear(false)
 	g.Stages[1].Participant = "b"
-	policy := func(ctx context.Context, r agents.WorkReport, w agents.AssignedWorkSnapshot) (agents.WorkStatusDecision, error) {
+	policy := func(ctx context.Context, r agents.PipelineWorkReport, w agents.PipelineWorkSnapshot) (agents.PipelineStatusDecision, error) {
 		if r.Stage != nil && !accept.Load() {
-			return agents.WorkStatusDecision{Revision: w.Revision}, errConformanceStageRefused
+			return agents.PipelineStatusDecision{Revision: w.Revision}, errConformanceStageRefused
 		}
 		return conformancePipelineAcceptStage(ctx, r, w)
 	}
@@ -347,7 +360,7 @@ func conformancePipelineStageRefusal(t *testing.T, factory conformanceFactory) {
 	conformanceNative(t, f, source)
 	var output agents.PipelineRecord
 	conformanceObserve(t, f, func(s agents.CollaborationSnapshot) bool {
-		w := conformanceFind(s, "refusal")
+		w := conformancePipelineState(f, "refusal")
 		output = conformancePipelineRecord(w, "source", "output")
 		for _, r := range w.Results {
 			if errors.Is(r.Err, errConformanceStageRefused) {
@@ -357,11 +370,11 @@ func conformancePipelineStageRefusal(t *testing.T, factory conformanceFactory) {
 		return false
 	})
 	conformanceNoTurn(t, f)
-	if conformanceState(t, f, "refusal").Status != agents.WorkPending {
+	if conformancePipelineState(f, "refusal").Status != agents.WorkPending {
 		t.Fatal("refusal finalized root")
 	}
 	accept.Store(true)
-	w := conformanceState(t, f, "refusal")
+	w := conformancePipelineState(f, "refusal")
 	proposal := agents.PipelineStageProposal{WorkID: "refusal", OutputID: output.ID, Key: "explicit-stage", Revision: w.Revision}
 	first, e := f.pattern.Core().ProposePipelineStage(proposal)
 	if e != nil || first.ReportID == "" {
@@ -440,9 +453,9 @@ func conformancePipelineBranch(t *testing.T, factory conformanceFactory) {
 	conformanceNative(t, f, selected)
 	conformancePipelineSealed(t, f, "branch", "selected")
 	conformanceObserve(t, f, func(s agents.CollaborationSnapshot) bool {
-		return conformancePipelineRecord(conformanceFind(s, "branch"), "unused", "skipped").ID != ""
+		return conformancePipelineRecord(conformancePipelineState(f, "branch"), "unused", "skipped").ID != ""
 	})
-	state := conformanceState(t, f, "branch")
+	state := conformancePipelineState(f, "branch")
 	skip := conformancePipelineRecord(state, "unused", "skipped")
 	branch := conformancePipelineRecord(state, "source", "branch")
 	if skip.Dependency == nil || skip.Dependency.TaskID != "" || skip.Dependency.Outcome != nil || !skip.Dependency.PhysicallySettled || !reflect.DeepEqual(branch.Selected, []string{"data"}) || selections.Load() != 1 {
@@ -508,7 +521,22 @@ func conformancePipelineExactStage(t *testing.T, factory conformanceFactory) {
 	if r := conformanceDecisionResult(t, f, d.ID); !r.Applied || r.Err != nil {
 		t.Fatal(r)
 	}
-	state := conformanceState(t, f, "stage-inbox")
+	state := conformancePipelineState(f, "stage-inbox")
+	if len(state.RouteTargets) != 2 {
+		t.Fatal("exact route target history missing", state.RouteTargets)
+	}
+	matchedAmbiguous, matchedExact := false, false
+	for _, r := range state.RouteTargets {
+		if r.ProposalID == ambiguous.Proposal.ProposalID && r.StageID == "" {
+			matchedAmbiguous = true
+		}
+		if r.ProposalID == exact.Proposal.ProposalID && r.StageID == "b-two" {
+			matchedExact = true
+		}
+	}
+	if !matchedAmbiguous || !matchedExact {
+		t.Fatal("target stage projected by alias instead of exact proposal", state.RouteTargets)
+	}
 	var target agents.WorkAssignmentSnapshot
 	for _, a := range state.Assignments {
 		if a.PipelineStageID == "b-two" {

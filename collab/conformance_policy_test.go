@@ -50,7 +50,7 @@ func conformanceHostAuthority(t *testing.T, factory conformanceFactory) {
 		}
 	}
 	w := conformanceState(t, f, "authority")
-	if len(conformanceOrdinaryReports(w)) != 2 || w.Status != agents.WorkPending || conformanceOrdinaryReports(w)[0].AgentID == conformanceOrdinaryReports(w)[1].AgentID || conformanceOrdinaryReports(w)[0].Proposal.Content != conformanceOrdinaryReports(w)[1].Proposal.Content {
+	if len(conformanceOrdinaryReports(f, w)) != 2 || w.Status != agents.WorkPending || conformanceOrdinaryReports(f, w)[0].AgentID == conformanceOrdinaryReports(f, w)[1].AgentID || conformanceOrdinaryReports(f, w)[0].Proposal.Content != conformanceOrdinaryReports(f, w)[1].Proposal.Content {
 		t.Fatal("reports conflated with aggregate", w)
 	}
 	retained := w.Reports
@@ -234,7 +234,7 @@ func conformanceSupervisor(t *testing.T, factory conformanceFactory) {
 					t.Fatal("supervisor bypassed host refusal", policy)
 				}
 				w := conformanceState(t, f, "suggestion")
-				if len(conformanceOrdinaryReports(w)) != 1 || !conformanceOrdinaryReports(w)[0].Supervisor || conformanceOrdinaryReports(w)[0].AgentID != call.call.AgentID || w.Status != agents.WorkPending {
+				if len(conformanceOrdinaryReports(f, w)) != 1 || !conformanceOrdinaryReports(f, w)[0].Supervisor || conformanceOrdinaryReports(f, w)[0].AgentID != call.call.AgentID || w.Status != agents.WorkPending {
 					t.Fatal(w)
 				}
 				conformanceNative(t, f, source)
@@ -465,7 +465,7 @@ func conformanceVisibility(t *testing.T, factory conformanceFactory) {
 		}
 		seen++
 	}
-	if state != "replacement" || conformanceState(t, f, "view").Status != agents.WorkPending || len(conformanceOrdinaryReports(conformanceState(t, f, "view"))) != 0 {
+	if state != "replacement" || conformanceState(t, f, "view").Status != agents.WorkPending || len(conformanceOrdinaryReports(f, conformanceState(t, f, "view"))) != 0 {
 		t.Fatal("stream became explicit update/status", state)
 	}
 	conformanceNative(t, f, source)
@@ -548,7 +548,7 @@ func conformanceInterleavedStream(t *testing.T, factory conformanceFactory) {
 	}
 	for _, id := range []string{"stream-one", "stream-two"} {
 		w := conformanceState(t, f, id)
-		if w.Status != agents.WorkPending || len(conformanceOrdinaryReports(w)) != 0 || steps[id] != 3 {
+		if w.Status != agents.WorkPending || len(conformanceOrdinaryReports(f, w)) != 0 || steps[id] != 3 {
 			t.Fatal("stream changed work authority", w)
 		}
 	}

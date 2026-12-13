@@ -179,9 +179,11 @@ Install each structured stage's exact schema in AgentConfig before Start.
 `Result.Structured` is genuine locally validated data; JSON-looking Text cannot
 replace it.
 
-A Go status callback with `report.Stage != nil` evaluates that exact output,
-StageID, AssignmentID and epoch. Return a matching `PipelineStageDecision` to
-accept its labeled success/failure/cancellation. This decision is mutually
+Set `PipelineOptions.StatusPolicy` to a Go callback that receives
+`PipelineWorkReport` and `PipelineWorkSnapshot`, and returns a
+`PipelineStatusDecision`. When `report.Stage != nil`, it evaluates that exact
+output, StageID, AssignmentID and epoch. Return a matching `PipelineStageDecision`
+in the decision's `Stage` field to accept its labeled success/failure/cancellation. This decision is mutually
 exclusive with final root Status. Refusing a stage cannot run its dependent.
 After all dispositions the SDK requests final host policy; Go still decides
 aggregate completion independently. A keyed `Core().ProposePipelineStage` can
@@ -189,6 +191,9 @@ explicitly reevaluate an existing output without rerunning its native task.
 
 All-successful joins require every selected successful host-accepted source.
 All-settled joins retain each declared terminal outcome and labeled partial data.
+Dependency `Outcome` carries only the validated declared payload. An invalid
+payload has a nonnil `ValueError` and nil dependency `Outcome`; raw native recovery
+outcomes remain in assignment snapshots and stage policy reports.
 Explicit partial joins freeze exactly the consumed subset once; unused branches
 cancel or settle as declared, and late history cannot rewrite that subset. Each
 source must physically seal its native/accounting, routes, policies, callbacks,
@@ -200,6 +205,10 @@ Different StageIDs can use one alias, but keep distinct assignments, epochs and
 TaskIDs. A peer `targetStage` selects an existing eligible slot; it cannot run a
 future stage or bypass graph dependencies. Graph records and skipped descriptors
 are causal evidence, not fabricated native results or additional ledger charges.
+`PipelineSnapshot()` exposes copied `PipelineWorkSnapshot` rows with graph history,
+`StageReports` and `RouteTargets`. Match a route target by exact ProposalID and
+stage identity. The ordinary work snapshot and shared output channel layouts stay
+unchanged; stage decision receipts are available in `WorkStatusResult.Stage`.
 The [Pipeline main](../examples/collaboration/pipeline/main.go) runs all three join
 policies with real Structured/text transforms, failed partial evidence and final
 Go acceptance.

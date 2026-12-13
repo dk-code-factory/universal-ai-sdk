@@ -133,7 +133,7 @@ func conformanceBoundaryProjections(t *testing.T, factory conformanceFactory) {
 		}
 	}
 	host := f.pattern.Snapshot()
-	if len(host.Coordinator.Metadata) != 1 || host.Coordinator.Metadata[0].Values["host-secret"] != "private metadata marker" || host.Coordinator.Decisions[0].Decision.Reason != "private Go policy rationale" || len(conformanceOrdinaryReports(conformanceFind(host, "private"))) != 1 {
+	if len(host.Coordinator.Metadata) != 1 || host.Coordinator.Metadata[0].Values["host-secret"] != "private metadata marker" || host.Coordinator.Decisions[0].Decision.Reason != "private Go policy rationale" || len(conformanceOrdinaryReports(f, conformanceFind(host, "private"))) != 1 {
 		t.Fatal("privileged evidence lost", host)
 	}
 	// The other actual instance's fixed inspect tool returns only its own assignment.

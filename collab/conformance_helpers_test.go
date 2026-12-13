@@ -35,6 +35,7 @@ type conformancePattern interface {
 type conformanceSettings struct {
 	PipelineGraph       *agents.PipelineGraph
 	PipelineStagePolicy bool
+	PipelinePolicy      func(context.Context, agents.PipelineWorkReport, agents.PipelineWorkSnapshot) (agents.PipelineStatusDecision, error)
 	ParticipantSchema   map[string]any
 	ConnectionRecipe    *agents.ReviewReviseOptions
 	NilWork             bool
@@ -256,11 +257,12 @@ func conformanceNew(t *testing.T, factory conformanceFactory, adjust conformance
 	// cases install their own stage policy. This does not consume an SDK output.
 	if factory.Pipeline && !settings.PipelineStagePolicy && settings.Common.AssignedWork != nil && settings.Common.AssignedWork.StatusPolicy != nil {
 		policy := settings.Common.AssignedWork.StatusPolicy
-		settings.Common.AssignedWork.StatusPolicy = func(ctx context.Context, r agents.WorkReport, w agents.AssignedWorkSnapshot) (agents.WorkStatusDecision, error) {
+		settings.PipelinePolicy = func(ctx context.Context, r agents.PipelineWorkReport, w agents.PipelineWorkSnapshot) (agents.PipelineStatusDecision, error) {
 			if r.Stage != nil {
-				return agents.WorkStatusDecision{Revision: w.Revision}, errConformanceStageRefused
+				return agents.PipelineStatusDecision{Revision: w.Revision}, errConformanceStageRefused
 			}
-			return policy(ctx, r, w)
+			d, err := policy(ctx, r.WorkReport, w.AssignedWorkSnapshot)
+			return agents.PipelineStatusDecision{Revision: d.Revision, Status: d.Status, Reason: d.Reason}, err
 		}
 	}
 	operations := factory.Operations()
@@ -479,11 +481,11 @@ func conformanceAccept(t *testing.T, f *conformanceFixture, id string) {
 	t.Helper()
 	if f.factory.Pipeline {
 		conformanceObserve(t, f, func(s agents.CollaborationSnapshot) bool {
-			w := conformanceFind(s, id)
+			w := conformancePipelineState(f, id)
 			for _, a := range w.Assignments {
 				if a.Outcome != nil && !a.Retired {
 					processed := false
-					for _, r := range w.Reports {
+					for _, r := range w.StageReports {
 						if r.Stage != nil && r.AssignmentID == a.AssignmentID && r.Epoch == a.Epoch {
 							for _, v := range w.Results {
 								if v.ReportID == r.ID && v.State != "pending" {
@@ -502,7 +504,7 @@ func conformanceAccept(t *testing.T, f *conformanceFixture, id string) {
 		// A graph that has all stage dispositions also creates its own final host
 		// policy report. Observe its actual return before proposing another exact
 		// revision; simultaneous independent reports are intentionally stale.
-		w := conformanceState(t, f, id)
+		w := conformancePipelineState(f, id)
 		allBranches := len(w.Assignments) > 0
 		for _, a := range w.Assignments {
 			if conformancePipelineRecord(w, a.PipelineStageID, "branch").ID == "" && conformancePipelineRecord(w, a.PipelineStageID, "skipped").ID == "" {
@@ -511,9 +513,9 @@ func conformanceAccept(t *testing.T, f *conformanceFixture, id string) {
 		}
 		if allBranches {
 			conformanceObserve(t, f, func(s agents.CollaborationSnapshot) bool {
-				w := conformanceFind(s, id)
+				w := conformancePipelineState(f, id)
 				for _, r := range w.Reports {
-					if r.Host && r.Stage == nil && r.Proposal.Key == "pipeline-final" {
+					if r.Host && r.Proposal.Key == "pipeline-final" {
 						for _, v := range w.Results {
 							if v.ReportID == r.ID && v.State != "pending" {
 								return true
@@ -730,7 +732,7 @@ func conformanceNativeSettled(t *testing.T, f *conformanceFixture, id string, al
 			for _, alias := range aliases {
 				a := conformanceAssignment(w, alias)
 				found := false
-				for _, r := range w.Reports {
+				for _, r := range conformancePipelineState(f, id).StageReports {
 					if r.Stage != nil && r.AssignmentID == a.AssignmentID && r.Epoch == a.Epoch {
 						for _, v := range w.Results {
 							if v.ReportID == r.ID && v.State != "pending" {

@@ -155,7 +155,10 @@ func patternNativeNew(t *testing.T, p patternNativeProfile, provider agents.Prov
 			if e != nil {
 				t.Fatal(e)
 			}
-			o := collab.PipelineOptions{Graph: graph, Work: f.pipelineInput, Control: f.control, Collaboration: common}
+			o := collab.PipelineOptions{Graph: graph, Work: f.pipelineInput, Control: f.control, Collaboration: common, StatusPolicy: func(ctx context.Context, r agents.PipelineWorkReport, w agents.PipelineWorkSnapshot) (agents.PipelineStatusDecision, error) {
+				d, err := common.AssignedWork.StatusPolicy(ctx, r.WorkReport, w.AssignedWorkSnapshot)
+				return agents.PipelineStatusDecision{Revision: d.Revision, Status: d.Status, Reason: d.Reason}, err
+			}}
 			var pipeline *collab.Pipeline
 			if p.bounded {
 				pipeline, e = collab.RunPipeline(ctx, collab.RunPipelineOptions{PipelineOptions: o, MaxAdmittedWork: count, MaxElapsed: 12 * time.Second})
@@ -320,6 +323,14 @@ func patternNativeAdmit(t *testing.T, f *patternNativeFixture, id, goal string) 
 		t.Fatal(a)
 	}
 }
+func patternNativePipelineState(f *patternNativeFixture, id string) agents.PipelineWorkSnapshot {
+	for _, row := range f.pattern.Core().PipelineSnapshot() {
+		if row.WorkID == id {
+			return row
+		}
+	}
+	return agents.PipelineWorkSnapshot{}
+}
 func patternNativeSettled(t *testing.T, f *patternNativeFixture, id string) {
 	t.Helper()
 	patternNativeObserve(t, f, func(agents.CollaborationSnapshot) bool {
@@ -333,7 +344,7 @@ func patternNativeSettled(t *testing.T, f *patternNativeFixture, id string) {
 			}
 			if f.profile.pipeline {
 				done := false
-				for _, r := range w.Reports {
+				for _, r := range patternNativePipelineState(f, id).StageReports {
 					if r.Stage != nil && r.AssignmentID == a.AssignmentID {
 						for _, v := range w.Results {
 							if v.ReportID == r.ID && v.State != "pending" {
