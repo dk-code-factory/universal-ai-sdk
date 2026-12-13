@@ -15,6 +15,7 @@ import (
  "errors"
  "time"
  agents "github.com/dkropachev/universal-ai-sdk"
+ "github.com/dkropachev/universal-ai-sdk/collab"
 )
 type backend struct{}
 func(backend) Run(ctx context.Context,r agents.Request,emit func(agents.Event))(agents.Response,error){return agents.Response{Text:r.AgentID+":"+r.Prompt},ctx.Err()}
@@ -208,6 +209,19 @@ func main(){
  _=agents.CoordinatorEffects{Ownership:transaction.Ownership}
  if _,err:=agents.RunCollaborationEffect(context.Background(),"untrusted",func(context.Context)(string,error){panic("untrusted effect executed")});!errors.Is(err,agents.ErrHostAccess){panic("effect accepted untrusted authority")}
  }
+ roomInput:=make(chan collab.Work,1)
+ roomControl:=make(chan collab.Control,1)
+ room,err:=collab.RunRoom(ctx,collab.RunRoomOptions{RoomOptions:collab.RoomOptions{Work:roomInput,Control:roomControl,Required:[]collab.ParticipantRequirement{{Participant:"builder"}}},MaxAdmittedWork:1,MaxElapsed:time.Second})
+ if err!=nil{panic(err)}
+ if room.Core().AssignedAdmissions()!=room.Admissions()||room.Core().AssignedOutcomes()!=room.Outcomes()||room.Core().Done()!=room.Done(){panic("room output identity")}
+ roomInput<-collab.Work{ID:"unready",Goal:"must not execute",Assignments:[]collab.Assignment{{Participant:"builder",Responsibility:"build"}}}
+ select{case admission:=<-room.Admissions():if admission.Admitted||admission.WorkID!="unready"||admission.Err==nil{panic("unready room admitted")};case <-ctx.Done():panic(ctx.Err())}
+ if room.Snapshot().Room.Ready||room.Snapshot().Room.AcceptedWork!=0{panic("invalid room readiness")}
+ if err:=room.Stop();err!=nil{panic(err)}
+ select{case <-room.Done():case <-ctx.Done():panic(ctx.Err())}
+ if err:=room.Close();err!=nil{panic(err)}
+ roomInput<-collab.Work{ID:"caller-owned"}
+ _=collab.Outcome{Work:agents.AssignedWorkSnapshot{WorkID:"public"}}
  _=agents.Task{"builder","positional compatibility"}
 }
 GO

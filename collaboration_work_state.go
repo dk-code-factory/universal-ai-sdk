@@ -434,21 +434,33 @@ func (h *Collaboration) admitAssigned(input AssignedWork) {
 			cancel()
 			receipt.Err = err
 		} else {
-			h.publishAdmissionDependenciesLocked(graph)
-			h.work = append(h.work, w)
-			h.byID[input.ID] = w
-			h.active++
-			receipt.Admitted = true
-			h.admitDeliveryLocked(w)
-			go func() {
-				<-ctx.Done()
-				h.mu.Lock()
-				if !r.row.Status.terminal() {
-					h.assignedCancelLocked(w, ctx.Err())
-				}
-				h.signal()
-				h.mu.Unlock()
-			}()
+			release, roomErr := h.roomAdmissionLocked(&input)
+			if roomErr != nil {
+				release()
+				h.rollbackRoomLivenessLocked(w)
+				h.rollbackWorkLimitsLocked(w)
+				cancelExecution()
+				cancel()
+				receipt.Err = roomErr
+			} else {
+				h.publishAdmissionDependenciesLocked(graph)
+				h.work = append(h.work, w)
+				h.byID[input.ID] = w
+				h.active++
+				receipt.Admitted = true
+				h.admitDeliveryLocked(w)
+				go func() {
+					<-ctx.Done()
+					h.mu.Lock()
+					if !r.row.Status.terminal() {
+						h.assignedCancelLocked(w, ctx.Err())
+					}
+					h.signal()
+					h.mu.Unlock()
+				}()
+				h.roomCommittedLocked()
+				release()
+			}
 		}
 	} else {
 		receipt.Err = err

@@ -209,7 +209,7 @@ func (h *Collaboration) SetParticipantPolicy(o ParticipantOptions) error {
 		return err
 	}
 	p := h.coordinator.participants
-	if h.finished || !h.accepting || h.context.Err() != nil {
+	if h.protocolStoppedLocked() || h.context.Err() != nil {
 		return ErrClosed
 	}
 	if p.revision == math.MaxUint64 || h.coordinator.revision == math.MaxUint64 {

@@ -1432,3 +1432,34 @@ The existing controller/workload remains the sole spending and ledger owner.
 All graph, transaction, generation, fence, effect, and validation capacities are
 finite; overflow stops new intake and retains recovery state. Both prebound
 tools and an installed-before-start generic bridge use these same boundaries.
+
+### Persistent and bounded rooms
+
+The public `collab` package composes the common collaboration engine with required
+membership, canonical prepared tools, coordinator readiness and host-controlled
+AssignedWork status. Both entry points return live outputs immediately:
+
+```go
+import "github.com/dkropachev/universal-ai-sdk/collab"
+
+room, err := collab.NewRoom(ctx, collab.RoomOptions{
+    Work: workInput, Control: controlInput,
+    Required: []collab.ParticipantRequirement{{Participant: "builder"}, {Participant: "reviewer"}},
+    Collaboration: agents.CollaborationOptions{
+        Coordinator: &agents.CoordinatorOptions{Decisions: decisions},
+        AssignedWork: &agents.AssignedWorkOptions{StatusPolicy: hostStatusPolicy},
+    },
+})
+// Handle err. Install room.Tools(alias) before Agent.Start, then room.Attach.
+// Or prepare a generic bridge first and explicitly Bind before Attach.
+_ = room
+_ = err
+```
+
+`collab.RunRoom` accepts the same RoomOptions plus positive MaxAdmittedWork and
+MaxElapsed. The committed count cap seals intake without consuming buffered extras;
+accepted work keeps progressing. The absolute elapsed deadline cancels unfinished
+work. Native answers never finalize room work: host status and actual settlement
+are both required. Close releases borrowed Agents without closing them. Core()
+exposes the same profile-bearing engine for common extensions and recovery. See
+[room configuration, ownership and limits](docs/rooms.md).
