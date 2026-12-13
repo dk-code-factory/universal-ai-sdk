@@ -288,21 +288,23 @@ func TestLivenessStateBoundedHandlerTimeoutAndReentry(t *testing.T) {
 	f.clock.Advance(3 * time.Second)
 	f.h.mu.Lock()
 	f.l.advanceLocked()
-	if f.l.workers != 1 || f.l.workWorkersLocked(w) != 1 || p.record.row.Escalations[0].State != "timeout" || p.record.row.Pings[0].ID == "handler-copy" {
-		f.h.mu.Unlock()
-		t.Fatal("timeout abandoned callback occupancy or aliased input")
-	}
+	timeoutWorkers, timeoutWorkWorkers := f.l.workers, f.l.workWorkersLocked(w)
+	timeoutRows := f.l.snapshotLocked()
 	f.update(w, a, "new-report")
 	f.l.pingSettledLocked(p, Result{}, nil)
 	f.clock.Advance(10 * time.Second)
 	f.l.advanceLocked()
 	f.clock.Advance(5 * time.Second)
 	f.l.advanceLocked()
-	if f.l.workers != 1 || p.record.row.Escalations[1].State != "worker_limit" {
-		f.h.mu.Unlock()
-		t.Fatal("worker capacity bypassed")
-	}
+	workers := f.l.workers
+	rows := f.l.snapshotLocked()
 	f.h.mu.Unlock()
+	if timeoutWorkers != 1 || timeoutWorkWorkers != 1 || len(timeoutRows) != 1 || len(timeoutRows[0].Escalations) != 1 || len(timeoutRows[0].Pings) != 1 || timeoutRows[0].Escalations[0].State != "timeout" || timeoutRows[0].Pings[0].ID == "handler-copy" {
+		t.Fatal("timeout abandoned callback occupancy or aliased input", timeoutWorkers, timeoutWorkWorkers, timeoutRows)
+	}
+	if workers != 1 || len(rows) != 1 || len(rows[0].Escalations) != 2 || rows[0].Escalations[1].State != "worker_limit" {
+		t.Fatal("worker capacity bypassed", workers, rows)
+	}
 	once.Do(func() { close(release) })
 	collabReceive(t, returned)
 	deadline := time.NewTimer(time.Second)
