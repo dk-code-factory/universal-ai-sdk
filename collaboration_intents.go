@@ -12,12 +12,26 @@ import (
 // Configured delivery orders this boundary without adding a second delivery
 // claim, accounting owner, or guessed native completion.
 type collaborationNativeIntent struct {
+	ping        *workLivenessPing
 	kind        string
 	assignment  *assignedAssignment
 	lease       *collaborationLease
 	correlation Correlation
 	prompt      string
 	event       func(Event)
+}
+
+// nativeIntentGuard is a concrete SDK authorization claim, not a host callback.
+// The controller consumes it under c.mu immediately before workload acceptance.
+// Future internal predicates compose here, using the same key and submit path.
+type nativeIntentGuardKey struct{}
+type nativeIntentGuard struct{ liveness *workLivenessPing }
+
+func (g *nativeIntentGuard) claim() error {
+	if g != nil && g.liveness != nil && !g.liveness.accept() {
+		return ErrWorkStatusStale
+	}
+	return nil
 }
 
 func (h *Collaboration) runNativeIntent(ctx context.Context, intent collaborationNativeIntent) (Result, error) {
@@ -34,7 +48,7 @@ func (h *Collaboration) workSettledLocked(w *collaborationWork) bool {
 	if w.assigned != nil {
 		return w.assigned.row.Settled
 	}
-	if w.row.Outcome == nil || w.peerActive != 0 || w.nativeActive != 0 || w.supervisorActive != 0 {
+	if w.row.Outcome == nil || w.peerActive != 0 || w.nativeActive != 0 || w.supervisorActive != 0 || h.liveness.workWorkersLocked(w) != 0 {
 		return false
 	}
 	if h.coordinator != nil {

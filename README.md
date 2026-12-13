@@ -481,7 +481,7 @@ agents after use.
 ### FIFO and overlapping delivery
 
 Set `Delivery` to select work activation and fair native delivery for both
-`Work` and `AssignedWork`. A nil `Delivery` preserves immediate controller
+`Work` and `AssignedWork`. With work liveness disabled, a nil `Delivery` preserves immediate controller
 queuing, including original queued-task interruption and accounting. A nonnil
 zero value selects overlap with `MaxActive=MaxPending`.
 
@@ -547,6 +547,82 @@ but holds an active token until real accepted work settles. Input closure drains
 Close, overflow and external instance closure cancel it. Borrowed agents remain
 caller-owned, and SDK shutdown never waits for output consumers. Native privileged
 collaboration calls retain the documented provider-origin restrictions.
+
+### Explicit work updates and liveness
+
+Set `CollaborationOptions.WorkLiveness` to monitor each original assignee after
+its initial `task.queued` announcement. FIFO waiting before that acceptance has
+no inactivity baseline. Controller acceptance can precede provider execution;
+a reminder or escalation does not prove the model has seen the work.
+
+```go
+options.WorkLiveness = &agents.WorkLivenessOptions{
+    InactivityInterval: time.Minute,
+    ResponseTimeout:   30 * time.Second,
+    MaxPings:          3,
+    Handler: func(ctx context.Context, stale agents.WorkEscalation) error {
+        // Observe copied work/assignment identity and ping history.
+        // Submit any desired status proposal through the ordinary host policy.
+        return ctx.Err()
+    },
+}
+```
+
+Only a newly accepted explicit `progress`, `change`, or `completion` report from
+the exact original assignee resets its baseline. The SDK validates the work,
+assignment, instance, lease, epoch, revision and report key first. Duplicate
+retries, rejected reports, supervisor/host proposals, peer traffic, native text,
+and native answers do not reset it. Completion reports remain claims: the host
+Go status policy still decides aggregate status. Assigned work can remain pending
+after every original native turn has ended. Legacy `Work` has no assignment
+report operation; it is monitored until its original native outcome, and its
+ordinary output never becomes an explicit update.
+
+Reminders use the common fair native-intent dispatcher and ordinary serialized
+turn boundaries, with exact original work correlation. They do not interrupt an
+active native turn or enter an unrelated work inbox. Enabling liveness with nil
+`Delivery` also enables default bounded overlap delivery; an explicit `Delivery`
+configuration continues to govern activation and fairness. Nil `WorkLiveness`
+or `WorkLivenessOptions{Disabled: true}` leaves ordinary delivery unchanged.
+
+One logical ping may await a report for an assignment generation. Reset and
+response timeout invalidate a pending dispatch claim. A dispatch claim that
+already won the race can still become an accepted native task: only an actual
+`task.queued` event sets `WorkPingReceipt.Accepted` and `TaskID`. An accepted or
+running old prompt cannot be unread. Its physical gate remains occupied until
+its actual task and accounting settle, so an update cannot stack a second
+physical reminder. Old results cannot reset the baseline. Only real accepted
+tasks use the existing task/spending owner; timers and handlers create no ledger
+entries. Cancellation preserves available partial results and unknown costs.
+
+`WorkPingReceipts()` and `WorkEscalations()` are bounded SDK-owned outputs.
+`Snapshot().WorkLiveness` retains independently copied baselines, generations,
+logical/physical state, announcement and reminder task IDs, histories, deadlines,
+and exhaustion reasons. As with other collaboration outputs, a full output fails
+and cancels the collaboration; the snapshot remains available for recovery.
+
+Defaults are one minute inactivity, thirty seconds per response and handler,
+three lifetime pings and escalations per assignment, 64 retained history entries
+per assignment, 32768 assignment records, 128 records per output and eight active
+handlers. Zero fields select these defaults; negative bounds/durations reject.
+Updates replenish no budget or original deadline. A clock jump performs at most
+one reminder issuance or reminder-response timeout per assignment per wake,
+without a catch-up burst. Handler timeouts are processed independently. `Clock`
+uses the same synchronized, nondecreasing `CollaborationClock`/`CollaborationTimer`
+contract as coordination; nil inherits the configured coordinator clock or Go
+time. The engine selects one nearest liveness deadline timer.
+
+Escalation observes missing explicit updates and never changes authoritative work
+status or replaces an instance. Its optional handler runs outside SDK locks and
+native permits, with copied input and exact generation checks. Handlers must
+return on context cancellation. Timeout requests cancellation and records its
+outcome once, but retains worker occupancy until the callback actually returns;
+it does not abandon an unlimited series of goroutines. Status and final output
+drain wait for actual tasks and handlers. Authoritative terminal status, shutdown,
+external closure and successful release retire monitoring immediately. Failed
+busy `Detach` preserves monitoring and ownership. Reusing an alias cannot inherit
+the old instance's timer or authority. The native HTTP collaboration origin
+restriction remains unchanged.
 
 ### Prepare and bind collaboration tools
 
