@@ -241,6 +241,9 @@ func (r *nativeRouter) fail(err error) {
 		err = typed(ErrConversationLost, "native observation ended")
 	}
 	r.err = err
+	// Turn collectors read connection.failure after the event channel closes.
+	// Publish the authoritative error before waking them or any other waiter.
+	r.n.conn.fail(err)
 	for _, c := range r.children {
 		c.value.ObservationLost = true
 		if !c.value.Terminal {
@@ -255,7 +258,6 @@ func (r *nativeRouter) fail(err error) {
 	r.mu.Unlock()
 	// No provider payload reaches a public error. connection.failure is SDK-owned.
 	r.publish([]NativeChildEvent{{Kind: "observation_lost", Err: err}})
-	r.n.conn.fail(err)
 }
 func (r *nativeRouter) snapshot() NativeChildSnapshot {
 	r.mu.Lock()
