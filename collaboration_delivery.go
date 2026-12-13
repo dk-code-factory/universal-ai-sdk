@@ -486,6 +486,19 @@ func (h *Collaboration) submitNativeIntent(q *collaborationIntentQueue, r *colla
 			}
 		})
 	}
+	// The final guard samples only SDK-owned channels under controller/clock
+	// locks. Reconcile its generic cancellation after returning without a task,
+	// when context methods are safe. The original work context retains a parent
+	// deadline even if aggregate cancellation already canceled its execution child.
+	if r.limit != nil && task == nil && err == context.Canceled {
+		contextErr := r.context.Err()
+		if contextErr == context.Canceled && r.work != nil {
+			contextErr = r.work.context.Err()
+		}
+		if contextErr != nil && contextErr != context.Canceled {
+			err = errors.Join(err, contextErr)
+		}
+	}
 	h.mu.Lock()
 	h.bindNativeTaskLocked(r, task)
 	h.mu.Unlock()

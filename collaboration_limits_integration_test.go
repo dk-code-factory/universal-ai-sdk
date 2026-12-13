@@ -685,8 +685,8 @@ func TestExecutionLimitsAcceptedFinancialDenialAfterEligibleRead(t *testing.T) {
 	if err = f.bridge.Bind(f.h, "second", second); err != nil {
 		t.Fatal(err)
 	}
-	// The prebound operation prepares the same installed catalog for this exact
-	// additional instance; authority still requires a separate current lease.
+	// The generic bridge binds this additional instance before Attach; authority
+	// still requires a separate current lease.
 	if err = f.h.Attach("second", second); err != nil {
 		t.Fatal(err)
 	}
