@@ -228,7 +228,12 @@ func (l *collaborationLiveness) reserveLocked(w *collaborationWork) error {
 		l.byKey[key] = r
 	}
 	if w.assigned == nil {
-		add(nil, w.lease, w.row.Correlation, w.row.AgentID, "", 1)
+		if w.legacyOwner != nil {
+			a := w.legacyOwner
+			add(a, w.lease, w.row.Correlation, w.row.AgentID, a.row.AssignmentID, a.row.Epoch)
+		} else {
+			add(nil, w.lease, w.row.Correlation, w.row.AgentID, "", 1)
+		}
 	} else {
 		for _, a := range w.assigned.assignments {
 			if !a.row.Supervisor && a.lease != nil {
@@ -247,6 +252,10 @@ func (l *collaborationLiveness) currentLocked(r *workLivenessRecord) bool {
 	if w.assigned != nil {
 		a := r.key.assignment
 		return !w.assigned.row.Status.terminal() && a != nil && (w.pipeline == nil || h.pipelineRecordLocked(w, a, "acceptance") == nil && h.pipelineRecordLocked(w, a, "skipped") == nil) && !a.retired && a.lease != nil && a.lease == r.lease && a.row.AssignmentID == r.row.AssignmentID && a.row.AgentID == r.row.AgentID && a.row.Epoch == r.row.Epoch
+	}
+	if w.legacyOwner != nil {
+		a := w.legacyOwner
+		return w.row.Outcome == nil && r.key.assignment == a && !a.retired && !a.blocked && a.lease == r.lease && a.row.AgentID == r.row.AgentID
 	}
 	return w.row.Outcome == nil && w.lease == r.lease && w.row.AgentID == r.row.AgentID
 }

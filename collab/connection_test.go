@@ -59,7 +59,7 @@ func TestConnectionPublicConfigurationAndRequiredCatalog(t *testing.T) {
 		t.Fatal("missing members/policies ready")
 	}
 	ops, e := c.Tools("a")
-	if e != nil || len(ops) != 5 {
+	if e != nil || len(ops) != 6 {
 		t.Fatal(len(ops), e)
 	}
 	if c.Core().AssignedAdmissions() != c.Admissions() || c.Core().AssignedOutcomes() != c.Outcomes() {

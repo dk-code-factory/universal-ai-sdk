@@ -245,7 +245,7 @@ func (h *Collaboration) activateDeliveryLocked(w *collaborationWork, token bool)
 			h.startAssignmentLocked(w, a)
 		}
 	} else {
-		w.initial = h.enqueueNativeIntentLocked(w.context, collaborationNativeIntent{kind: "work", lease: w.lease, correlation: w.row.Correlation, prompt: w.row.Goal, event: h.emit}, 0)
+		w.initial = h.enqueueNativeIntentLocked(w.context, collaborationNativeIntent{kind: "work", assignment: w.legacyOwner, lease: w.lease, correlation: w.row.Correlation, prompt: w.row.Goal, event: h.emit}, 0)
 		go h.execute(w.context, w, w.lease)
 	}
 }

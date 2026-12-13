@@ -103,7 +103,16 @@ type WorkEffectRecord struct {
 	Epoch                                                  uint64
 	Settled                                                bool
 }
+
+// WorkOwnershipSlot is copied logical ownership; it never grants execution.
+type WorkOwnershipSlot struct {
+	WorkID, AssignmentID, Participant, AgentID string
+	Revision, Epoch                            uint64
+	Retired, Blocked                           bool
+}
 type WorkOwnershipSnapshot struct {
+	Owners []WorkOwnershipSlot
+
 	Revision     CoordinatorRevision
 	Dependencies []WorkDependency
 	Fences       []WorkExecutionFence
@@ -196,7 +205,10 @@ func (h *Collaboration) initWorkOwnership(input *WorkOwnershipOptions) error {
 }
 func allWorkAssignments(w *collaborationWork) []*assignedAssignment {
 	if w.assigned == nil {
-		return nil
+		if w.legacyOwner == nil {
+			return nil
+		}
+		return append([]*assignedAssignment{w.legacyOwner}, w.legacyRetired...)
 	}
 	out := append([]*assignedAssignment(nil), w.assigned.assignments...)
 	return append(out, w.assigned.retired...)
@@ -332,6 +344,19 @@ func (h *Collaboration) workReadSetForLocked(turn *collaborationIntentRequest, p
 			nativeActive--
 		}
 		fmt.Fprintf(digest, "%q/%q/%d/%d/%d/%d/%q/%t;", w.row.WorkID, w.row.State, nativeActive, w.peerActive, w.supervisorActive, w.delivery.ActivationSequence, w.delivery.Phase, w.delivery.Settled)
+		if w.legacyOwner != nil {
+			fmt.Fprintf(digest, "legacy:%d;", w.legacyRevision)
+			for _, a := range allWorkAssignments(w) {
+				fmt.Fprintf(digest, "%q/%d/%q/%q/%t/%t;", a.row.AssignmentID, a.row.Epoch, a.row.AgentID, a.row.TaskID, a.retired, a.blocked)
+				for _, r := range a.intents {
+					var claim uint32
+					if r.guard != nil {
+						claim = r.guard.authorization().Load()
+					}
+					fmt.Fprintf(digest, "%d/%t/%q;", claim, r.finished, r.taskID)
+				}
+			}
+		}
 		if w.assigned != nil {
 			fmt.Fprintf(digest, "%d/%q/%t/%d;", w.assigned.row.Revision, w.assigned.row.Status, w.assigned.row.Settled, w.assigned.workers)
 			for _, a := range allWorkAssignments(w) {
@@ -419,6 +444,7 @@ func (h *Collaboration) ownershipSnapshotLocked() *WorkOwnershipSnapshot {
 	}
 	for _, w := range h.work {
 		for _, a := range allWorkAssignments(w) {
+			s.Owners = append(s.Owners, WorkOwnershipSlot{WorkID: w.row.WorkID, AssignmentID: a.row.AssignmentID, Participant: a.row.Participant, AgentID: a.row.AgentID, Revision: workOwnershipVersion(w), Epoch: a.row.Epoch, Retired: a.retired, Blocked: a.blocked})
 			for _, r := range a.intents {
 				state := "pending"
 				if r.guard != nil {
@@ -528,10 +554,12 @@ func (h *Collaboration) prepareWorkEffectsLocked(e CoordinatorEffects) (*workEff
 			return nil, ErrWorkOwnership
 		}
 		candidateKey := effectKey{"candidate", c.WorkID, c.Participant}
-		if seen[candidateKey] {
-			return nil, ErrWorkOwnership
+		if w.pipeline == nil {
+			if seen[candidateKey] {
+				return nil, ErrWorkOwnership
+			}
+			seen[candidateKey] = true
 		}
-		seen[candidateKey] = true
 		key := effectKey{"slot", c.WorkID, c.AssignmentID}
 		if seen[key] {
 			return nil, ErrWorkOwnership
@@ -641,7 +669,7 @@ func (h *Collaboration) prepareWorkEffectsLocked(e CoordinatorEffects) (*workEff
 				break
 			}
 		}
-		if f == nil || f.row.WorkID != r.WorkID || f.row.Reconciled || f.row.Revision != r.FenceRevision || f.work.assigned.row.Revision != r.Revision || r.Revision == ^uint64(0) {
+		if f == nil || f.row.WorkID != r.WorkID || f.row.Reconciled || f.row.Revision != r.FenceRevision || workOwnershipVersion(f.work) != r.Revision || r.Revision == ^uint64(0) {
 			return nil, ErrWorkOwnership
 		}
 		plan.reconciliations = append(plan.reconciliations, plannedReconciliation{r, f})
@@ -706,7 +734,11 @@ func (h *Collaboration) applyWorkEffectsLocked(p *workEffectsPlan) {
 		f.row.Revision++
 		f.row.Outcome = v.input.Outcome
 		f.row.Reason = v.input.Reason
-		changed[f.work] = true
+		if f.work.assigned != nil {
+			changed[f.work] = true
+		} else {
+			f.work.legacyRevision++
+		}
 	}
 	for _, v := range p.changes {
 		w, old := v.work, v.old
@@ -781,7 +813,7 @@ func (h *Collaboration) startAssignmentLocked(w *collaborationWork, a *assignedA
 	go h.executeAssignment(w, a)
 }
 func (h *Collaboration) prepareOwnershipIntentLocked(r *collaborationIntentRequest) error {
-	if r.work == nil || r.work.assigned == nil || (h.ownership == nil && r.work.pipeline == nil) {
+	if r.work == nil || (h.ownership == nil && r.work.pipeline == nil) {
 		return nil
 	}
 	a := r.intent.assignment
@@ -825,8 +857,14 @@ func (h *Collaboration) assignmentCurrentLocked(a *assignedAssignment, workID st
 		return true
 	}
 	w := h.byID[workID]
-	if w == nil || w.assigned == nil {
-		return true
+	if w == nil {
+		return false
+	}
+	if w.assigned == nil {
+		if a == nil {
+			return true
+		}
+		return a == w.legacyOwner && !a.retired && !a.blocked
 	}
 	if a == nil {
 		return true
@@ -842,6 +880,15 @@ func (h *Collaboration) assignmentCurrentLocked(a *assignedAssignment, workID st
 	return false
 }
 func (h *Collaboration) fenceSettledLocked(f *ownershipFence) bool {
+	if f.work.assigned == nil {
+		for _, r := range f.assignment.intents {
+			if !r.finished {
+				return false
+			}
+		}
+		return f.work.row.Outcome != nil && f.work.nativeActive == 0 && f.work.peerActive == 0
+	}
+
 	if f.work.pipeline != nil {
 		return h.pipelineSourceSettledLocked(f.work, f.assignment)
 	}
@@ -1164,7 +1211,10 @@ func (h *Collaboration) retireOwnershipLivenessLocked(w *collaborationWork, old,
 	if previous != nil {
 		l.retireLocked(previous, "reassigned")
 	}
-	deadline := w.assigned.row.Deadline
+	deadline, _ := w.context.Deadline()
+	if w.assigned != nil {
+		deadline = w.assigned.row.Deadline
+	}
 	if previous != nil {
 		deadline = previous.row.Deadline
 	}
@@ -1288,4 +1338,11 @@ func (h *Collaboration) InvalidateWorkOwnershipPolicy() error {
 	h.ownership.revision++
 	h.signal()
 	return nil
+}
+
+func workOwnershipVersion(w *collaborationWork) uint64 {
+	if w.assigned != nil {
+		return w.assigned.row.Revision
+	}
+	return w.legacyRevision
 }

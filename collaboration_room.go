@@ -61,7 +61,7 @@ type collaborationRoom struct {
 // RoomOperations returns fresh copies of the standard fixed room protocol.
 // Install the same catalog for either prebound tools or a generic bridge.
 func RoomOperations() []CollaborationOperation {
-	return []CollaborationOperation{CollaborationPeerOperation(), CollaborationCoordinatorOperation(), CollaborationParticipantOperation(), CollaborationWorkOperation()}
+	return []CollaborationOperation{CollaborationPeerOperation(), CollaborationCoordinatorOperation(), CollaborationParticipantOperation(), CollaborationWorkOperation(), CollaborationReplacementOperation()}
 }
 
 func normalizeRoomOptions(o *CollaborationOptions) error {
@@ -79,7 +79,7 @@ func normalizeRoomOptions(o *CollaborationOptions) error {
 	seen := map[string]bool{}
 	for i := range r.Required {
 		p := &r.Required[i]
-		if !peerName(p.Participant) || seen[p.Participant] || len(p.Operations) > 5 {
+		if !peerName(p.Participant) || seen[p.Participant] || len(p.Operations) > 6 {
 			return ErrRoomConfiguration
 		}
 		seen[p.Participant] = true
@@ -89,7 +89,7 @@ func normalizeRoomOptions(o *CollaborationOptions) error {
 		}
 		sort.Strings(p.Operations)
 		for j, name := range p.Operations {
-			if name != "coordinate" && name != "participant" && name != "peer" && name != "work" && !(name == "review_revise" && o.Connection != nil && o.Connection.ReviewRevise != nil) || j > 0 && p.Operations[j-1] == name {
+			if name != "coordinate" && name != "participant" && name != "peer" && name != "work" && name != "replace" && !(name == "review_revise" && o.Connection != nil && o.Connection.ReviewRevise != nil) || j > 0 && p.Operations[j-1] == name {
 				return ErrRoomConfiguration
 			}
 		}

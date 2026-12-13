@@ -1367,6 +1367,8 @@ all obligations for the participant settle, and never closes borrowed agents.
 
 ### Work dependencies and ownership
 
+Caller-controlled participant replacement uses the existing coordinator and work-ownership transaction owners. Configure `Core().EnableReplacements` before work, approve the exact profile/material before the caller factory runs, then validate the actual prepared idle candidate. The alias and all live assignments transfer together; accepted old tasks/effects keep their original identity and require physical settlement plus exact host reconciliation before a separate fresh continuation. Agents, workspaces and native context remain caller-owned. See the [replacement recipe and limits](docs/participant-replacement.md).
+
 Set `CollaborationOptions.WorkOwnership` to enable bounded dependencies and
 revisioned responsibility slots. `Work.Dependencies` and
 `AssignedWork.Dependencies` declare prerequisite IDs; omitted `Dependent` means

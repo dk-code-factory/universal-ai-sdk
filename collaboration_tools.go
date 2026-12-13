@@ -204,7 +204,7 @@ func (b *CollaborationBridge) Bind(h *Collaboration, participant string, agent *
 	c := agent.c
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if !h.accepting || c.closed {
+	if h.protocolStoppedLocked() || c.closed {
 		return ErrClosed
 	}
 	if err := h.context.Err(); err != nil {
@@ -216,7 +216,7 @@ func (b *CollaborationBridge) Bind(h *Collaboration, participant string, agent *
 	if c.lease != nil {
 		return ErrAgentLeased
 	}
-	if c.unfinishedLocked() {
+	if c.forkReserved || c.unfinishedLocked() {
 		return ErrAgentBusy
 	}
 	if c.collaborationTools == nil || c.collaborationTools.catalog != b.catalog {
