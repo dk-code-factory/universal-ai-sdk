@@ -50,6 +50,8 @@ type CollaborationOperation struct {
 // arguments. Revisions identify the membership and host grant at authorization.
 // An authorized call may finish after revocation; its context is then canceled.
 type CollaborationInvocation struct {
+	AssignmentID string
+	Epoch        uint64
 	Correlation
 	AgentID            string
 	TaskID             string
@@ -90,6 +92,7 @@ type collaborationToolState struct {
 
 type collaborationExecutionKey struct{}
 type collaborationExecution struct {
+	assignment  *assignedAssignment
 	controller  *controller
 	membership  *collaborationLease
 	taskID      string
@@ -370,6 +373,9 @@ func (b *CollaborationToolBinding) execute(ctx context.Context, input json.RawMe
 	}
 	c, lease := b.controller, stamp.membership
 	h := lease.handle
+	contextErr := ctx.Err()
+	callCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	h.mu.Lock()
 	c.mu.Lock()
 	state := c.collaborationTools
@@ -378,13 +384,21 @@ func (b *CollaborationToolBinding) execute(ctx context.Context, input json.RawMe
 		h.mu.Unlock()
 		return nil, ErrCollaborationTools
 	}
-	if err := ctx.Err(); err != nil {
+	if contextErr != nil {
 		c.mu.Unlock()
 		h.mu.Unlock()
-		return nil, err
+		return nil, contextErr
+	}
+	if !h.assignmentCurrentLocked(stamp.assignment, stamp.correlation.WorkID) {
+		c.mu.Unlock()
+		h.mu.Unlock()
+		return nil, ErrWorkStatusStale
 	}
 	invocation := CollaborationInvocation{Correlation: stamp.correlation, AgentID: c.id, TaskID: stamp.taskID, MembershipRevision: lease.revision, GrantRevision: state.grantRevision}
-	callCtx, cancel := context.WithCancel(ctx)
+	if stamp.assignment != nil {
+		invocation.AssignmentID = stamp.assignment.row.AssignmentID
+		invocation.Epoch = stamp.assignment.row.Epoch
+	}
 	stop := context.AfterFunc(state.grantContext, cancel)
 	// The state lock defines operation admission. Never call host code here.
 	c.mu.Unlock()
@@ -400,7 +414,29 @@ func (b *CollaborationToolBinding) execute(ctx context.Context, input json.RawMe
 		grantStop := context.AfterFunc(grant.context, cancel)
 		defer grantStop()
 	}
+	var assignment *assignedAssignment
+	if h.ownership != nil {
+		assignment = stamp.assignment
+		if assignment != nil {
+			if assignment.effectRevision == ^uint64(0) {
+				h.mu.Unlock()
+				cancel()
+				stop()
+				return nil, ErrWorkLimit
+			}
+			assignment.callbacks++
+			assignment.effectRevision++
+		}
+	}
 	h.mu.Unlock()
+	defer func() {
+		if assignment != nil {
+			h.mu.Lock()
+			assignment.callbacks--
+			h.signal()
+			h.mu.Unlock()
+		}
+	}()
 	defer cancel()
 	defer stop()
 	return definition.definition.Execute(callCtx, invocation, append(json.RawMessage(nil), input...))

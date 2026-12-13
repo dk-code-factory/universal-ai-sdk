@@ -413,6 +413,7 @@ func (h *Collaboration) projectParticipantEffectsLocked(e CoordinatorEffects, a 
 }
 func (h *Collaboration) projectCoordinatorRequestLocked(r CoordinatorRequest, a participantAudience) CoordinatorRequest {
 	r = copyCoordinatorRequest(r)
+	r.Effects.Reconciliations = nil
 	if h.participantPolicyLocked() == nil {
 		return r
 	}
@@ -470,6 +471,7 @@ func projectParticipantError(err, classified error) error {
 }
 func (h *Collaboration) projectCoordinatorResultLocked(r CoordinatorResult, a participantAudience) CoordinatorResult {
 	r = copyCoordinatorResult(r)
+	r.Decision.Effects.Reconciliations = nil
 	if h.participantPolicyLocked() == nil {
 		return r
 	}
@@ -566,7 +568,7 @@ func CollaborationParticipantOperation() CollaborationOperation {
 	self := obj(map[string]any{"participant": str, "keys": arr(str), "allowDelete": map[string]any{"type": "boolean"}, "maxUses": map[string]any{"type": "integer", "minimum": 1}, "expiresAt": map[string]any{"type": "string"}})
 	self["required"] = []string{"participant", "keys", "maxUses", "expiresAt"}
 	props["selfUpdates"] = arr(self)
-	revision := obj(map[string]any{"Peer": obj(map[string]any{"Membership": map[string]any{"type": "integer", "minimum": 0}, "Groups": map[string]any{"type": "integer", "minimum": 0}, "Grants": map[string]any{"type": "string"}}), "State": map[string]any{"type": "integer", "minimum": 0}})
+	revision := obj(map[string]any{"Work": map[string]any{"type": "string", "maxLength": 64}, "Peer": obj(map[string]any{"Membership": map[string]any{"type": "integer", "minimum": 0}, "Groups": map[string]any{"type": "integer", "minimum": 0}, "Grants": map[string]any{"type": "string"}}), "State": map[string]any{"type": "integer", "minimum": 0}})
 	schema := obj(map[string]any{"action": map[string]any{"type": "string", "enum": []string{"discover", "propose", "self_update"}}, "key": str, "permit": str, "revision": revision, "effects": effectSchema})
 	schema["required"] = []string{"action"}
 	return CollaborationOperation{Name: "participant", Description: "Discover approved participant data, propose revisioned metadata/group/access changes, or use an explicitly authorized restricted self-update permit. Returns immediately.", InputSchema: schema, Execute: func(ctx context.Context, inv CollaborationInvocation, input json.RawMessage) (any, error) {
@@ -586,12 +588,13 @@ func CollaborationParticipantOperation() CollaborationOperation {
 			return nil, ErrParticipantPolicy
 		}
 		h := stamp.membership.handle
+		contextErr := ctx.Err()
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		if h.participantPolicyLocked() == nil {
 			return nil, ErrUnsupportedFeature
 		}
-		if err := h.collaborationInvocationLocked(ctx, inv, stamp, "participant"); err != nil {
+		if err := h.collaborationInvocationLocked(contextErr, inv, stamp, "participant"); err != nil {
 			return nil, err
 		}
 		if len(input) > h.coordinator.options.MaxBytes || !coordinatorEffectsBounded(args.Effects, h.coordinator.options) {

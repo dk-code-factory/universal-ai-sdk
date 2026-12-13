@@ -231,7 +231,7 @@ func (l *collaborationLiveness) reserveLocked(w *collaborationWork) error {
 		add(nil, w.lease, w.row.Correlation, w.row.AgentID, "", 1)
 	} else {
 		for _, a := range w.assigned.assignments {
-			if !a.row.Supervisor {
+			if !a.row.Supervisor && a.lease != nil {
 				add(a, a.lease, Correlation{CollaborationID: l.owner.id, WorkID: w.row.WorkID, Participant: a.row.Participant}, a.row.AgentID, a.row.AssignmentID, a.row.Epoch)
 			}
 		}
@@ -246,7 +246,7 @@ func (l *collaborationLiveness) currentLocked(r *workLivenessRecord) bool {
 	}
 	if w.assigned != nil {
 		a := r.key.assignment
-		return !w.assigned.row.Status.terminal() && a != nil && a.lease == r.lease && a.row.AssignmentID == r.row.AssignmentID && a.row.AgentID == r.row.AgentID && a.row.Epoch == r.row.Epoch
+		return !w.assigned.row.Status.terminal() && a != nil && !a.retired && a.lease != nil && a.lease == r.lease && a.row.AssignmentID == r.row.AssignmentID && a.row.AgentID == r.row.AgentID && a.row.Epoch == r.row.Epoch
 	}
 	return w.row.Outcome == nil && w.lease == r.lease && w.row.AgentID == r.row.AgentID
 }
@@ -422,10 +422,11 @@ func (l *collaborationLiveness) advanceLocked() []*workLivenessPing {
 			}
 			continue
 		}
-		if now.Before(r.row.NextDeadline) || r.physical != nil {
+		pings, _, history, physical := l.slotLifetimeLocked(r)
+		if now.Before(r.row.NextDeadline) || physical {
 			continue
 		}
-		if r.row.PingsIssued >= l.options.MaxPings {
+		if pings >= l.options.MaxPings {
 			l.escalateLocked(r, now, "ping_limit")
 			if !r.row.Retired {
 				r.row.Armed = false
@@ -435,7 +436,7 @@ func (l *collaborationLiveness) advanceLocked() []*workLivenessPing {
 			}
 			continue
 		}
-		if len(r.row.Pings)+len(r.row.Escalations) >= l.options.MaxHistory {
+		if history >= l.options.MaxHistory {
 			l.failLocked(ErrWorkLimit)
 			break
 		}
@@ -529,11 +530,12 @@ func (l *collaborationLiveness) escalateLocked(r *workLivenessRecord, now time.T
 	if e := r.escalation; e != nil && e.generation == r.row.Generation {
 		return
 	}
-	if r.row.EscalationsIssued >= l.options.MaxEscalations {
+	_, escalations, history, _ := l.slotLifetimeLocked(r)
+	if escalations >= l.options.MaxEscalations {
 		l.retireLocked(r, "escalation_limit")
 		return
 	}
-	if len(r.row.Pings)+len(r.row.Escalations) >= l.options.MaxHistory {
+	if history >= l.options.MaxHistory {
 		l.failLocked(ErrWorkLimit)
 		return
 	}
