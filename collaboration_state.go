@@ -65,6 +65,9 @@ func (h *Collaboration) coordinatorCommitLocked(r *coordinatorRecord, d Coordina
 			delete(members, m.Participant)
 			delete(metadata, m.Participant)
 		} else {
+			if h.supervisor != nil && h.supervisor.attached && h.supervisor.alias == m.Participant {
+				return ErrAgentLeased
+			}
 			if m.Agent == nil || m.Agent.c == nil || members[m.Participant] != nil {
 				return ErrCollaborationTools
 			}
@@ -143,6 +146,9 @@ func (h *Collaboration) coordinatorCommitLocked(r *coordinatorRecord, d Coordina
 		return err
 	}
 	controllers := make(map[string]*controller)
+	if supervisor := h.supervisorDecisionLeaseLocked(r, d); supervisor != nil {
+		controllers[supervisor.agent.c.id] = supervisor.agent.c
+	}
 	for _, lease := range h.leases {
 		controllers[lease.agent.c.id] = lease.agent.c
 	}
@@ -169,6 +175,9 @@ func (h *Collaboration) coordinatorCommitLocked(r *coordinatorRecord, d Coordina
 		if controller.closed || controller.membership != lease || lease.context.Err() != nil || controller.collaborationTools == nil {
 			return ErrCollaborationTools
 		}
+	}
+	if supervisor := h.supervisorDecisionLeaseLocked(r, d); supervisor != nil && (!h.supervisorLeaseValidLocked(supervisor) || supervisor.agent.c.unfinishedLocked()) {
+		return ErrSupervisorConfiguration
 	}
 	for _, m := range d.Effects.Membership {
 		controller := members[m.Participant]

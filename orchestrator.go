@@ -628,7 +628,11 @@ func (c *controller) execute(m *message) {
 				if runErr == nil || len(response.Structured) > 0 {
 					var validationErr error
 					response.Structured, validationErr = output.validate(response.Structured)
-					runErr = errors.Join(runErr, validationErr)
+					if runErr == nil && validationErr != nil {
+						runErr = &structuredValidationFailure{cause: validationErr}
+					} else {
+						runErr = errors.Join(runErr, validationErr)
+					}
 				}
 			} else {
 				response.Structured = nil

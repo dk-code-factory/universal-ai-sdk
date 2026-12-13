@@ -145,8 +145,10 @@ type assignedWorkRecord struct {
 	workers         int
 }
 type workReportRecord struct {
-	report WorkReport
-	result WorkStatusResult
+	report             WorkReport
+	result             WorkStatusResult
+	supervisorLease    *collaborationLease  // Private non-assignee role authority.
+	supervisorRequests []*supervisorRequest // Every request sharing this idempotent report.
 }
 type collaborationAssigned struct {
 	options    AssignedWorkOptions
@@ -284,7 +286,7 @@ func (h *Collaboration) assignedTerminalLocked(w *collaborationWork, status Work
 }
 func (h *Collaboration) assignedSettleLocked(w *collaborationWork) {
 	r := w.assigned
-	if r == nil || r.row.Settled || !r.row.Status.terminal() || r.workers != 0 || w.nativeActive != 0 || w.peerActive != 0 {
+	if r == nil || r.row.Settled || !r.row.Status.terminal() || r.workers != 0 || w.nativeActive != 0 || w.peerActive != 0 || w.supervisorActive != 0 {
 		return
 	}
 	for _, a := range r.assignments {
@@ -625,7 +627,7 @@ func (h *Collaboration) evaluateWorkReport(w *collaborationWork, rec *workReport
 	// Keep all assignment controllers locked through the terminal commit.
 	// External Close does not require h.mu; a room revision hash alone cannot
 	// attest that a borrowed instance is still live.
-	unlock, authorityErr := h.assignedAuthorityLocked(w)
+	unlock, authorityErr := h.assignedAuthorityLocked(w, rec.supervisorLease)
 	if err == nil {
 		err = authorityErr
 		if !time.Now().Before(policyDeadline) {
@@ -670,15 +672,19 @@ func (h *Collaboration) evaluateWorkReport(w *collaborationWork, rec *workReport
 	r.row.Results = append(r.row.Results, rec.result)
 	r.workers--
 	h.assigned.workers--
+	h.supervisorStatusResultLocked(rec)
 	h.publishWorkStatusLocked(rec.result)
 	h.signal()
 }
 
 // h.mu is held. Returned unlock releases the stable controller read set.
-func (h *Collaboration) assignedAuthorityLocked(w *collaborationWork) (func(), error) {
+func (h *Collaboration) assignedAuthorityLocked(w *collaborationWork, supervisor *collaborationLease) (func(), error) {
 	controllers := make(map[string]*controller)
 	for _, a := range w.assigned.assignments {
 		controllers[a.lease.agent.c.id] = a.lease.agent.c
+	}
+	if supervisor != nil {
+		controllers[supervisor.agent.c.id] = supervisor.agent.c
 	}
 	ids := make([]string, 0, len(controllers))
 	for id := range controllers {
@@ -698,6 +704,9 @@ func (h *Collaboration) assignedAuthorityLocked(w *collaborationWork) (func(), e
 		if h.leases[a.row.Participant] != a.lease || c.closed || c.ctx.Err() != nil || c.membership != a.lease || a.lease.context.Err() != nil {
 			return unlock, ErrCollaborationTools
 		}
+	}
+	if supervisor != nil && !h.supervisorLeaseValidLocked(supervisor) {
+		return unlock, ErrSupervisorConfiguration
 	}
 	if h.context.Err() != nil || w.assigned.context.Err() != nil || !time.Now().Before(w.assigned.row.Deadline) {
 		return unlock, ErrWorkStatusStale

@@ -380,6 +380,14 @@ func (h *Collaboration) coordinatorProposalLocked(route *peerRoute, effects Coor
 	c.byID[req.ID] = r
 	c.byProposal[req.Proposal.ProposalID] = r
 	h.coordinatorArmLocked(r, deadline)
+	if err := h.supervisorAdmitLocked(r); err != nil {
+		if err == ErrCollaborationOverflow {
+			h.stopLocked(err)
+		} else {
+			h.coordinatorTerminateLocked(r, "rejected", err)
+		}
+		return err
+	}
 	select {
 	case c.requests <- h.projectCoordinatorRequestLocked(req, participantAudience{coordinator: true}):
 	default:
@@ -443,6 +451,7 @@ func (h *Collaboration) coordinatorRecordDecisionLocked(r *coordinatorRecord, d 
 	if r != nil {
 		r.row.Decisions = append(r.row.Decisions, copyCoordinatorResult(result))
 	}
+	h.supervisorDecisionResultLocked(result)
 	h.coordinatorPublishLocked(result)
 }
 func (h *Collaboration) coordinatorDecision(input CoordinatorDecision) {
@@ -561,6 +570,9 @@ func (h *Collaboration) coordinatorCheckLocked(r *coordinatorRecord, d Coordinat
 	}
 	if d.Revision != h.coordinatorRevisionLocked() {
 		return ErrCoordinatorDecision
+	}
+	if err := h.supervisorDecisionCheckLocked(r, d); err != nil {
+		return err
 	}
 	p := r.route.row.Proposal
 	s := r.route.source
