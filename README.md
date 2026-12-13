@@ -228,6 +228,20 @@ go vet ./...
 go run ./cmd/bindings -report compatibility-report.json
 ```
 
+The [collaboration guide](docs/collaboration.md) explains channel ownership,
+host work completion and borrowed-agent lifetime. The [offline collaboration
+recipes](examples/collaboration/README.md) show Rooms, Connections and Pipelines
+using deterministic backends, without credentials or provider services:
+
+```sh
+./scripts/check-collaboration-examples.sh
+go test -count=1 -run '^TestPatternConformance$' ./collab
+```
+
+The shared suite uses persistent and bounded patterns with both tool preparation
+orders. Discussion termination, host work completion and caller Agent closure are
+separate steps.
+
 See [examples](examples/README.md), [Codex](sdks/codex.md), [Claude](sdks/claude.md), [Antigravity](sdks/antigravity.md), and [compatibility](sdks/compatibility.md). Install from GitHub with `go get github.com/dkropachev/universal-ai-sdk@main` and import `github.com/dkropachev/universal-ai-sdk`. Version tags provide stable module versions.
 
 Fixture tests use native Go subprocesses and require no model service. Separate live tests require explicit per-provider opt-in and prepared authentication; they consume quota and verify prompt/tool/follow-up/approval/cleanup behavior. Weekly CI publishes upstream compatibility reports as artifacts without updating bindings. A version upgrade requires reviewed contract changes and passing tests. See [binding maintenance](bindings/README.md).
