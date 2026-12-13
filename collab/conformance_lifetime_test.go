@@ -432,8 +432,14 @@ func conformanceInputOutput(t *testing.T, factory conformanceFactory) {
 	if factory.Bounded {
 		t.Run("rejected_only_original_deadline", func(t *testing.T) {
 			f := conformanceNew(t, factory, func(s *conformanceSettings, _ *agents.Options) { s.MaxAdmittedWork = 1; s.MaxElapsed = time.Minute })
-			if a := conformanceSubmit(t, f, conformanceWork("rejected", "missing")); a.Admitted || a.Err == nil {
-				t.Fatal(a)
+			var rejected agents.AssignedWorkAdmission
+			if factory.Pipeline {
+				rejected = conformancePipelineSubmit(t, f, agents.PipelineWork{ID: "rejected"})
+			} else {
+				rejected = conformanceSubmit(t, f, conformanceWork("rejected", "missing"))
+			}
+			if rejected.Admitted || rejected.Err == nil {
+				t.Fatal(rejected)
 			}
 			before := f.pattern.Snapshot().Room
 			if before.AcceptedWork != 0 || before.IntakeSealed {

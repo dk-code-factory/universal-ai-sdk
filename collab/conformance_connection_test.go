@@ -460,7 +460,7 @@ func conformanceConnectionRepair(t *testing.T, factory conformanceFactory) {
 	conformanceConnectionDecision(t, f, final, "reject", nil, "")
 	for _, alias := range []string{"a", "b"} {
 		conformanceReport(t, f, turns[alias], "claim-success-"+alias, "completion")
-		if result := conformanceReceive(t, f.ctx, f.pattern.Core().WorkStatusResults()); result.State != "unchanged" || result.Err != nil {
+		if result := conformanceStatusResult(t, f); result.State != "unchanged" || result.Err != nil {
 			t.Fatal("model accepted itself", result)
 		}
 	}
@@ -837,7 +837,7 @@ func conformanceConnectionSupervisorRecipe(t *testing.T, factory conformanceFact
 	conformanceConnectionSupervisorReply(t, f, finalCall, "reject", nil, "", true)
 	result := conformanceReceive(t, f.ctx, f.pattern.Core().SupervisorResults())
 	conformanceConnectionPrepared(t, finalCall, result)
-	policy := conformanceReceive(t, f.ctx, f.pattern.Core().WorkStatusResults())
+	policy := conformanceStatusResult(t, f)
 	if policy.Err != nil || policy.State != "unchanged" {
 		t.Fatal("C4 bypassed host refusal", policy)
 	}
@@ -886,7 +886,7 @@ func conformanceConnectionSupervisorPolicy(t *testing.T, factory conformanceFact
 	for i := 0; i < 2; i++ {
 		turn := conformanceReceive(t, f.ctx, f.turns)
 		if turn.call.Participant == "a" {
-			if _, e := conformanceConnectionCall(t, f, turn, "artifact", "original", "artifact", "", ""); e != nil {
+			if _, e := conformanceSupervisorProposal(t, f, turn, "original"); e != nil {
 				t.Fatal(e)
 			}
 		}
@@ -916,7 +916,7 @@ func conformanceConnectionSupervisorPolicy(t *testing.T, factory conformanceFact
 				t.Fatal("held policy blocked unrelated native", turn.call)
 			}
 			if turn.call.Participant == "a" {
-				if _, e := conformanceConnectionCall(t, f, turn, "artifact", "other", "unrelated artifact", "", ""); e != nil {
+				if _, e := conformanceSupervisorProposal(t, f, turn, "other"); e != nil {
 					t.Fatal(e)
 				}
 			}
@@ -927,7 +927,7 @@ func conformanceConnectionSupervisorPolicy(t *testing.T, factory conformanceFact
 		conformanceConnectionSupervisorReply(t, f, next, "reject", nil, "", false)
 		conformanceConnectionPrepared(t, next, conformanceReceive(t, f.ctx, f.pattern.Core().SupervisorResults()))
 		conformanceAccept(t, f, "unrelated-policy")
-		if r := conformanceReceive(t, f.ctx, f.pattern.Core().WorkStatusResults()); r.WorkID != "unrelated-policy" || r.Err != nil || r.State != "committed" {
+		if r := conformanceStatusResult(t, f); r.WorkID != "unrelated-policy" || r.Err != nil || r.State != "committed" {
 			t.Fatal("unrelated host result", r)
 		}
 		conformanceTerminal(t, f, "unrelated-policy", agents.WorkCompleted)
@@ -953,7 +953,7 @@ func conformanceConnectionSupervisorPolicy(t *testing.T, factory conformanceFact
 	default:
 	}
 	gate.Release()
-	policy := conformanceReceive(t, f.ctx, f.pattern.Core().WorkStatusResults())
+	policy := conformanceStatusResult(t, f)
 	switch mode {
 	case "accept":
 		if policy.Err != nil || policy.State != "committed" {

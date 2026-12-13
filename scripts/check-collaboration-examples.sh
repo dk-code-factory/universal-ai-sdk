@@ -23,6 +23,7 @@ expected = {
     'joint-status': [r'joint-status reports=2 text=identical discussion=stopped aggregate=pending', r'joint-status native=finished aggregate=pending agents=open', r'joint-status host=completed settled=true caller_agents=closed', r'ledger tasks=2 reported_usd=unknown'],
     'overlap': [r'mode=fifo first_native=finished first_host=pending second_before_host=pending', r'mode=overlap first_native=finished first_host=pending second_before_host=active', r'mode=fifo works=2 native_tasks=3 shared_instance_max=1 host=completed', r'mode=overlap works=2 native_tasks=3 shared_instance_max=1 host=completed'],
     'review-revise': [r'cap=1 child=causal history=immutable revisions=1 host=completed', r'cap=0 further_repair=exhausted deadline=original host=cancelled', r'untyped_peer=rejected native_answers=evidence'],
+    'pipeline': [*[rf'pipeline join={mode} branches=2 typed=structured\+text inputs={count} tasks=3 host=completed settled=true' for mode,count in [('all_successful',2),('all_settled',2),('partial',1)]], r'pipeline failed_branch=retained partial_reported_usd=0\.250 total_reported_usd=unknown', r'pipeline consumed=draft-join frozen=true late_branch=history no_replay=true', r'ledger tasks=3 reported_usd=unknown'],
     'streaming': [*[rf'work={work} event=delta text=hel state=hel correlation=matched' for work in ('first', 'second')], *[rf'work={work} event=delta text=lo state=hello correlation=matched' for work in ('first', 'second')], *[rf'work={work} event=message text=replacement state=replacement correlation=matched' for work in ('first', 'second')], *[rf'work={work} final=authoritative_final structured.count=2 aggregate=pending' for work in ('first', 'second')], r'streaming works=2 final_results=2 reports_from_output=0 host=completed'],
 }
 import re
@@ -108,5 +109,5 @@ for name, patterns in expected.items():
     print(text, end='' if text.endswith('\n') else '\n', flush=True)
     if child.returncode != 0 or timed_out or remaining or missing:
         raise SystemExit(f'{name}: exit={child.returncode}, timeout={timed_out}, remaining={remaining}, missing={missing}')
-print('collaboration examples: 9 actual mains passed')
+print('collaboration examples: 10 actual mains passed')
 PY

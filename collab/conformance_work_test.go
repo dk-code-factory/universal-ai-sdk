@@ -479,21 +479,31 @@ func conformanceSameParticipant(t *testing.T, factory conformanceFactory) {
 	}
 	conformanceNoTurn(t, f)
 	conformanceReport(t, f, first, "same-text", "progress")
-	conformanceReceive(t, f.ctx, f.pattern.Core().WorkStatusResults())
+	conformanceStatusResult(t, f)
 	conformanceNative(t, f, first)
 	second := conformanceReceive(t, f.ctx, f.turns)
 	if second.call.AgentID != first.call.AgentID || second.call.WorkID == first.call.WorkID || second.call.TaskID == first.call.TaskID {
 		t.Fatal("overlap attribution", first.call, second.call)
 	}
 	conformanceReport(t, f, second, "same-text", "progress")
-	conformanceReceive(t, f.ctx, f.pattern.Core().WorkStatusResults())
+	conformanceStatusResult(t, f)
 	conformanceNative(t, f, second)
 	conformanceObserve(t, f, func(s agents.CollaborationSnapshot) bool {
 		return conformanceFind(s, "overlap-one").Assignments[0].Outcome != nil && conformanceFind(s, "overlap-two").Assignments[0].Outcome != nil
 	})
+	if factory.Pipeline {
+		// Both roots share the same borrowed instances and room authority read
+		// set. Their independent automatic stage policy callbacks must return
+		// before the final exact-revision host decision for either root.
+		for _, id := range []string{"overlap-one", "overlap-two"} {
+			for _, alias := range []string{"a", "b"} {
+				conformanceNativeSettled(t, f, id, alias)
+			}
+		}
+	}
 	for _, id := range []string{"overlap-one", "overlap-two"} {
 		w := conformanceState(t, f, id)
-		if len(w.Reports) != 1 || w.Reports[0].WorkID != id || w.Reports[0].TaskID != w.Assignments[0].TaskID {
+		if len(conformanceOrdinaryReports(w)) != 1 || conformanceOrdinaryReports(w)[0].WorkID != id || conformanceOrdinaryReports(w)[0].TaskID != w.Assignments[0].TaskID {
 			t.Fatal("report crossed overlapping work", w)
 		}
 		conformanceAccept(t, f, id)

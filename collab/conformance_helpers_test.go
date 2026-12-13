@@ -33,26 +33,30 @@ type conformancePattern interface {
 	Close() error
 }
 type conformanceSettings struct {
-	ParticipantSchema map[string]any
-	ConnectionRecipe  *agents.ReviewReviseOptions
-	NilWork           bool
-	Supervisor        bool
-	SameNames         bool
-	Common            agents.CollaborationOptions
-	Members           []string
-	Groups            []agents.PeerGroup
-	MaxAdmittedWork   int
-	MaxElapsed        time.Duration
+	PipelineGraph       *agents.PipelineGraph
+	PipelineStagePolicy bool
+	ParticipantSchema   map[string]any
+	ConnectionRecipe    *agents.ReviewReviseOptions
+	NilWork             bool
+	Supervisor          bool
+	SameNames           bool
+	Common              agents.CollaborationOptions
+	Members             []string
+	Groups              []agents.PeerGroup
+	MaxAdmittedWork     int
+	MaxElapsed          time.Duration
 }
 type conformanceInput struct {
-	Send     func(context.Context, agents.AssignedWork) error
-	Seal     func()
-	Buffered func() int
-	Control  chan agents.CollaborationControl
+	SendPipeline func(context.Context, agents.PipelineWork) error
+	Send         func(context.Context, agents.AssignedWork) error
+	Seal         func()
+	Buffered     func() int
+	Control      chan agents.CollaborationControl
 }
 type conformanceFactory struct {
 	Name              string
 	Bounded, Prebound bool
+	Pipeline          bool
 	Operations        func() []agents.CollaborationOperation
 	SeedSettings      func(*conformanceSettings)
 	Work              func(string, string) agents.AssignedWork
@@ -81,6 +85,11 @@ type conformanceTurn struct {
 	commands   chan conformanceCommand
 	supervisor agents.SupervisorRequest
 	delivery   agents.PeerDelivery
+	pipeline   struct {
+		StageID, AssignmentID, Goal string
+		Epoch                       uint64
+		Input                       agents.PipelineValue
+	}
 }
 type conformanceBackend struct {
 	*collabfixture.Backend
@@ -170,6 +179,7 @@ func conformanceNew(t *testing.T, factory conformanceFactory, adjust conformance
 		f.backend.mu.Unlock()
 		defer func() { f.backend.mu.Lock(); f.backend.running[r.AgentID]--; f.backend.mu.Unlock() }()
 		turn := conformanceTurn{call: collabfixture.Call{Correlation: r.Correlation, AgentID: r.AgentID, TaskID: r.TaskID}, commands: make(chan conformanceCommand, 4)}
+		_ = json.Unmarshal([]byte(r.Prompt), &turn.pipeline)
 		if r.Participant != "coordinator" && json.Valid([]byte(r.Prompt)) {
 			_ = json.Unmarshal([]byte(r.Prompt), &turn.delivery)
 		}
@@ -241,6 +251,17 @@ func conformanceNew(t *testing.T, factory conformanceFactory, adjust conformance
 	}
 	if adjust != nil {
 		adjust(&settings, &options)
+	}
+	// Common authority cases refuse automatic stage acceptance explicitly. Graph
+	// cases install their own stage policy. This does not consume an SDK output.
+	if factory.Pipeline && !settings.PipelineStagePolicy && settings.Common.AssignedWork != nil && settings.Common.AssignedWork.StatusPolicy != nil {
+		policy := settings.Common.AssignedWork.StatusPolicy
+		settings.Common.AssignedWork.StatusPolicy = func(ctx context.Context, r agents.WorkReport, w agents.AssignedWorkSnapshot) (agents.WorkStatusDecision, error) {
+			if r.Stage != nil {
+				return agents.WorkStatusDecision{Revision: w.Revision}, errConformanceStageRefused
+			}
+			return policy(ctx, r, w)
+		}
 	}
 	operations := factory.Operations()
 	bridge, e := agents.NewCollaborationBridge(operations...)
@@ -456,6 +477,54 @@ func conformanceNative(t *testing.T, f *conformanceFixture, turn conformanceTurn
 }
 func conformanceAccept(t *testing.T, f *conformanceFixture, id string) {
 	t.Helper()
+	if f.factory.Pipeline {
+		conformanceObserve(t, f, func(s agents.CollaborationSnapshot) bool {
+			w := conformanceFind(s, id)
+			for _, a := range w.Assignments {
+				if a.Outcome != nil && !a.Retired {
+					processed := false
+					for _, r := range w.Reports {
+						if r.Stage != nil && r.AssignmentID == a.AssignmentID && r.Epoch == a.Epoch {
+							for _, v := range w.Results {
+								if v.ReportID == r.ID && v.State != "pending" {
+									processed = true
+								}
+							}
+						}
+					}
+					if !processed {
+						return false
+					}
+				}
+			}
+			return true
+		})
+		// A graph that has all stage dispositions also creates its own final host
+		// policy report. Observe its actual return before proposing another exact
+		// revision; simultaneous independent reports are intentionally stale.
+		w := conformanceState(t, f, id)
+		allBranches := len(w.Assignments) > 0
+		for _, a := range w.Assignments {
+			if conformancePipelineRecord(w, a.PipelineStageID, "branch").ID == "" && conformancePipelineRecord(w, a.PipelineStageID, "skipped").ID == "" {
+				allBranches = false
+			}
+		}
+		if allBranches {
+			conformanceObserve(t, f, func(s agents.CollaborationSnapshot) bool {
+				w := conformanceFind(s, id)
+				for _, r := range w.Reports {
+					if r.Host && r.Stage == nil && r.Proposal.Key == "pipeline-final" {
+						for _, v := range w.Results {
+							if v.ReportID == r.ID && v.State != "pending" {
+								return true
+							}
+						}
+					}
+				}
+				return false
+			})
+		}
+	}
 	w := conformanceState(t, f, id)
 	select {
 	case f.proposals <- agents.WorkStatusProposal{WorkID: id, Key: "accept", Kind: "completion", Content: "host verified", Revision: w.Revision}:
@@ -526,7 +595,16 @@ func conformanceLedger(t *testing.T, f *conformanceFixture, count int) {
 }
 func conformanceTerminal(t *testing.T, f *conformanceFixture, id string, status agents.WorkStatus) agents.AssignedWorkOutcome {
 	t.Helper()
-	o := conformanceReceive(t, f.ctx, f.pattern.Outcomes())
+	var o agents.AssignedWorkOutcome
+	select {
+	case v, ok := <-f.pattern.Outcomes():
+		if !ok {
+			t.Fatal("early outcome closure", f.pattern.Snapshot())
+		}
+		o = v
+	case <-f.ctx.Done():
+		t.Fatal("outcome deadline", conformanceFind(f.pattern.Snapshot(), id), f.ctx.Err())
+	}
 	if o.Work.WorkID != id || o.Work.Status != status || !o.Work.Settled {
 		t.Fatal("terminal outcome", o)
 	}
@@ -648,12 +726,30 @@ func conformanceNativeSettled(t *testing.T, f *conformanceFixture, id string, al
 				return false
 			}
 		}
+		if f.factory.Pipeline {
+			for _, alias := range aliases {
+				a := conformanceAssignment(w, alias)
+				found := false
+				for _, r := range w.Reports {
+					if r.Stage != nil && r.AssignmentID == a.AssignmentID && r.Epoch == a.Epoch {
+						for _, v := range w.Results {
+							if v.ReportID == r.ID && v.State != "pending" {
+								found = true
+							}
+						}
+					}
+				}
+				if !found {
+					return false
+				}
+			}
+		}
 		return true
 	})
 }
 
 func conformancePropose(t *testing.T, f *conformanceFixture, turn conformanceTurn, key, content string) (any, error) {
-	if f.factory.Pair != nil {
+	if f.factory.Pair != nil && !f.factory.Pipeline {
 		return conformanceInvoke(t, f, turn, "review_revise", map[string]any{"action": "artifact", "key": key, "content": content})
 	}
 	return conformanceInvoke(t, f, turn, "peer", map[string]any{"action": "propose", "key": key, "content": content, "recipients": []string{"b"}})

@@ -1,23 +1,23 @@
 # Collaboration with caller-owned agents
 
-Use `github.com/dkropachev/universal-ai-sdk/collab` for a persistent Room or a
-fixed two-agent Connection. The caller creates and starts Agents, installs their
+Use `github.com/dkropachev/universal-ai-sdk/collab` for a persistent Room,
+fixed two-agent Connection or typed DAG Pipeline. The caller creates and starts Agents, installs their
 fixed tool definitions, attaches the exact instances, sends work and decides
 aggregate status in Go. The pattern owns one common collaboration engine and
 borrows the Agents exclusively until their leases are released.
 
-The [offline recipe catalog](../examples/collaboration/README.md) contains nine
+The [offline recipe catalog](../examples/collaboration/README.md) contains ten
 runnable mains. Run `./scripts/check-collaboration-examples.sh` from the repository
-root to execute and check all nine. They use cooperative scripted Backends with
+root to execute and check all ten. They use cooperative scripted Backends with
 real SDK admissions, native tasks, prepared tool invocations, routing, status
 policy and ledger recording. No credentials or native runtime are involved.
-See the detailed [Room](rooms.md) and [Connection](connections.md) references for
-options and defaults. This guide covers those two delivered pattern APIs.
+See the detailed [Room](rooms.md), [Connection](connections.md) and
+[Pipeline](pipelines.md) references for options and defaults.
 
 ## Prepare before starting
 
 A Room uses the canonical `peer`, `coordinate`, `participant` and `work`
-operations. A review/revise Connection adds `review_revise` and requires all five.
+operations; Pipeline uses that same actual catalog. A review/revise Connection adds `review_revise` and requires all five.
 Each adapter supplies its actual catalog; a different pattern must not inherit a
 Room catalog by convenience. There are two supported preparation orders:
 
@@ -79,8 +79,8 @@ check closure with its own deadline.
 | Host terminal status | Go StatusPolicy accepted semantic completion, or cancellation/failure made the work terminal. |
 | Settled/outcome/Done | All relevant accepted native work, routes, policies, supervisor turns and physical callbacks have actually returned and been accounted for. |
 
-`NewRoom` and `NewConnection` support repeated work under finite history and queue
-bounds. Persistent does not mean unlimited storage. `RunRoom` and `RunConnection`
+`NewRoom`, `NewConnection` and `NewPipeline` support repeated work under finite history and queue
+bounds. Persistent does not mean unlimited storage. `RunRoom`, `RunConnection` and `RunPipeline`
 return live handles immediately and require positive MaxAdmittedWork and
 MaxElapsed. The count is successful admissions, not input receives or rejections.
 At the count cap, extra buffered work remains unread and caller-owned. Sealing
@@ -163,9 +163,46 @@ and actual old physical return; a logical acknowledgement cannot prove rollback.
 Do not replay or retarget old side effects. A genuine fresh author task may use
 `continue_artifact` only after the delivered ownership checks permit it; its
 historical artifact/root/deadline and cumulative revision limits are retained.
-The shared conformance cases exercise these boundaries. The nine executable
+The shared conformance cases exercise these boundaries. The ten executable
 recipes focus on preparation, routing, status and repair; they do not claim to
 exercise every ownership interleaving.
+
+## Typed graph stages
+
+Compile a finite `PipelineGraph` before constructing the pattern. A Pipeline
+accepts `agents.PipelineWork` containing an explicitly typed root value; its fixed
+graph allocates the assignments. It does not accept arbitrary `AssignedWork`
+topology. Every stage declares its input transform, output contract and branch
+policy; every dependent stage also declares its join. Invalid graphs, cycles,
+root types and incompatible installed output schemas reject before native work.
+Install each structured stage's exact schema in AgentConfig before Start.
+`Result.Structured` is genuine locally validated data; JSON-looking Text cannot
+replace it.
+
+A Go status callback with `report.Stage != nil` evaluates that exact output,
+StageID, AssignmentID and epoch. Return a matching `PipelineStageDecision` to
+accept its labeled success/failure/cancellation. This decision is mutually
+exclusive with final root Status. Refusing a stage cannot run its dependent.
+After all dispositions the SDK requests final host policy; Go still decides
+aggregate completion independently. A keyed `Core().ProposePipelineStage` can
+explicitly reevaluate an existing output without rerunning its native task.
+
+All-successful joins require every selected successful host-accepted source.
+All-settled joins retain each declared terminal outcome and labeled partial data.
+Explicit partial joins freeze exactly the consumed subset once; unused branches
+cancel or settle as declared, and late history cannot rewrite that subset. Each
+source must physically seal its native/accounting, routes, policies, callbacks,
+pings and ownership effects before dependent execution. Waiting preserves the
+original root deadline. Go transforms run without native permits and must return
+cooperatively; cancellation does not erase a held callback's physical obligation.
+
+Different StageIDs can use one alias, but keep distinct assignments, epochs and
+TaskIDs. A peer `targetStage` selects an existing eligible slot; it cannot run a
+future stage or bypass graph dependencies. Graph records and skipped descriptors
+are causal evidence, not fabricated native results or additional ledger charges.
+The [Pipeline main](../examples/collaboration/pipeline/main.go) runs all three join
+policies with real Structured/text transforms, failed partial evidence and final
+Go acceptance.
 
 ## Visibility and streamed output
 
@@ -219,7 +256,7 @@ host work authority, exhaustive concurrency/spending enforcement or success.
 | Replacement/native history fork | A fresh prepared replacement and a native-history fork are different operations. Optional forks require verified capability and explicit authorization; neither permits automatic replay, copied workspaces or arbitrary cross-provider context transfer. |
 
 Automatic same-alias replacement is not part of these examples or the current
-Room/Connection facade. Summary or artifact transfer is not a native full-context
+Room/Connection/Pipeline facades. Summary or artifact transfer is not a native full-context
 fork and cannot authorize replay.
 
 Consult the pinned [Codex](../sdks/codex.md), [Claude](../sdks/claude.md),

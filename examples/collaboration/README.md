@@ -17,6 +17,7 @@ go run ./examples/collaboration/agent-coordinator
 go run ./examples/collaboration/joint-status
 go run ./examples/collaboration/overlap
 go run ./examples/collaboration/review-revise
+go run ./examples/collaboration/pipeline
 go run ./examples/collaboration/streaming
 ./scripts/check-collaboration-examples.sh
 ```
@@ -39,14 +40,15 @@ The checker uses POSIX process groups and Linux `/proc` for process verification
 | `joint-status` | Two same-text immutable reports, discussion stop, native finish, host completion and caller Agent closure remain distinct. |
 | `overlap` | FIFO token retained through native finish while host approval is pending; overlap runs an independent participant while shared instances serialize. |
 | `review-revise` | Genuine Connection artifact/evidence/guidance/repaired-child lineage, immutable history, explicit Go success, and zero-revision exhaustion followed by host cancellation. |
+| `pipeline` | Genuine typed DAG branches, Structured/text transforms, explicit all-successful/all-settled/partial joins, retained failed partial evidence, frozen consumed inputs and independent Go root acceptance. |
 | `streaming` | Two interleaved work IDs share message/block labels; full correlation keeps them separate; delta appends and message replaces; final validated result and host status stay authoritative. |
 
 Read the [collaboration guide](../../docs/collaboration.md), [Room reference](../../docs/rooms.md)
-and [Connection reference](../../docs/connections.md) before adapting these flows.
+[Connection reference](../../docs/connections.md) and [Pipeline reference](../../docs/pipelines.md) before adapting these flows.
 The scripts in each main execute prepared tools only on their actual `Backend.Run`
 stack. A command port in the offline script is synchronization, not a way to grant
 external callers tool authority. Bundled native HTTP collaboration operations
 still reject unknown work origin; these examples deliberately have no live mode.
 
-This catalog currently covers Room and Connection. A Pipeline executable and its
-graph-specific examples are not included in this revision.
+The ten mains cover Room, Connection and Pipeline. Pipeline callbacks transform
+only declared typed inputs; they do not acquire native permits or approve root work.

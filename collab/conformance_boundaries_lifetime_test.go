@@ -52,6 +52,15 @@ func conformanceBoundaryLifetime(t *testing.T, factory conformanceFactory) {
 			gate = conformanceBarrier(f)
 			conformanceAdmit(t, f, conformanceBaseWork(factory, "bounded", "a"))
 			if mode == "intent_bytes" {
+				if factory.Pipeline {
+					out := conformanceTerminal(t, f, "bounded", agents.WorkCancelled)
+					conformanceError(t, out.Work.Err, agents.ErrWorkLimit)
+					f.input.Seal()
+					conformanceWait(t, f.ctx, f.pattern.Done())
+					conformanceLedger(t, f, 0)
+					conformanceNoTurn(t, f)
+					return
+				}
 				conformanceWait(t, f.ctx, f.pattern.Done())
 				conformanceError(t, f.pattern.Err(), agents.ErrWorkLimit)
 				if len(f.backend.Calls()) != 0 {
@@ -121,10 +130,14 @@ func conformanceBoundaryLifetime(t *testing.T, factory conformanceFactory) {
 				assignment := conformanceState(t, f, "bounded").Assignments[0]
 				_, e = conformanceInvoke(t, f, turns["a"], "work", map[string]any{"action": "progress", "assignmentId": assignment.AssignmentID, "epoch": assignment.Epoch + 1, "revision": revision, "key": "forged-epoch", "content": "no authority"})
 				conformanceError(t, e, agents.ErrCollaborationTools)
-				if len(conformanceState(t, f, "bounded").Reports) != 1 {
+				if len(conformanceOrdinaryReports(conformanceState(t, f, "bounded"))) != 1 {
 					t.Fatal("invalid/retry grew reports")
 				}
-				conformanceBoundaryComplete(t, f, "bounded", turns, conformanceInitialCount(factory))
+				if factory.Pipeline {
+					conformanceBoundaryCancel(t, f, "bounded", conformanceInitialCount(factory))
+				} else {
+					conformanceBoundaryComplete(t, f, "bounded", turns, conformanceInitialCount(factory))
+				}
 				return
 			}
 			_, e = conformanceBoundaryReport(t, f, turns["a"], "two", "second", conformanceState(t, f, "bounded").Revision)

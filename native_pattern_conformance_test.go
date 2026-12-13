@@ -39,12 +39,15 @@ func (b patternNativeTransport) Run(ctx context.Context, r agents.Request, emit 
 	return b.SDKRuntime.Run(ctx, r, emit)
 }
 
-type patternNativeProfile struct{ connection, bounded, prebound bool }
+type patternNativeProfile struct{ connection, pipeline, bounded, prebound bool }
 
 func (p patternNativeProfile) name() string {
 	pattern, life, prep := "room", "persistent", "generic"
 	if p.connection {
 		pattern = "connection"
+	}
+	if p.pipeline {
+		pattern = "pipeline"
 	}
 	if p.bounded {
 		life = "bounded"
@@ -71,27 +74,33 @@ func patternNativeProfiles() []patternNativeProfile {
 	for _, c := range []bool{false, true} {
 		for _, b := range []bool{false, true} {
 			for _, p := range []bool{false, true} {
-				out = append(out, patternNativeProfile{c, b, p})
+				out = append(out, patternNativeProfile{connection: c, bounded: b, prebound: p})
 			}
+		}
+	}
+	for _, b := range []bool{false, true} {
+		for _, p := range []bool{false, true} {
+			out = append(out, patternNativeProfile{pipeline: true, bounded: b, prebound: p})
 		}
 	}
 	return out
 }
 
 type patternNativeFixture struct {
-	ctx       context.Context
-	cancel    context.CancelFunc
-	profile   patternNativeProfile
-	native    *agents.SDKRuntime
-	pattern   *collab.Room
-	team      *agents.Orchestrator
-	owners    []*agents.Agent
-	members   map[string]*agents.Agent
-	prepared  map[string][]agents.Tool
-	input     chan collab.Work
-	proposals chan agents.WorkStatusProposal
-	control   chan collab.Control
-	seal      sync.Once
+	ctx           context.Context
+	cancel        context.CancelFunc
+	profile       patternNativeProfile
+	native        *agents.SDKRuntime
+	pattern       *collab.Room
+	team          *agents.Orchestrator
+	owners        []*agents.Agent
+	members       map[string]*agents.Agent
+	prepared      map[string][]agents.Tool
+	pipelineInput chan agents.PipelineWork
+	input         chan collab.Work
+	proposals     chan agents.WorkStatusProposal
+	control       chan collab.Control
+	seal          sync.Once
 }
 type patternNativeSettings struct {
 	prepared   func(agents.Request)
@@ -106,7 +115,7 @@ type patternNativeSettings struct {
 func patternNativeNew(t *testing.T, p patternNativeProfile, provider agents.Provider, s patternNativeSettings) *patternNativeFixture {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	f := &patternNativeFixture{ctx: ctx, cancel: cancel, profile: p, members: map[string]*agents.Agent{}, prepared: map[string][]agents.Tool{}, input: make(chan collab.Work, 4), proposals: make(chan agents.WorkStatusProposal, 4), control: make(chan collab.Control, 4)}
+	f := &patternNativeFixture{ctx: ctx, cancel: cancel, profile: p, members: map[string]*agents.Agent{}, prepared: map[string][]agents.Tool{}, input: make(chan collab.Work, 4), pipelineInput: make(chan agents.PipelineWork, 4), proposals: make(chan agents.WorkStatusProposal, 4), control: make(chan collab.Control, 4)}
 	t.Cleanup(func() {
 		cancel()
 		done := make(chan struct{})
@@ -140,7 +149,26 @@ func patternNativeNew(t *testing.T, p patternNativeProfile, provider agents.Prov
 			count = 8
 		}
 		var e error
-		if p.connection {
+		if p.pipeline {
+			text := agents.PipelineValueContract{Kind: agents.PipelineText, MaxBytes: 8192}
+			graph, e := agents.CompilePipelineGraph(agents.PipelineGraph{Input: text, Stages: []agents.PipelineStage{{ID: "parent", Participant: "p", Responsibility: "verify", Input: agents.PipelineInputTransform{Mode: agents.PipelineIdentity, IncludeRoot: true, Output: text}, Output: text, Branch: agents.PipelineBranchPolicy{Mode: agents.PipelineBranchTerminal}}}})
+			if e != nil {
+				t.Fatal(e)
+			}
+			o := collab.PipelineOptions{Graph: graph, Work: f.pipelineInput, Control: f.control, Collaboration: common}
+			var pipeline *collab.Pipeline
+			if p.bounded {
+				pipeline, e = collab.RunPipeline(ctx, collab.RunPipelineOptions{PipelineOptions: o, MaxAdmittedWork: count, MaxElapsed: 12 * time.Second})
+			} else {
+				pipeline, e = collab.NewPipeline(ctx, o)
+			}
+			if pipeline != nil {
+				f.pattern = pipeline.Room
+			}
+			if e != nil {
+				t.Fatal(e)
+			}
+		} else if p.connection {
 			o := collab.ConnectionOptions{Participants: [2]string{"p", "q"}, Work: f.input, Control: f.control, Collaboration: common}
 			if s.recipe {
 				o.ReviewRevise = &collab.ReviewReviseOptions{Author: "p", Reviewer: "q"}
@@ -274,10 +302,18 @@ func patternNativeAdmit(t *testing.T, f *patternNativeFixture, id, goal string) 
 	for _, alias := range f.profile.aliases() {
 		w.Assignments = append(w.Assignments, collab.Assignment{Participant: alias, Responsibility: "verify"})
 	}
-	select {
-	case f.input <- w:
-	case <-f.ctx.Done():
-		t.Fatal(f.ctx.Err())
+	if f.profile.pipeline {
+		select {
+		case f.pipelineInput <- agents.PipelineWork{ID: id, Goal: goal, Input: agents.PipelineValue{Kind: agents.PipelineText, Text: "native fixture input"}}:
+		case <-f.ctx.Done():
+			t.Fatal(f.ctx.Err())
+		}
+	} else {
+		select {
+		case f.input <- w:
+		case <-f.ctx.Done():
+			t.Fatal(f.ctx.Err())
+		}
 	}
 	a := patternNativeReceive(t, f.ctx, f.pattern.Admissions())
 	if !a.Admitted || a.WorkID != id {
@@ -295,6 +331,21 @@ func patternNativeSettled(t *testing.T, f *patternNativeFixture, id string) {
 			if a.Outcome == nil {
 				return false
 			}
+			if f.profile.pipeline {
+				done := false
+				for _, r := range w.Reports {
+					if r.Stage != nil && r.AssignmentID == a.AssignmentID {
+						for _, v := range w.Results {
+							if v.ReportID == r.ID && v.State != "pending" {
+								done = true
+							}
+						}
+					}
+				}
+				if !done {
+					return false
+				}
+			}
 		}
 		return true
 	})
@@ -308,7 +359,15 @@ func patternNativeAccept(t *testing.T, f *patternNativeFixture, id string) {
 		t.Fatal(out)
 	}
 }
-func patternNativeSeal(f *patternNativeFixture) { f.seal.Do(func() { close(f.input) }) }
+func patternNativeSeal(f *patternNativeFixture) {
+	f.seal.Do(func() {
+		if f.profile.pipeline {
+			close(f.pipelineInput)
+		} else {
+			close(f.input)
+		}
+	})
+}
 func patternNativeMessage(t *testing.T, f *patternNativeFixture, alias, prompt string) (agents.Result, error) {
 	t.Helper()
 	h, e := f.members[alias].Message(f.ctx, prompt)
@@ -412,6 +471,20 @@ func TestPatternNativeReuseAndLoss(t *testing.T) {
 							if mode == "cancel" {
 								f.control <- collab.Control{CancelWorkID: "native-work"}
 							} else {
+								// An accepted partner may still be publishing its genuine final
+								// outcome. Hold p in its real HTTP callback and observe q settlement
+								// before sending exact revision-checked host reports.
+								if profile.connection {
+									patternNativeObserve(t, f, func(s agents.CollaborationSnapshot) bool {
+										w := patternNativeState(f, "native-work")
+										for _, a := range w.Assignments {
+											if a.Participant == "q" {
+												return a.Outcome != nil && s.Limits.InFlight == 1
+											}
+										}
+										return false
+									})
+								}
 								for i := 0; i < 2; i++ {
 									row := patternNativeState(f, "native-work")
 									f.proposals <- agents.WorkStatusProposal{WorkID: row.WorkID, Key: fmt.Sprintf("progress-%d", i), Kind: "progress", Content: "actual host report output", Revision: row.Revision}

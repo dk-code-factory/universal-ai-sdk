@@ -58,9 +58,15 @@ func conformanceBoundaryPorts(t *testing.T, factory conformanceFactory) {
 			s.Common.MaxWork = 2
 			s.MaxAdmittedWork = 2
 			s.Common.AssignedWork.MaxTextBytes = 32
+			if factory.Pipeline {
+				s.Common.AssignedWork.MaxTextBytes = 128
+			}
 		})
 		oversized := conformanceBaseWork(factory, "too-large", "a")
 		oversized.Goal = strings.Repeat("x", 33)
+		if factory.Pipeline {
+			oversized.Goal = strings.Repeat("x", 129)
+		}
 		if a := conformanceSubmit(t, f, oversized); a.Admitted || a.Err == nil {
 			t.Fatal(a)
 		}
@@ -127,7 +133,7 @@ func conformanceBoundaryProjections(t *testing.T, factory conformanceFactory) {
 		}
 	}
 	host := f.pattern.Snapshot()
-	if len(host.Coordinator.Metadata) != 1 || host.Coordinator.Metadata[0].Values["host-secret"] != "private metadata marker" || host.Coordinator.Decisions[0].Decision.Reason != "private Go policy rationale" || len(conformanceFind(host, "private").Reports) != 1 {
+	if len(host.Coordinator.Metadata) != 1 || host.Coordinator.Metadata[0].Values["host-secret"] != "private metadata marker" || host.Coordinator.Decisions[0].Decision.Reason != "private Go policy rationale" || len(conformanceOrdinaryReports(conformanceFind(host, "private"))) != 1 {
 		t.Fatal("privileged evidence lost", host)
 	}
 	// The other actual instance's fixed inspect tool returns only its own assignment.

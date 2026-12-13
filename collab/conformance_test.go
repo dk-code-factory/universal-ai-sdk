@@ -2,13 +2,12 @@ package collab_test
 
 import "testing"
 
-// These entries are actual public factories only. Connection/Pipeline entries
-// join this same runner when their real APIs arrive; no placeholder is executed.
+// These entries are actual public factories only. All three delivered patterns join this runner through actual public factories.
 func TestPatternConformance(t *testing.T) {
 	var factories []conformanceFactory
 	for _, bounded := range []bool{false, true} {
 		for _, prebound := range []bool{false, true} {
-			factories = append(factories, conformanceRoomFactory(bounded, prebound), conformanceConnectionFactory(bounded, prebound))
+			factories = append(factories, conformanceRoomFactory(bounded, prebound), conformanceConnectionFactory(bounded, prebound), conformancePipelineFactory(bounded, prebound))
 		}
 	}
 	conformanceRun(t, factories)
@@ -16,6 +15,10 @@ func TestPatternConformance(t *testing.T) {
 func conformanceRun(t *testing.T, factories []conformanceFactory) {
 	for _, factory := range factories {
 		t.Run(factory.Name, func(t *testing.T) {
+			if factory.Pipeline {
+				conformancePipelineRun(t, factory)
+				return
+			}
 			cases := []struct {
 				name string
 				run  func(*testing.T, conformanceFactory)

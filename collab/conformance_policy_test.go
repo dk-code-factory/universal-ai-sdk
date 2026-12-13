@@ -44,13 +44,13 @@ func conformanceHostAuthority(t *testing.T, factory conformanceFactory) {
 		if receipt.Decision.Status != "" {
 			t.Fatal("model receipt leaked host authority", receipt)
 		}
-		result := conformanceReceive(t, f.ctx, f.pattern.Core().WorkStatusResults())
+		result := conformanceStatusResult(t, f)
 		if result.State != "unchanged" || result.Err != nil {
 			t.Fatal("host refusal", result)
 		}
 	}
 	w := conformanceState(t, f, "authority")
-	if len(w.Reports) != 2 || w.Status != agents.WorkPending || w.Reports[0].AgentID == w.Reports[1].AgentID || w.Reports[0].Proposal.Content != w.Reports[1].Proposal.Content {
+	if len(conformanceOrdinaryReports(w)) != 2 || w.Status != agents.WorkPending || conformanceOrdinaryReports(w)[0].AgentID == conformanceOrdinaryReports(w)[1].AgentID || conformanceOrdinaryReports(w)[0].Proposal.Content != conformanceOrdinaryReports(w)[1].Proposal.Content {
 		t.Fatal("reports conflated with aggregate", w)
 	}
 	retained := w.Reports
@@ -157,6 +157,10 @@ func conformanceConcurrencyOne(t *testing.T, factory conformanceFactory) {
 func conformanceSupervisor(t *testing.T, factory conformanceFactory) {
 	for _, concurrency := range []int{1, 2} {
 		t.Run(fmt.Sprint("native_slots_", concurrency), func(t *testing.T) {
+			if factory.Pipeline && concurrency == 1 {
+				conformancePipelineSupervisorOne(t, factory)
+				return
+			}
 			f := conformanceNew(t, factory, func(s *conformanceSettings, o *agents.Options) {
 				s.Supervisor = true
 				s.Common.Coordinator.Decisions = nil
@@ -205,7 +209,7 @@ func conformanceSupervisor(t *testing.T, factory conformanceFactory) {
 			if concurrency == 1 {
 				w := conformanceState(t, f, "suggestion")
 				f.proposals <- agents.WorkStatusProposal{WorkID: "suggestion", Key: "host-progress", Kind: "progress", Content: "new exact host evidence", Revision: w.Revision}
-				if r := conformanceReceive(t, f.ctx, f.pattern.Core().WorkStatusResults()); r.Err != nil {
+				if r := conformanceStatusResult(t, f); r.Err != nil {
 					t.Fatal(r)
 				}
 			}
@@ -225,12 +229,12 @@ func conformanceSupervisor(t *testing.T, factory conformanceFactory) {
 					t.Fatal("old supervisor revision was not rejected", result)
 				}
 			} else {
-				policy := conformanceReceive(t, f.ctx, f.pattern.Core().WorkStatusResults())
+				policy := conformanceStatusResult(t, f)
 				if policy.State != "unchanged" || policy.Err != nil {
 					t.Fatal("supervisor bypassed host refusal", policy)
 				}
 				w := conformanceState(t, f, "suggestion")
-				if len(w.Reports) != 1 || !w.Reports[0].Supervisor || w.Reports[0].AgentID != call.call.AgentID || w.Status != agents.WorkPending {
+				if len(conformanceOrdinaryReports(w)) != 1 || !conformanceOrdinaryReports(w)[0].Supervisor || conformanceOrdinaryReports(w)[0].AgentID != call.call.AgentID || w.Status != agents.WorkPending {
 					t.Fatal(w)
 				}
 				conformanceNative(t, f, source)
@@ -345,7 +349,7 @@ func conformanceStale(t *testing.T, factory conformanceFactory) {
 			t.Fatal(e)
 		}
 		gate.Release()
-		result := conformanceReceive(t, f.ctx, f.pattern.Core().WorkStatusResults())
+		result := conformanceStatusResult(t, f)
 		conformanceError(t, result.Err, agents.ErrWorkStatusStale)
 		if result.State != "rejected" || conformanceState(t, f, "stale-policy").Status != agents.WorkPending {
 			t.Fatal("late callback committed stale host status", result)
@@ -461,7 +465,7 @@ func conformanceVisibility(t *testing.T, factory conformanceFactory) {
 		}
 		seen++
 	}
-	if state != "replacement" || conformanceState(t, f, "view").Status != agents.WorkPending || len(conformanceState(t, f, "view").Reports) != 0 {
+	if state != "replacement" || conformanceState(t, f, "view").Status != agents.WorkPending || len(conformanceOrdinaryReports(conformanceState(t, f, "view"))) != 0 {
 		t.Fatal("stream became explicit update/status", state)
 	}
 	conformanceNative(t, f, source)
@@ -544,7 +548,7 @@ func conformanceInterleavedStream(t *testing.T, factory conformanceFactory) {
 	}
 	for _, id := range []string{"stream-one", "stream-two"} {
 		w := conformanceState(t, f, id)
-		if w.Status != agents.WorkPending || len(w.Reports) != 0 || steps[id] != 3 {
+		if w.Status != agents.WorkPending || len(conformanceOrdinaryReports(w)) != 0 || steps[id] != 3 {
 			t.Fatal("stream changed work authority", w)
 		}
 	}
