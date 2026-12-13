@@ -291,7 +291,19 @@ func TestReplacementAllLiveThreeWorkAtomicSnapshots(t *testing.T) {
 	waitOwnershipSignal(t, entered)
 	stop, joined := make(chan struct{}), make(chan struct{})
 	var once sync.Once
-	t.Cleanup(func() { once.Do(func() { close(stop) }); <-joined })
+	t.Cleanup(func() {
+		once.Do(func() { close(stop) })
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+		select {
+		case <-joined:
+		case <-time.After(3 * time.Second):
+			t.Error("snapshot observer did not join during cleanup")
+		}
+	})
 	failures := make(chan string, 1)
 	go func() {
 		defer close(joined)
@@ -323,7 +335,7 @@ func TestReplacementAllLiveThreeWorkAtomicSnapshots(t *testing.T) {
 		t.Fatal(r)
 	}
 	once.Do(func() { close(stop) })
-	<-joined
+	waitOwnershipSignal(t, joined)
 	select {
 	case e := <-failures:
 		t.Fatal(e)

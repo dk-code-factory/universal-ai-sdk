@@ -200,6 +200,7 @@ type Collaboration struct {
 
 	callbackActive   int
 	callbackRevision uint64
+	replacementWrite *replacementCommitStop
 	ownership        *collaborationOwnership
 
 	limits             *collaborationLimitState
@@ -522,6 +523,13 @@ func (h *Collaboration) signal() {
 	}
 }
 func (h *Collaboration) stopLocked(err error) {
+	if pending := h.replacementWrite; pending != nil {
+		pending.requested = true
+		if pending.err == nil {
+			pending.err = err
+		}
+		return
+	}
 	if h.coordinator != nil {
 		for _, r := range h.coordinator.replacementOrder {
 			h.replacementFinishLocked(r, "cancelled", ErrClosed)

@@ -508,11 +508,11 @@ func (h *Collaboration) prepareReplacement(r *replacementRecord) {
 	c.workers--
 	delete(c.inFlight, r.decision.ID)
 	r.worker = false
-	if err == nil {
-		r.row.Applied = true
-		h.replacementFinishLocked(r, "committed", nil)
-	} else {
+	if err != nil {
 		h.replacementFinishLocked(r, "rejected", err)
+		if err == ErrCollaborationOverflow {
+			h.stopLocked(err)
+		}
 	}
 	h.coordinatorRecordDecisionLocked(nil, r.decision, err, projected)
 	h.signal()
@@ -545,6 +545,14 @@ func (h *Collaboration) reserveReplacementCandidateLocked(r *replacementRecord) 
 	return nil
 }
 
+// A synchronous output stop cannot interrupt the lock-protected replacement
+// write set. It runs with ordinary stop semantics after all writes and controller
+// unlocks, exactly as a concurrent Stop/Close caller waiting for h.mu would.
+type replacementCommitStop struct {
+	requested bool
+	err       error
+}
+
 // replacementCommitLocked is C3's replacement effect. All failure checks precede
 // writes, under h.mu and the complete sorted source/candidate controller lock set.
 func (h *Collaboration) replacementCommitLocked(r *replacementRecord) error {
@@ -563,9 +571,16 @@ func (h *Collaboration) replacementCommitLocked(r *replacementRecord) error {
 	for _, v := range controllers {
 		v.mu.Lock()
 	}
+	var writeStop *replacementCommitStop
 	defer func() {
 		for i := len(controllers) - 1; i >= 0; i-- {
 			controllers[i].mu.Unlock()
+		}
+		if writeStop != nil {
+			h.replacementWrite = nil
+			if writeStop.requested {
+				h.stopLocked(writeStop.err)
+			}
 		}
 	}()
 	if source.closed || source.ctx.Err() != nil || source.membership != r.source || source.lease != h || !r.reserved || !target.forkReserved || target.closed || target.ctx.Err() != nil || target.interruptLost || target.unfinishedLocked() || target.lease != nil || !h.replacementCandidateReadyLocked(target, p) {
@@ -641,6 +656,21 @@ func (h *Collaboration) replacementCommitLocked(r *replacementRecord) error {
 			plan.changes = append(plan.changes, plannedOwnership{input: WorkOwnershipChange{WorkID: w.row.WorkID, AssignmentID: old.row.AssignmentID, Participant: p.Participant, Kind: "reassign", Revision: expected.Revision, Epoch: expected.Epoch}, work: w, old: old, next: next, index: index, fence: fence})
 		}
 	}
+	retiring := make(map[*assignedAssignment]bool, len(p.Assignments))
+	for _, v := range plan.changes {
+		retiring[v.old] = true
+	}
+	for _, v := range legacy {
+		retiring[v.old] = true
+	}
+	if h.replacementRetirementReceiptsLocked(retiring) > h.replacementReceiptSpaceLocked() {
+		cancel()
+		return ErrCollaborationOverflow
+	}
+	// No failure-return path remains. Synchronous output stops are held until
+	// this complete ownership/alias write set and its terminal record are visible.
+	writeStop = &replacementCommitStop{}
+	h.replacementWrite = writeStop
 	h.applyWorkEffectsLocked(plan)
 	for _, v := range legacy {
 		v.old.retired = true
@@ -675,8 +705,48 @@ func (h *Collaboration) replacementCommitLocked(r *replacementRecord) error {
 	r.source.cancel()
 	close(r.source.stop)
 	go h.watchCollaborationLease(p.Participant, lease)
+	r.row.Applied = true
+	h.replacementFinishLocked(r, "committed", nil)
 	return nil
 }
+
+// Receipt writers share h.mu; a concurrent consumer can only free capacity.
+func (h *Collaboration) replacementReceiptSpaceLocked() int {
+	if h.peers == nil {
+		return 0
+	}
+	return cap(h.peers.receipts) - len(h.peers.receipts)
+}
+
+// Simulate the complete retirement union, counting each actual synchronous
+// terminal receipt once even when a route touches multiple retired assignments.
+// Claimed deliveries and repair waits do not emit a retirement receipt.
+func (h *Collaboration) replacementRetirementReceiptsLocked(retiring map[*assignedAssignment]bool) int {
+	if h.peers == nil {
+		return 0
+	}
+	receipts := 0
+	for _, route := range h.peers.routes {
+		if route.terminal {
+			continue
+		}
+		if retiring[route.assignment] && route.remaining == 0 {
+			receipts++
+			continue
+		}
+		remaining := route.remaining
+		for _, delivery := range route.deliveries {
+			if !delivery.terminal && (retiring[route.assignment] || retiring[delivery.assignment]) && (delivery.row.State == "approved" || delivery.row.State == "waiting") {
+				remaining--
+			}
+		}
+		if remaining == 0 && remaining < route.remaining && (!route.repairWaiting || route.context.Err() != nil) {
+			receipts++
+		}
+	}
+	return receipts
+}
+
 func (h *Collaboration) replacementFenceLocked(w *collaborationWork, a *assignedAssignment) *ownershipFence {
 	var tasks, effects []string
 	uncertain := a.callbacks != 0

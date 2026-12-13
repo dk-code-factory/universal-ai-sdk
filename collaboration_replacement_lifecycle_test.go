@@ -3,6 +3,7 @@ package agents
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -80,6 +81,8 @@ func TestReplacementDecisionCloseWaitsActualCallbackAndClosesOnlyOutputs(t *test
 	})
 	candidate := replacementCandidate(t, f, "a", false)
 	entered, release, returned := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var order atomic.Int32
+	var factoryReturnedOrder, closeReturnedOrder atomic.Int32
 	t.Cleanup(func() {
 		select {
 		case <-release:
@@ -91,6 +94,7 @@ func TestReplacementDecisionCloseWaitsActualCallbackAndClosesOnlyOutputs(t *test
 		close(entered)
 		<-ctx.Done()
 		<-release
+		factoryReturnedOrder.Store(order.Add(1))
 		close(returned)
 		return candidate, nil
 	}, Validate: func(context.Context, ReplacementCandidate) error {
@@ -109,16 +113,20 @@ func TestReplacementDecisionCloseWaitsActualCallbackAndClosesOnlyOutputs(t *test
 	waitOwnershipSignal(t, entered)
 	close(decisions)
 	replacementAwait(t, f.h, "close-input", func(r ReplacementRecord) bool { return r.State == "cancelled" })
-	stopped := make(chan struct{})
-	go func() { _ = f.h.Close(); close(stopped) }()
-	select {
-	case <-stopped:
-		t.Fatal("Done ignored active callback")
-	default:
-	}
+	closing, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		close(closing)
+		_ = f.h.Close()
+		closeReturnedOrder.Store(order.Add(1))
+		close(stopped)
+	}()
+	waitOwnershipSignal(t, closing)
 	close(release)
 	waitOwnershipSignal(t, returned)
 	waitOwnershipSignal(t, stopped)
+	if factoryReturnedOrder.Load() == 0 || closeReturnedOrder.Load() <= factoryReturnedOrder.Load() {
+		t.Fatal("Close returned before actual factory callback", factoryReturnedOrder.Load(), closeReturnedOrder.Load())
+	}
 	if candidate.c.closed || f.agents[0].c.closed {
 		t.Fatal("borrowed agent closed")
 	}
@@ -127,10 +135,8 @@ func TestReplacementDecisionCloseWaitsActualCallbackAndClosesOnlyOutputs(t *test
 		t.Fatal("late candidate lost")
 	}
 	// Outputs can be abandoned throughout shutdown and still close after writers.
-	for range f.h.CoordinatorRequests() {
-	}
-	for range f.h.CoordinatorResults() {
-	}
+	replacementDrainOutput(t, f.h.CoordinatorRequests())
+	replacementDrainOutput(t, f.h.CoordinatorResults())
 	// Caller-owned work/control inputs remain writable, independently of SDK Done.
 	select {
 	case f.input <- ownershipWork("unused", "a"):
@@ -336,10 +342,26 @@ func TestReplacementOutputOverflowRetainsTerminalRecovery(t *testing.T) {
 	if !errors.Is(s.Err, ErrCollaborationOverflow) || len(s.Replacements) != 2 || calls != 0 || s.Replacements[0].State != "cancelled" || s.Replacements[1].State != "rejected" {
 		t.Fatal(s.Replacements, s.Err, calls)
 	}
-	for range f.h.CoordinatorRequests() {
-	}
-	for range f.h.CoordinatorResults() {
-	}
+	replacementDrainOutput(t, f.h.CoordinatorRequests())
+	replacementDrainOutput(t, f.h.CoordinatorResults())
 	input <- ownershipWork("still-owned", "a")
 	control <- CollaborationControl{CancelWorkID: "still-owned"}
+}
+
+// Check output closure with a local bound even if Done/Close falsely advertises
+// completion. A leaked channel must fail this test and still run cleanup.
+func replacementDrainOutput[T any](t *testing.T, output <-chan T) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	for {
+		select {
+		case _, ok := <-output:
+			if !ok {
+				return
+			}
+		case <-ctx.Done():
+			t.Fatal("replacement output did not close", ctx.Err())
+		}
+	}
 }
