@@ -30,6 +30,25 @@ func newAssignedFixture(t *testing.T, prebound bool, concurrency int, policy fun
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	f := &assignedFixture{observed: make(chan Event, 1024), input: make(chan AssignedWork, 8), proposals: make(chan WorkStatusProposal, 16), control: make(chan CollaborationControl, 8), sessions: make(chan collaborationToolSession, 32), decisions: make(chan CoordinatorDecision, 16), cancel: cancel}
+	t.Cleanup(func() {
+		cancel()
+		done := make(chan struct{})
+		go func() {
+			if f.h != nil {
+				_ = f.h.Close()
+			}
+			if f.team != nil {
+				_ = f.team.Close()
+			}
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			t.Error("assigned cleanup timed out")
+		}
+		runtime.KeepAlive(f.agents)
+	})
 	opts := CollaborationOptions{AssignedWork: &AssignedWorkOptions{Work: f.input, Proposals: f.proposals, StatusPolicy: policy}, Control: f.control, EventCapacity: 1024, WorkTimeout: 8 * time.Second}
 	if adjust != nil {
 		adjust(&opts)
@@ -68,17 +87,6 @@ func newAssignedFixture(t *testing.T, prebound bool, concurrency int, policy fun
 		cancel()
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		cancel()
-		done := make(chan struct{})
-		go func() { _ = f.h.Close(); _ = f.team.Close(); close(done) }()
-		select {
-		case <-done:
-		case <-time.After(3 * time.Second):
-			t.Error("assigned cleanup timed out")
-		}
-		runtime.KeepAlive(f.agents)
-	})
 	for _, alias := range []string{"a", "b", "supervisor"} {
 		name := "same"
 		if prebound {

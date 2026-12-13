@@ -606,7 +606,7 @@ func (h *Collaboration) supervisorStatus(s *collaborationSupervisor, r *supervis
 			var err error
 			receipt, err = h.admitWorkReportLocked(w, report)
 			if err == nil {
-				rec := w.assigned.reports[report.AssignmentID+":"+p.Key]
+				rec := w.assigned.reports[workReportKey(report.AssignmentID, report.Epoch, p.Key)]
 				if rec.supervisorLease == nil {
 					rec.supervisorLease = s.lease
 					s.policies++
