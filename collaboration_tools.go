@@ -82,6 +82,15 @@ type collaborationCallback struct {
 	work       *collaborationWork
 	assignment *assignedAssignment
 	active     bool
+	protocol   bool
+}
+
+// A fixed protocol hands its actual ticket back under h.mu before comparing a
+// caller's revision. Its own admission is bookkeeping, not a concurrent host
+// mutation. Exclude exactly those recorded increments for this comparison only;
+// all other admissions and every ordinary full fingerprint remain unchanged.
+func (callback *collaborationCallback) finishedProtocolLocked(h *Collaboration) bool {
+	return callback != nil && callback.h == h && callback.protocol && !callback.active
 }
 
 func protocolCallbackFromContext(ctx context.Context) *collaborationCallback {
@@ -143,6 +152,8 @@ type collaborationToolState struct {
 
 type collaborationExecutionKey struct{}
 type collaborationExecution struct {
+	pipelineTarget string
+
 	recipe *ReviewReviseReference
 
 	assignment  *assignedAssignment
@@ -443,7 +454,7 @@ func (b *CollaborationToolBinding) execute(ctx context.Context, input json.RawMe
 		h.mu.Unlock()
 		return nil, contextErr
 	}
-	if !h.assignmentCurrentLocked(stamp.assignment, stamp.correlation.WorkID) {
+	if !h.assignmentCurrentLocked(stamp.assignment, stamp.correlation.WorkID) || h.pipelineSourceSealedLocked(stamp.assignment, stamp.correlation.WorkID) {
 		c.mu.Unlock()
 		h.mu.Unlock()
 		return nil, ErrWorkStatusStale
@@ -477,7 +488,7 @@ func (b *CollaborationToolBinding) execute(ctx context.Context, input json.RawMe
 			stop()
 			return nil, ErrWorkLimit
 		}
-		callback = &collaborationCallback{h: h, work: h.byID[stamp.correlation.WorkID], assignment: assignment, active: true}
+		callback = &collaborationCallback{h: h, work: h.byID[stamp.correlation.WorkID], assignment: assignment, active: true, protocol: definition.definition.protocolOwned()}
 		h.callbackActive++
 		h.callbackRevision++
 		if callback.work != nil {

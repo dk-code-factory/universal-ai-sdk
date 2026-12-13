@@ -518,15 +518,37 @@ func (h *Collaboration) advanceRecipeLocked(w *collaborationWork) {
 	h.assignedAdvanceLocked(w)
 }
 func (h *Collaboration) recipeReadSetLocked() string {
-	if !h.reviewEnabled() {
+	return h.recipeReadSetAfterSupervisorTurnLocked(nil)
+}
+
+func (h *Collaboration) recipeReadSetAfterSupervisorTurnLocked(turn *collaborationIntentRequest) string {
+	return h.recipeReadSetForLocked(turn, nil)
+}
+
+func (h *Collaboration) recipeReadSetForLocked(turn *collaborationIntentRequest, protocol *collaborationCallback) string {
+	if !h.reviewEnabled() && h.pipeline == nil {
 		return ""
 	}
 	digest := sha256.New()
+	if h.pipeline != nil {
+		callbackRevision := h.callbackRevision
+		if protocol.finishedProtocolLocked(h) {
+			callbackRevision--
+		}
+		fmt.Fprintf(digest, "%d/%d;", h.callbackActive, callbackRevision)
+	}
 	for _, w := range h.work {
 		if w.assigned == nil {
 			continue
 		}
 		fmt.Fprintf(digest, "%q/%d/%q;", w.row.WorkID, w.recipeRevision, w.assigned.row.Status)
+		if w.pipeline != nil {
+			nativeActive := w.nativeActive
+			if turn != nil && turn.work == w {
+				nativeActive--
+			}
+			fmt.Fprintf(digest, "%d/%d/%d/%d/%d;", nativeActive, w.peerActive, w.supervisorActive, w.callbacks, w.assigned.workers)
+		}
 		for _, a := range w.assigned.assignments {
 			fmt.Fprintf(digest, "%q/%d/%q/%q/%t/%t;", a.row.AssignmentID, a.row.Epoch, a.row.Participant, a.row.AgentID, a.retired, a.blocked)
 		}

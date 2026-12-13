@@ -51,6 +51,8 @@ type TaskHandle struct {
 }
 
 type message struct {
+	assignment *assignedAssignment
+
 	correlation       Correlation
 	ctx               context.Context
 	cancel            context.CancelFunc
@@ -419,7 +421,7 @@ func (c *controller) submitOwned(ctx context.Context, prompt string, blocks []Co
 	workCtx = context.WithValue(workCtx, collaborationExecutionKey{}, collaborationExecution{assignment: assignment, controller: c, membership: c.membership, taskID: id, correlation: options.Correlation})
 	stop := context.AfterFunc(c.ctx, cancel)
 	h := &TaskHandle{done: make(chan struct{})}
-	m := &message{ctx: workCtx, cancel: cancel, stop: stop, prompt: prompt, content: content, id: id, correlation: options.Correlation, accepted: time.Now().UTC(), handle: h, queued: make(chan struct{}), runDone: make(chan struct{}), event: event}
+	m := &message{assignment: assignment, ctx: workCtx, cancel: cancel, stop: stop, prompt: prompt, content: content, id: id, correlation: options.Correlation, accepted: time.Now().UTC(), handle: h, queued: make(chan struct{}), runDone: make(chan struct{}), event: event}
 	c.handles = append(c.handles, h)
 	c.queue = append(c.queue, m)
 	select {

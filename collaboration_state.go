@@ -155,7 +155,10 @@ func (h *Collaboration) coordinatorCommitLocked(r *coordinatorRecord, d Coordina
 		if h.peers.deliveries >= h.peers.options.MaxDeliveries {
 			return ErrCollaborationOverflow
 		}
-		plan = peerCommitPlan{aliases: []string{r.row.Request.Proposal.Participant}, leases: []*collaborationLease{r.route.source}, content: d.Guidance}
+		if r.route.work.pipeline != nil && !h.pipelineTargetEligibleLocked(r.route.work, r.route.assignment) {
+			return ErrPipeline
+		}
+		plan = peerCommitPlan{assignments: []*assignedAssignment{r.route.assignment}, aliases: []string{r.row.Request.Proposal.Participant}, leases: []*collaborationLease{r.route.source}, content: d.Guidance}
 	}
 	for _, v := range workPlan.changes {
 		if v.input.Kind != "continue" && v.work == r.route.work {

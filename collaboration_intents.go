@@ -31,6 +31,7 @@ type collaborationNativeIntent struct {
 // Future internal predicates compose here, using the same key and submit path.
 type nativeIntentGuardKey struct{}
 type nativeIntentGuard struct {
+	pipelineDone    []<-chan struct{} // Frozen graph source/target authority, sampled at the same final claim.
 	liveness        *workLivenessPing
 	state           atomic.Uint32
 	manual          *manualCollaborationClockState
@@ -75,6 +76,14 @@ func (g *nativeIntentGuard) claim() error {
 		g.invalidate()
 		return ErrClosed
 	default:
+	}
+	for _, done := range g.pipelineDone {
+		select {
+		case <-done:
+			g.invalidate()
+			return ErrPipeline
+		default:
+		}
 	}
 	if !g.authorization().CompareAndSwap(0, 1) {
 		return ErrWorkStatusStale

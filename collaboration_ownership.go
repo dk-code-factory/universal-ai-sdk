@@ -310,12 +310,23 @@ func (h *Collaboration) workReadSetLocked() string {
 // turn's physical settlement. Every other full W3 fingerprint input is retained.
 // No shared counter is changed to calculate this expected post-turn read set.
 func (h *Collaboration) workReadSetAfterSupervisorTurnLocked(turn *collaborationIntentRequest) string {
+	return h.workReadSetForLocked(turn, nil)
+}
+
+func (h *Collaboration) workReadSetForLocked(turn *collaborationIntentRequest, protocol *collaborationCallback) string {
 	if h.ownership == nil {
-		return h.recipeReadSetLocked()
+		return h.recipeReadSetForLocked(turn, protocol)
 	}
 	digest := sha256.New()
-	fmt.Fprintf(digest, "%d/%d/%d;", h.ownership.revision, h.callbackRevision, h.callbackActive)
+	callbackRevision := h.callbackRevision
+	if protocol.finishedProtocolLocked(h) {
+		callbackRevision--
+	}
+	fmt.Fprintf(digest, "%d/%d/%d;", h.ownership.revision, callbackRevision, h.callbackActive)
 	for _, w := range h.work {
+		if w.pipeline != nil {
+			fmt.Fprintf(digest, "pipeline:%d;", w.recipeRevision)
+		}
 		nativeActive := w.nativeActive
 		if turn != nil && turn.work == w {
 			nativeActive--
@@ -325,7 +336,11 @@ func (h *Collaboration) workReadSetAfterSupervisorTurnLocked(turn *collaboration
 			fmt.Fprintf(digest, "%d/%q/%t/%d;", w.assigned.row.Revision, w.assigned.row.Status, w.assigned.row.Settled, w.assigned.workers)
 			for _, a := range allWorkAssignments(w) {
 				fmt.Fprintf(digest, "%q/%d/%q/%q/%q/%t/%t/%t;", a.row.AssignmentID, a.row.Epoch, a.row.Participant, a.row.AgentID, a.row.TaskID, a.retired, a.blocked, a.row.Outcome != nil)
-				fmt.Fprintf(digest, "%d;", a.effectRevision)
+				effectRevision := a.effectRevision
+				if protocol.finishedProtocolLocked(h) && protocol.assignment == a {
+					effectRevision--
+				}
+				fmt.Fprintf(digest, "%d;", effectRevision)
 				for _, r := range a.intents {
 					auth := uint32(0)
 					if r.guard != nil {
@@ -531,8 +546,11 @@ func (h *Collaboration) prepareWorkEffectsLocked(e CoordinatorEffects) (*workEff
 				break
 			}
 		}
-		if old == nil || old.row.Epoch != c.Epoch || c.Epoch == ^uint64(0) {
+		if old == nil || old.row.Epoch != c.Epoch || c.Epoch == ^uint64(0) || (w.pipeline != nil && h.pipelineRecordLocked(w, old, "seal") != nil) {
 			return nil, ErrWorkOwnership
+		}
+		if w.pipeline != nil && c.Kind != "continue" && old.row.Epoch >= uint64(h.pipeline.Graph.graph.Limits.MaxAttempts) {
+			return nil, ErrWorkLimit
 		}
 		p := plannedOwnership{input: c, work: w, old: old, index: index}
 		if c.Kind == "continue" {
@@ -558,7 +576,7 @@ func (h *Collaboration) prepareWorkEffectsLocked(e CoordinatorEffects) (*workEff
 				return nil, err
 			}
 			for _, a := range w.assigned.assignments {
-				if a != old && a.row.Participant == c.Participant {
+				if w.pipeline == nil && a != old && a.row.Participant == c.Participant {
 					return nil, ErrWorkOwnership
 				}
 			}
@@ -566,7 +584,7 @@ func (h *Collaboration) prepareWorkEffectsLocked(e CoordinatorEffects) (*workEff
 			v.Participant = c.Participant
 			v.Claimable = false
 			v.Candidates = nil
-			p.next = &assignedAssignment{workID: c.WorkID, row: WorkAssignmentSnapshot{WorkAssignment: v, AssignmentID: old.row.AssignmentID, AgentID: h.leases[c.Participant].agent.c.id, Epoch: old.row.Epoch + 1}, lease: h.leases[c.Participant], ready: make(chan struct{}), content: c.Content}
+			p.next = &assignedAssignment{pipelineStage: old.pipelineStage, workID: c.WorkID, row: WorkAssignmentSnapshot{PipelineStageID: old.row.PipelineStageID, WorkAssignment: v, AssignmentID: old.row.AssignmentID, AgentID: h.leases[c.Participant].agent.c.id, Epoch: old.row.Epoch + 1}, lease: h.leases[c.Participant], ready: make(chan struct{}), content: c.Content}
 			// A claimed final permit is already uncertain, even before task.queued.
 			uncertain := old.row.TaskID != ""
 			var tasks, effects []string
@@ -651,6 +669,13 @@ func (h *Collaboration) finalWorkEffectsLocked(p *workEffectsPlan, members map[s
 			return ErrWorkOwnership
 		}
 		c := l.agent.c
+		if v.work.pipeline != nil {
+			expected := h.pipeline.Graph.outputs[v.old.pipelineStage]
+			installed := c.team.outputs[c.name]
+			if (expected == nil) != (installed == nil) || expected != nil && !reflect.DeepEqual(expected.document, installed.document) {
+				return ErrPipeline
+			}
+		}
 		if c.closed || c.membership != l || members[v.input.Participant] != l.agent || l.context.Err() != nil || !c.collaborationTools.grants["work"] {
 			return ErrCollaborationTools
 		}
@@ -730,7 +755,7 @@ func (h *Collaboration) applyWorkEffectsLocked(p *workEffectsPlan) {
 	h.signal()
 }
 func (h *Collaboration) startAssignmentLocked(w *collaborationWork, a *assignedAssignment) {
-	if a.initial != nil || a.lease == nil || a.blocked || a.retired {
+	if a.initial != nil || a.lease == nil || a.blocked || a.retired || !h.pipelineEligibleLocked(w, a) {
 		return
 	}
 	index := -1
@@ -745,11 +770,18 @@ func (h *Collaboration) startAssignmentLocked(w *collaborationWork, a *assignedA
 		index = len(w.delivery.Announcements)
 		w.delivery.Announcements = append(w.delivery.Announcements, WorkAnnouncement{Correlation: i.correlation, AgentID: a.row.AgentID, AssignmentID: a.row.AssignmentID, Epoch: a.row.Epoch, Content: i.prompt, State: "pending"})
 	}
-	a.initial = h.enqueueNativeIntentLocked(w.assigned.execution, h.assignmentIntent(w, a), index)
+	execution := w.assigned.execution
+	if w.pipeline != nil {
+		if a.pipelineContext == nil {
+			a.pipelineContext, a.pipelineCancel = context.WithCancel(execution)
+		}
+		execution = a.pipelineContext
+	}
+	a.initial = h.enqueueNativeIntentLocked(execution, h.assignmentIntent(w, a), index)
 	go h.executeAssignment(w, a)
 }
 func (h *Collaboration) prepareOwnershipIntentLocked(r *collaborationIntentRequest) error {
-	if h.ownership == nil || r.work == nil || r.work.assigned == nil {
+	if r.work == nil || r.work.assigned == nil || (h.ownership == nil && r.work.pipeline == nil) {
 		return nil
 	}
 	a := r.intent.assignment
@@ -766,12 +798,19 @@ func (h *Collaboration) composeOwnershipGuardLocked(r *collaborationIntentReques
 	if r.limit != nil {
 		r.guard = r.limit.guard
 	}
-	if h.ownership == nil || r.intent.assignment == nil {
+	if (h.ownership == nil && (r.work == nil || r.work.pipeline == nil)) || r.intent.assignment == nil {
 		return
 	}
 	if r.guard == nil {
 		r.guard = &nativeIntentGuard{liveness: r.intent.ping, done: r.context.Done(), leaseDone: r.intent.lease.context.Done()}
 		r.context = context.WithValue(r.context, nativeIntentGuardKey{}, r.guard)
+	}
+	if r.work.pipeline != nil {
+		if transform := h.pipelineRecordLocked(r.work, r.intent.assignment, "transform"); transform != nil {
+			for _, slot := range transform.scope.slots {
+				r.guard.pipelineDone = append(r.guard.pipelineDone, slot.done...)
+			}
+		}
 	}
 }
 func (h *Collaboration) ownershipIntentReadyLocked(r *collaborationIntentRequest) error {
@@ -803,6 +842,9 @@ func (h *Collaboration) assignmentCurrentLocked(a *assignedAssignment, workID st
 	return false
 }
 func (h *Collaboration) fenceSettledLocked(f *ownershipFence) bool {
+	if f.work.pipeline != nil {
+		return h.pipelineSourceSettledLocked(f.work, f.assignment)
+	}
 	a := f.assignment
 	if a.callbacks != 0 {
 		return false

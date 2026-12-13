@@ -3,6 +3,7 @@ package agents
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"sort"
 )
@@ -27,7 +28,7 @@ func CollaborationCoordinatorOperation() CollaborationOperation {
 	dependency := object(map[string]any{"Dependent": str, "Prerequisite": str, "Condition": map[string]any{"type": "integer", "minimum": 0, "maximum": 7}})
 	ownership := object(map[string]any{"WorkID": str, "AssignmentID": str, "Kind": map[string]any{"type": "string", "enum": []string{"claim", "reassign", "continue"}}, "Participant": str, "Content": map[string]any{"type": "string"}, "Revision": number, "Epoch": number})
 	effects := object(map[string]any{"dependencies": array(dependency), "ownership": array(ownership), "metadata": array(metadata), "groups": array(group), "grants": array(grant), "membership": array(member)})
-	schema := object(map[string]any{"action": map[string]any{"type": "string", "enum": []string{"state", "repair"}}, "key": str, "request": str, "content": map[string]any{"type": "string", "minLength": 1}, "recipients": stringList, "group": str, "effects": effects})
+	schema := object(map[string]any{"action": map[string]any{"type": "string", "enum": []string{"state", "repair"}}, "key": str, "request": str, "content": map[string]any{"type": "string", "minLength": 1}, "recipients": stringList, "group": str, "targetStage": str, "effects": effects})
 	schema["required"] = []string{"action", "key"}
 	return protocolCollaborationOperation(CollaborationOperation{Name: "coordinate", Description: "Propose host-reviewed state changes or repair a peer proposal after revision guidance. Returns a receipt without waiting.", InputSchema: schema, Execute: func(ctx context.Context, inv CollaborationInvocation, input json.RawMessage) (any, error) {
 		callback := protocolCallbackFromContext(ctx)
@@ -36,9 +37,9 @@ func CollaborationCoordinatorOperation() CollaborationOperation {
 			return nil, ErrCollaborationTools
 		}
 		var args struct {
-			Action, Key, Request, Content, Group string
-			Recipients                           []string
-			Effects                              CoordinatorEffects
+			Action, Key, Request, Content, Group, TargetStage string
+			Recipients                                        []string
+			Effects                                           CoordinatorEffects
 		}
 		if err := json.Unmarshal(input, &args); err != nil {
 			return nil, err
@@ -58,7 +59,7 @@ func CollaborationCoordinatorOperation() CollaborationOperation {
 			return nil, &toolInputError{"coordinator proposal exceeds bounds"}
 		}
 		if args.Action == "state" {
-			if args.Request != "" || args.Content != "" || args.Group != "" || len(args.Recipients) > 0 || coordinatorNoEffects(args.Effects) {
+			if args.Request != "" || args.Content != "" || args.Group != "" || args.TargetStage != "" || len(args.Recipients) > 0 || coordinatorNoEffects(args.Effects) {
 				return nil, ErrCoordinatorDecision
 			}
 			return h.coordinatorStateProposalLocked(inv, stamp, args.Key, args.Effects)
@@ -70,15 +71,19 @@ func CollaborationCoordinatorOperation() CollaborationOperation {
 			return nil, ErrCoordinatorRepair
 		}
 		parent := h.coordinator.byID[args.Request]
-		if parent == nil || parent.row.Request.Proposal.Correlation != inv.Correlation || parent.row.Request.Proposal.AgentID != inv.AgentID || parent.route.source != stamp.membership {
+		if parent == nil || parent.row.Request.Proposal.Correlation != inv.Correlation || parent.row.Request.Proposal.AgentID != inv.AgentID || parent.route.source != stamp.membership || (h.pipeline != nil && parent.route.assignment != stamp.assignment) {
 			return nil, ErrCoordinatorRepair
 		}
-		dedupBytes, _ := json.Marshal([]string{inv.WorkID, inv.Participant, inv.AgentID, args.Key})
+		parts := []string{inv.WorkID, inv.Participant, inv.AgentID, args.Key}
+		if h.pipeline != nil {
+			parts = append(parts, inv.AssignmentID, fmt.Sprint(inv.Epoch))
+		}
+		dedupBytes, _ := json.Marshal(parts)
 		if old := h.peers.byKey[string(dedupBytes)]; old != nil {
 			child := h.coordinator.byProposal[old.row.Proposal.ProposalID]
 			aliases := append([]string(nil), args.Recipients...)
 			sort.Strings(aliases)
-			if child == nil || child.parent != parent || old.row.Proposal.Content != args.Content || old.row.Proposal.Group != args.Group || !reflect.DeepEqual(old.row.Proposal.Recipients, aliases) {
+			if child == nil || child.parent != parent || old.pipelineTarget != args.TargetStage || old.row.Proposal.Content != args.Content || old.row.Proposal.Group != args.Group || !reflect.DeepEqual(old.row.Proposal.Recipients, aliases) {
 				return nil, ErrPeerConflict
 			}
 			receipt := PeerReceipt{ProposalID: old.row.Proposal.ProposalID, WorkID: inv.WorkID, State: "proposed"}
@@ -95,6 +100,7 @@ func CollaborationCoordinatorOperation() CollaborationOperation {
 		if parent.row.State != "repair" || parent.route.terminal || parent.route.context.Err() != nil || parent.root.repairs >= h.coordinator.options.MaxRepairs {
 			return nil, ErrCoordinatorRepair
 		}
+		stamp.pipelineTarget = args.TargetStage
 		receipt, err := h.peerProposeLocked(inv, stamp, args.Key, args.Content, args.Group, args.Recipients, parent)
 		if err != nil {
 			return nil, err
@@ -121,7 +127,11 @@ func (h *Collaboration) coordinatorStateProposalLocked(inv CollaborationInvocati
 		return nil, ErrCoordinatorClosed
 	}
 	encoded, _ := json.Marshal(effects)
-	dedupBytes, _ := json.Marshal([]string{"state", inv.WorkID, inv.Participant, inv.AgentID, key})
+	parts := []string{"state", inv.WorkID, inv.Participant, inv.AgentID, key}
+	if h.pipeline != nil {
+		parts = append(parts, inv.AssignmentID, fmt.Sprint(inv.Epoch))
+	}
+	dedupBytes, _ := json.Marshal(parts)
 	dedup := string(dedupBytes)
 	if old := p.byKey[dedup]; old != nil {
 		if old.row.Proposal.Content != string(encoded) {

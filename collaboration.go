@@ -158,6 +158,8 @@ type collaborationLease struct {
 	revision uint64
 }
 type collaborationWork struct {
+	pipeline *pipelineRoot
+
 	recipeRevision uint64
 
 	callbacks     int // Actual admitted host operations, including legacy work.
@@ -204,6 +206,7 @@ type Collaboration struct {
 	mu                 sync.Mutex
 	id                 string
 	options            CollaborationOptions
+	pipeline           *CollaborationPipelineOptions
 	accepting          bool
 	stopping           bool
 	finished           bool
@@ -242,6 +245,15 @@ type Collaboration struct {
 // proposals may be admitted before that boundary; only an admission receipt or
 // Snapshot establishes acceptance.
 func NewCollaboration(ctx context.Context, options CollaborationOptions) (*Collaboration, error) {
+	return newCollaboration(ctx, collaborationOptions{CollaborationOptions: options})
+}
+
+type collaborationOptions struct {
+	CollaborationOptions
+	Pipeline *CollaborationPipelineOptions
+}
+
+func newCollaboration(ctx context.Context, options collaborationOptions) (*Collaboration, error) {
 	if ctx == nil {
 		return nil, errors.New("collaboration context is required")
 	}
@@ -264,18 +276,21 @@ func NewCollaboration(ctx context.Context, options CollaborationOptions) (*Colla
 	if options.WorkTimeout == 0 {
 		options.WorkTimeout = 5 * time.Minute
 	}
-	if err := normalizeConnectionOptions(&options); err != nil {
+	if err := normalizePipelineOptions(&options); err != nil {
 		return nil, err
 	}
-	if err := normalizeRoomOptions(&options); err != nil {
+	if err := normalizeConnectionOptions(&options.CollaborationOptions); err != nil {
 		return nil, err
 	}
-	clock, manual, clockErr := normalizeCollaborationClockOptions(&options)
+	if err := normalizeRoomOptions(&options.CollaborationOptions); err != nil {
+		return nil, err
+	}
+	clock, manual, clockErr := normalizeCollaborationClockOptions(&options.CollaborationOptions)
 	if clockErr != nil {
 		return nil, clockErr
 	}
 	deliveryConfigured := options.WorkOwnership != nil || options.Limits != nil || options.Delivery != nil || (options.WorkLiveness != nil && !options.WorkLiveness.Disabled)
-	if err := normalizeWorkDelivery(&options); err != nil {
+	if err := normalizeWorkDelivery(&options.CollaborationOptions); err != nil {
 		return nil, err
 	}
 	peers, err := newCollaborationPeers(options.Peers, options.WorkTimeout)
@@ -293,7 +308,7 @@ func NewCollaboration(ctx context.Context, options CollaborationOptions) (*Colla
 	if err != nil {
 		return nil, err
 	}
-	h := &Collaboration{deliveryConfigured: deliveryConfigured, assigned: assigned, coordinator: coordinator, peers: peers, context: ctx, id: newID(), options: options, accepting: true, leases: make(map[string]*collaborationLease), byID: make(map[string]*collaborationWork), intentQueues: make(map[*collaborationLease]*collaborationIntentQueue), wake: make(chan struct{}, 1), admissions: make(chan WorkAdmission, options.AdmissionCapacity), outcomes: make(chan WorkOutcome, options.OutcomeCapacity), events: make(chan Event, options.EventCapacity), done: make(chan struct{})}
+	h := &Collaboration{deliveryConfigured: deliveryConfigured, assigned: assigned, coordinator: coordinator, peers: peers, context: ctx, id: newID(), options: options.CollaborationOptions, pipeline: options.Pipeline, accepting: true, leases: make(map[string]*collaborationLease), byID: make(map[string]*collaborationWork), intentQueues: make(map[*collaborationLease]*collaborationIntentQueue), wake: make(chan struct{}, 1), admissions: make(chan WorkAdmission, options.AdmissionCapacity), outcomes: make(chan WorkOutcome, options.OutcomeCapacity), events: make(chan Event, options.EventCapacity), done: make(chan struct{})}
 	h.limitClock, h.limitManual = clock, manual
 	if options.Limits != nil {
 		aliases := collaborationLimitAliases{WorkTimeout: options.WorkTimeout, CoordinationTimeout: 30 * time.Second}
@@ -561,6 +576,11 @@ func (h *Collaboration) loop(ctx context.Context) {
 		assignedWork = h.assigned.options.Work
 		statusProposals = h.assigned.options.Proposals
 	}
+	var pipelineWork <-chan PipelineWork
+	if h.pipeline != nil {
+		pipelineWork = h.pipeline.Work
+	}
+	pipelineOpen := pipelineWork != nil
 	workOpen, assignedOpen := work != nil, assignedWork != nil
 	var decisions <-chan PeerDecision
 	var codeDecisions <-chan CoordinatorDecision
@@ -574,6 +594,7 @@ func (h *Collaboration) loop(ctx context.Context) {
 		h.mu.Lock()
 		for _, w := range h.work {
 			if w.assigned != nil {
+				h.pipelineTerminalLocked(w)
 				h.assignedSettleLocked(w)
 			}
 		}
@@ -581,9 +602,11 @@ func (h *Collaboration) loop(ctx context.Context) {
 		h.advanceLimitsLocked()
 		h.advanceLivenessLocked()
 		h.advanceDeliveryLocked()
+		h.advancePipelineLocked()
 		if !h.accepting {
 			work = nil
 			assignedWork = nil
+			pipelineWork = nil
 		}
 		if !h.accepting && h.active == 0 && h.nativeActive == 0 && h.callbackActive == 0 && !h.supervisorBusyLocked() && (h.liveness == nil || h.liveness.workers == 0) && (h.peers == nil || h.peers.pending == 0) && (h.coordinator == nil || h.coordinator.workers == 0) && (h.ownership == nil || h.ownership.workers == 0) {
 			for alias := range h.leases {
@@ -643,7 +666,7 @@ func (h *Collaboration) loop(ctx context.Context) {
 			if !ok {
 				h.mu.Lock()
 				workOpen = false
-				if !assignedOpen {
+				if !assignedOpen && !pipelineOpen {
 					h.sealIntakeLocked("input_closed")
 				}
 				h.mu.Unlock()
@@ -655,13 +678,25 @@ func (h *Collaboration) loop(ctx context.Context) {
 			if !ok {
 				h.mu.Lock()
 				assignedOpen = false
-				if !workOpen {
+				if !workOpen && !pipelineOpen {
 					h.sealIntakeLocked("input_closed")
 				}
 				h.mu.Unlock()
 				assignedWork = nil
 			} else {
 				h.admitAssigned(w)
+			}
+		case p, ok := <-pipelineWork:
+			if !ok {
+				h.mu.Lock()
+				pipelineOpen = false
+				if !workOpen && !assignedOpen {
+					h.sealIntakeLocked("input_closed")
+				}
+				h.mu.Unlock()
+				pipelineWork = nil
+			} else {
+				h.admitPipeline(p)
 			}
 		case p, ok := <-statusProposals:
 			if !ok {
