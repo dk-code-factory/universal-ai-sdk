@@ -318,6 +318,10 @@ func (c *controller) submitOptions(ctx context.Context, prompt string, blocks []
 func (c *controller) submitOwned(ctx context.Context, prompt string, blocks []ContentBlock, options MessageOptions, owner *Collaboration, event func(Event)) (*TaskHandle, error) {
 	// Resolve the private value outside SDK locks: caller contexts may implement Value.
 	guard, _ := ctx.Value(nativeIntentGuardKey{}).(*nativeIntentGuard)
+	if guard != nil {
+		// This permit belongs only to this submission, never its execution descendants.
+		ctx = context.WithValue(ctx, nativeIntentGuardKey{}, (*nativeIntentGuard)(nil))
+	}
 	c.mu.Lock()
 	var ownershipErr error
 	if c.closed {
