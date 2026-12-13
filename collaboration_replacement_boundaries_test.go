@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestReplacementRejectsEveryInvalidCandidate(t *testing.T) {
@@ -70,7 +71,7 @@ func TestReplacementRejectsEveryInvalidCandidate(t *testing.T) {
 	}
 }
 func TestReplacementCompleteReadsetRejectsWholeTransfer(t *testing.T) {
-	for _, mode := range []string{"membership", "groups", "grants", "ownership_policy", "coordinator_policy", "new_work", "cancel", "terminal", "graph", "metadata"} {
+	for _, mode := range []string{"membership", "groups", "grants", "ownership_policy", "coordinator_policy", "new_work", "cancel", "terminal", "graph", "metadata", "visibility", "host_policy", "reassign", "claim"} {
 		t.Run(mode, func(t *testing.T) {
 			f := replacementFixture(t, false)
 			a := replacementCandidate(t, f, "a", false)
@@ -91,6 +92,12 @@ func TestReplacementCompleteReadsetRejectsWholeTransfer(t *testing.T) {
 			}
 			_ = admitOwnershipWork(t, f, ownershipWork("original", "a"))
 			source := collabReceive(t, f.sessions)
+			if mode == "claim" {
+				claimable := ownershipWork("claimable", "")
+				claimable.Assignments[0].Claimable = true
+				claimable.Assignments[0].Candidates = []string{"b"}
+				admitOwnershipWork(t, f, claimable)
+			}
 			req := replacementRequest(t, f.h, "stale")
 			rec, err := f.h.RequestReplacement(context.Background(), req)
 			if err != nil {
@@ -99,6 +106,16 @@ func TestReplacementCompleteReadsetRejectsWholeTransfer(t *testing.T) {
 			replacementApprove(t, f.h, rec)
 			waitOwnershipSignal(t, entered)
 			switch mode {
+			case "visibility":
+				err = f.h.SetParticipantPolicy(ParticipantOptions{MetadataVisibility: map[string]ParticipantVisibility{"secret": {Participants: true}}})
+			case "host_policy":
+				err = f.h.SetParticipantPolicy(ParticipantOptions{SelfUpdates: map[string]RestrictedSelfUpdatePolicy{"a": {Keys: []string{"state"}, MaxUses: 1, MaxLifetime: time.Second, MaxValueBytes: 32}}})
+			case "reassign":
+				w := findOwnershipWork(t, f.h, "original")
+				_, err = f.h.ApplyWorkTransaction(context.Background(), WorkTransaction{ID: "independent-reassign", Revision: f.h.Snapshot().WorkOwnership.Revision, Ownership: []WorkOwnershipChange{ownershipChange(w, "reassign", "b")}})
+			case "claim":
+				w := findOwnershipWork(t, f.h, "claimable")
+				_, err = f.h.ApplyWorkTransaction(context.Background(), WorkTransaction{ID: "independent-claim", Revision: f.h.Snapshot().WorkOwnership.Revision, Ownership: []WorkOwnershipChange{ownershipChange(w, "claim", "b")}})
 			case "membership":
 				err = f.h.Detach("b")
 			case "groups":

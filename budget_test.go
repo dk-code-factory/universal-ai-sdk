@@ -45,7 +45,7 @@ func TestSpendingConcurrentRunAndNamedReservations(t *testing.T) {
 			}
 			entered, release := make(chan string, 24), make(chan struct{})
 			var calls atomic.Int32
-			team, ctx := workloadTeam(t, Options{Concurrency: 24, SpendingLimits: limits,
+			team, ctx := spendingFamilyTeam(t, Options{Concurrency: 24, SpendingLimits: limits,
 				Agents: map[string]AgentConfig{"a": {Provider: Codex}},
 				Backend: backendFunc(func(ctx context.Context, r Request, _ func(Event)) (Response, error) {
 					calls.Add(1)
@@ -78,6 +78,7 @@ func TestSpendingConcurrentRunAndNamedReservations(t *testing.T) {
 			}
 			close(start)
 			workloadReceive(t, ctx, entered)
+			replacementMoneyCheckpoint(t, team)
 			seen := map[string]bool{}
 			for i := 0; i < cap(outcomes)-1; i++ {
 				o := workloadReceive(t, ctx, outcomes)
@@ -117,7 +118,7 @@ func TestSpendingJointScopeRollbackAndStableName(t *testing.T) {
 
 	var calls atomic.Int32
 	run := budgetLimit(1, 1)
-	team, ctx := workloadTeam(t, Options{SpendingLimits: &SpendingLimits{Run: &run, Agents: map[string]SpendingLimit{"a": budgetLimit(.5, 1)}},
+	team, ctx := spendingFamilyTeam(t, Options{SpendingLimits: &SpendingLimits{Run: &run, Agents: map[string]SpendingLimit{"a": budgetLimit(.5, 1)}},
 		Agents: map[string]AgentConfig{"a": {Provider: Codex}, "b": {Provider: Codex}},
 		Backend: backendFunc(func(context.Context, Request, func(Event)) (Response, error) {
 			calls.Add(1)
@@ -129,6 +130,7 @@ func TestSpendingJointScopeRollbackAndStableName(t *testing.T) {
 	if s := budgetRead(t, team, "b"); !s.Eligible || s.Run.AvailableUSD != 1 || s.Run.ReservedUSD != 0 {
 		t.Fatal("failed named reservation retained run allowance", s)
 	}
+	replacementMoneyCheckpoint(t, team)
 	first := workloadAgent(t, team, ctx, "b")
 	if _, err := workloadMessage(t, first, ctx, "spend").Wait(ctx); err != nil {
 		t.Fatal(err)
@@ -142,7 +144,7 @@ func TestSpendingJointScopeRollbackAndStableName(t *testing.T) {
 		t.Fatal("replacement reset run allowance", err)
 	}
 	// Named limits outlive independent instances even without a run limit.
-	named, nctx := workloadTeam(t, Options{SpendingLimits: &SpendingLimits{Agents: map[string]SpendingLimit{"a": budgetLimit(1, 1)}},
+	named, nctx := spendingFamilyTeam(t, Options{SpendingLimits: &SpendingLimits{Agents: map[string]SpendingLimit{"a": budgetLimit(1, 1)}},
 		Agents:  map[string]AgentConfig{"a": {Provider: Codex}, "b": {Provider: Codex}},
 		Backend: backendFunc(func(context.Context, Request, func(Event)) (Response, error) { return budgetReported(1), nil })})
 	a := workloadAgent(t, named, nctx, "a")
@@ -152,6 +154,7 @@ func TestSpendingJointScopeRollbackAndStableName(t *testing.T) {
 	if err := a.Close(); err != nil {
 		t.Fatal(err)
 	}
+	replacementMoneyCheckpoint(t, named)
 	namedReplacement := workloadAgent(t, named, nctx, "a")
 	defer runtime.KeepAlive(namedReplacement)
 	if _, err := workloadMessage(t, namedReplacement, nctx, "new id").Wait(nctx); !errors.Is(err, ErrBudgetExhausted) {
@@ -168,7 +171,7 @@ func TestSpendingSettlesBeforeReleasedPermitsAndSlowRecord(t *testing.T) {
 	entered, release := make(chan struct{}, 1), make(chan struct{})
 	var calls atomic.Int32
 	limit := budgetLimit(1, 1)
-	team, ctx := workloadTeam(t, Options{Concurrency: 1, SpendingLimits: &SpendingLimits{Run: &limit},
+	team, ctx := spendingFamilyTeam(t, Options{Concurrency: 1, SpendingLimits: &SpendingLimits{Run: &limit},
 		Agents: map[string]AgentConfig{"a": {Provider: Codex}},
 		Backend: backendFunc(func(ctx context.Context, _ Request, _ func(Event)) (Response, error) {
 			calls.Add(1)
@@ -191,6 +194,7 @@ func TestSpendingSettlesBeforeReleasedPermitsAndSlowRecord(t *testing.T) {
 	t.Cleanup(func() { unlock.Do(team.ledger.mu.Unlock) })
 	close(release)
 	workloadEventually(t, ctx, func() bool { return a.Status().Finalizing == 1 })
+	replacementMoneyCheckpoint(t, team)
 	s := budgetRead(t, team, "a")
 	if s.Eligible || s.Run.ReservedUSD != 0 || s.Run.KnownSpentUSD != 1 || team.Status().Running != 0 {
 		t.Fatal("released permit before settling reservation", s, team.Status())
@@ -216,7 +220,7 @@ func TestSpendingUnknownPoliciesPreservePartialValues(t *testing.T) {
 	for _, policy := range []UnknownCostPolicy{DenyUnknownCost, ReserveUnknownCost} {
 		t.Run(string(policy), func(t *testing.T) {
 			limit := SpendingLimit{LimitUSD: 3, ReservationUSD: 1, Valuation: EstimatedValuation, UnknownCost: policy}
-			team, ctx := workloadTeam(t, Options{SpendingLimits: &SpendingLimits{Run: &limit}, Prices: PriceBook{Codex: {"test": {Input: .25, Output: 1}}},
+			team, ctx := spendingFamilyTeam(t, Options{SpendingLimits: &SpendingLimits{Run: &limit}, Prices: PriceBook{Codex: {"test": {Input: .25, Output: 1}}},
 				Agents: map[string]AgentConfig{"a": {Provider: Codex, Billing: Subscription}},
 				Backend: backendFunc(func(context.Context, Request, func(Event)) (Response, error) {
 					return Response{Accounting: partial}, nil
@@ -224,6 +228,7 @@ func TestSpendingUnknownPoliciesPreservePartialValues(t *testing.T) {
 			if _, err := team.Run(ctx, "a", "partial"); err != nil {
 				t.Fatal(err)
 			}
+			replacementMoneyCheckpoint(t, team)
 			s := budgetRead(t, team, "a")
 			if s.Run.SpentUSD != nil || s.Run.KnownSpentUSD != .25 || s.Run.UnknownTasks != 1 || s.Run.ReservedUSD != 0 {
 				t.Fatal("unknown coerced to a total or partial value lost", s)
@@ -288,11 +293,12 @@ func TestSpendingEstimatedAndReportedValuesAreIndependent(t *testing.T) {
 		t.Run(fixture.name, func(t *testing.T) {
 			limit := budgetLimit(2, 1)
 			limit.Valuation = fixture.valuation
-			team, ctx := workloadTeam(t, Options{SpendingLimits: &SpendingLimits{Run: &limit}, Prices: fixture.prices,
+			team, ctx := spendingFamilyTeam(t, Options{SpendingLimits: &SpendingLimits{Run: &limit}, Prices: fixture.prices,
 				Agents: map[string]AgentConfig{"a": {Provider: Codex}}, Backend: backendFunc(func(context.Context, Request, func(Event)) (Response, error) { return fixture.response, nil })})
 			if _, err := team.Run(ctx, "a", "value"); err != nil {
 				t.Fatal(err)
 			}
+			replacementMoneyCheckpoint(t, team)
 			s := budgetRead(t, team, "a").Run
 			if (s.SpentUSD == nil) != fixture.unknown || math.Abs(s.KnownSpentUSD-fixture.known) > 1e-12 {
 				t.Fatal(s)
@@ -307,7 +313,7 @@ func TestSpendingCancellationBeforeAndAfterModelWork(t *testing.T) {
 	limit := budgetLimit(2, 1)
 	var calls atomic.Int32
 	var cancelStarted context.CancelFunc
-	team, ctx := workloadTeam(t, Options{SpendingLimits: &SpendingLimits{Run: &limit},
+	team, ctx := spendingFamilyTeam(t, Options{SpendingLimits: &SpendingLimits{Run: &limit},
 		Agents: map[string]AgentConfig{"a": {Provider: Codex}},
 		OnEvent: func(e Event) {
 			if e.Type == "task.started" && cancelStarted != nil {
@@ -341,7 +347,7 @@ func TestSpendingCancellationBeforeAndAfterModelWork(t *testing.T) {
 	}
 
 	entered := make(chan struct{}, 1)
-	partial, pctx := workloadTeam(t, Options{SpendingLimits: &SpendingLimits{Run: &limit},
+	partial, pctx := spendingFamilyTeam(t, Options{SpendingLimits: &SpendingLimits{Run: &limit},
 		Agents: map[string]AgentConfig{"a": {Provider: Codex}}, Backend: backendFunc(func(ctx context.Context, _ Request, _ func(Event)) (Response, error) {
 			entered <- struct{}{}
 			<-ctx.Done()
@@ -349,6 +355,7 @@ func TestSpendingCancellationBeforeAndAfterModelWork(t *testing.T) {
 		})})
 	a := workloadAgent(t, partial, pctx, "a")
 	messageCtx, messageCancel := context.WithCancel(pctx)
+	replacementMoneyCheckpoint(t, partial)
 	defer messageCancel()
 	h := workloadMessage(t, a, messageCtx, "running")
 	workloadReceive(t, pctx, entered)
@@ -375,7 +382,7 @@ func TestSpendingBackendAndSchemaFailuresStillSettle(t *testing.T) {
 			if schema {
 				config.OutputSchema = map[string]any{"type": "object", "required": []string{"ok"}}
 			}
-			team, ctx := workloadTeam(t, Options{SpendingLimits: &SpendingLimits{Run: &limit}, Agents: map[string]AgentConfig{"a": config},
+			team, ctx := spendingFamilyTeam(t, Options{SpendingLimits: &SpendingLimits{Run: &limit}, Agents: map[string]AgentConfig{"a": config},
 				Backend: backendFunc(func(context.Context, Request, func(Event)) (Response, error) {
 					r := budgetReported(1)
 					if schema {
@@ -387,6 +394,7 @@ func TestSpendingBackendAndSchemaFailuresStillSettle(t *testing.T) {
 			if r, err := team.Run(ctx, "a", "fails"); err == nil || r.Cost.Status != "failed" {
 				t.Fatal("expected execution failure")
 			}
+			replacementMoneyCheckpoint(t, team)
 			if _, err := team.Run(ctx, "a", "denied"); !errors.Is(err, ErrBudgetExhausted) {
 				t.Fatal("failed task restored spent allowance", err)
 			}
@@ -417,7 +425,7 @@ func TestSpendingPersistenceFailureAndRunFiltering(t *testing.T) {
 		t.Fatal(err)
 	}
 	limit := budgetLimit(1, 1)
-	team, ctx := workloadTeam(t, Options{Ledger: ledger, SpendingLimits: &SpendingLimits{Run: &limit}, Agents: map[string]AgentConfig{"a": {Provider: Codex}},
+	team, ctx := spendingFamilyTeam(t, Options{Ledger: ledger, SpendingLimits: &SpendingLimits{Run: &limit}, Agents: map[string]AgentConfig{"a": {Provider: Codex}},
 		Backend: backendFunc(func(context.Context, Request, func(Event)) (Response, error) { return budgetReported(1), nil })})
 	if s := budgetRead(t, team, "a"); !s.Eligible || s.Run.UnknownTasks != 0 {
 		t.Fatal("old unknown run contaminated budget", s)
@@ -428,6 +436,7 @@ func TestSpendingPersistenceFailureAndRunFiltering(t *testing.T) {
 	if r, err := team.Run(ctx, "a", "record fails"); err == nil || r.Cost.ReportedUSD == nil {
 		t.Fatal("persistence failure hid model valuation", r, err)
 	}
+	replacementMoneyCheckpoint(t, team)
 	if _, err := team.Run(ctx, "a", "denied"); !errors.Is(err, ErrBudgetExhausted) {
 		t.Fatal("disk failure restored allowance", err)
 	}
@@ -441,7 +450,7 @@ func TestSpendingBoundaryPrecisionOvershootAndConfiguration(t *testing.T) {
 	t.Parallel()
 
 	limit := budgetLimit(.3, .1)
-	team, ctx := workloadTeam(t, Options{SpendingLimits: &SpendingLimits{Run: &limit}, Agents: map[string]AgentConfig{"a": {Provider: Codex}},
+	team, ctx := spendingFamilyTeam(t, Options{SpendingLimits: &SpendingLimits{Run: &limit}, Agents: map[string]AgentConfig{"a": {Provider: Codex}},
 		Backend: backendFunc(func(context.Context, Request, func(Event)) (Response, error) { return budgetReported(.1), nil })})
 	limit.LimitUSD = 999 // New snapshots caller configuration.
 	for i := 0; i < 3; i++ {
@@ -449,6 +458,7 @@ func TestSpendingBoundaryPrecisionOvershootAndConfiguration(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	replacementMoneyCheckpoint(t, team)
 	if _, err := team.Run(ctx, "a", "exhausted"); !errors.Is(err, ErrBudgetExhausted) {
 		t.Fatal(err)
 	}
@@ -470,11 +480,12 @@ func TestSpendingBoundaryPrecisionOvershootAndConfiguration(t *testing.T) {
 		t.Fatal("accepted unknown name")
 	}
 	overshoot := budgetLimit(.3, .1)
-	other, otherCtx := workloadTeam(t, Options{SpendingLimits: &SpendingLimits{Run: &overshoot}, Agents: map[string]AgentConfig{"a": {Provider: Codex}},
+	other, otherCtx := spendingFamilyTeam(t, Options{SpendingLimits: &SpendingLimits{Run: &overshoot}, Agents: map[string]AgentConfig{"a": {Provider: Codex}},
 		Backend: backendFunc(func(context.Context, Request, func(Event)) (Response, error) { return budgetReported(.4), nil })})
 	if _, err := other.Run(otherCtx, "a", "cost exceeds forecast"); err != nil {
 		t.Fatal(err)
 	}
+	replacementMoneyCheckpoint(t, other)
 	if s := budgetRead(t, other, "a"); s.Eligible || s.Run.KnownSpentUSD != .4 || s.Run.AvailableUSD != 0 {
 		t.Fatal("actual overshoot hidden or treated as a cap", s)
 	}
@@ -485,7 +496,7 @@ func TestSpendingAdmissionCancelCloseAndGrantRace(t *testing.T) {
 
 	limit := budgetLimit(1, .25)
 	entered, holds := make(chan struct{}, 1), make(chan chan struct{}, 1)
-	team, ctx := workloadTeam(t, Options{ProviderConcurrency: map[Provider]int{Codex: 1}, SpendingLimits: &SpendingLimits{Run: &limit},
+	team, ctx := spendingFamilyTeam(t, Options{ProviderConcurrency: map[Provider]int{Codex: 1}, SpendingLimits: &SpendingLimits{Run: &limit},
 		Agents: map[string]AgentConfig{"a": {Provider: Codex}}, Backend: backendFunc(func(ctx context.Context, r Request, _ func(Event)) (Response, error) {
 			if r.Prompt == "holder" {
 				var release chan struct{}
@@ -517,6 +528,7 @@ func TestSpendingAdmissionCancelCloseAndGrantRace(t *testing.T) {
 			defer team.work.mu.Unlock()
 			return len(team.work.waiters) == 1
 		})
+		replacementMoneyCheckpoint(t, team)
 		start, done := make(chan struct{}), make(chan struct{}, 2)
 		go func() { <-start; close(release); done <- struct{}{} }()
 		go func() { <-start; cancel(); done <- struct{}{} }()
@@ -590,7 +602,7 @@ func TestSpendingContentRejectionQueueAndAcceptedDenial(t *testing.T) {
 			return Response{}, ctx.Err()
 		}
 	}}
-	team, ctx := workloadTeam(t, Options{QueueCapacity: 1, SpendingLimits: &SpendingLimits{Run: &limit}, Agents: map[string]AgentConfig{"a": {Provider: Codex}}, Backend: backend})
+	team, ctx := spendingFamilyTeam(t, Options{QueueCapacity: 1, SpendingLimits: &SpendingLimits{Run: &limit}, Agents: map[string]AgentConfig{"a": {Provider: Codex}}, Backend: backend})
 	a := workloadAgent(t, team, ctx, "a")
 	h := workloadMessage(t, a, ctx, "first")
 	workloadReceive(t, ctx, entered)
@@ -605,6 +617,7 @@ func TestSpendingContentRejectionQueueAndAcceptedDenial(t *testing.T) {
 	if rejected, err := a.MessageContent(ctx, payload); rejected != nil || !errors.Is(err, ErrQueueFull) {
 		t.Fatal(rejected, err)
 	}
+	replacementMoneyCheckpoint(t, team)
 	close(release)
 	if _, err := h.Wait(ctx); err != nil {
 		t.Fatal(err)
@@ -642,7 +655,7 @@ func TestSpendingCumulativeOwnershipAndNoCallBaseline(t *testing.T) {
 	limit := SpendingLimit{LimitUSD: 5, ReservationUSD: 1, Valuation: EstimatedValuation, UnknownCost: DenyUnknownCost}
 	var calls atomic.Int32
 	var cancelNext context.CancelFunc
-	team, ctx := workloadTeam(t, Options{SpendingLimits: &SpendingLimits{Run: &limit}, Prices: PriceBook{Claude: {"parent": {Input: 1}, "child": {Input: 1}}},
+	team, ctx := spendingFamilyTeam(t, Options{SpendingLimits: &SpendingLimits{Run: &limit}, Prices: PriceBook{Claude: {"parent": {Input: 1}, "child": {Input: 1}}},
 		Agents: map[string]AgentConfig{"a": {Provider: Claude, Billing: Subscription}},
 		OnEvent: func(e Event) {
 			if e.Type == "task.started" && cancelNext != nil {
@@ -657,6 +670,7 @@ func TestSpendingCumulativeOwnershipAndNoCallBaseline(t *testing.T) {
 	if _, err := team.Run(ctx, "a", "first"); err != nil {
 		t.Fatal(err)
 	}
+	replacementMoneyCheckpoint(t, team)
 	messageCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	cancelNext = cancel
@@ -679,7 +693,7 @@ func TestSpendingNoLimitsPreservesUnknownAccountingAndQueryIsPure(t *testing.T) 
 	t.Parallel()
 
 	var calls atomic.Int32
-	team, ctx := workloadTeam(t, Options{Agents: map[string]AgentConfig{"a": {Provider: Codex}},
+	team, ctx := spendingFamilyTeam(t, Options{Agents: map[string]AgentConfig{"a": {Provider: Codex}},
 		Backend: backendFunc(func(context.Context, Request, func(Event)) (Response, error) { calls.Add(1); return Response{}, nil })})
 	for i := 0; i < 3; i++ {
 		if s := budgetRead(t, team, "a"); !s.Eligible || s.Run != nil || s.NamedAgent != nil || s.RunID != team.RunID() {
@@ -694,6 +708,7 @@ func TestSpendingNoLimitsPreservesUnknownAccountingAndQueryIsPure(t *testing.T) 
 			t.Fatal(r, err)
 		}
 	}
+	replacementMoneyCheckpoint(t, team)
 	if calls.Load() != 3 || team.Ledger().Summary("").UnknownTasks != 3 {
 		t.Fatal("limits changed unlimited behavior")
 	}
@@ -706,7 +721,7 @@ func TestSpendingEligibilityInCallbackAndSlowTerminalPublication(t *testing.T) {
 	callback, release := make(chan SpendingEligibility, 1), make(chan struct{})
 	var team *Orchestrator
 	var ctx context.Context
-	team, ctx = workloadTeam(t, Options{Concurrency: 1, SpendingLimits: &SpendingLimits{Run: &limit}, Agents: map[string]AgentConfig{"a": {Provider: Codex}},
+	team, ctx = spendingFamilyTeam(t, Options{Concurrency: 1, SpendingLimits: &SpendingLimits{Run: &limit}, Agents: map[string]AgentConfig{"a": {Provider: Codex}},
 		Backend: backendFunc(func(context.Context, Request, func(Event)) (Response, error) { return budgetReported(1), nil }),
 		OnEvent: func(e Event) {
 			if e.Type == "task.completed" {
@@ -730,6 +745,7 @@ func TestSpendingEligibilityInCallbackAndSlowTerminalPublication(t *testing.T) {
 	defer runtime.KeepAlive(b)
 	h := workloadMessage(t, a, ctx, "first")
 	s := workloadReceive(t, ctx, callback)
+	replacementMoneyCheckpoint(t, team)
 	if s.Eligible || s.Run.KnownSpentUSD != 1 || s.Run.ReservedUSD != 0 || a.Status().Finalizing != 1 {
 		t.Fatal(s)
 	}
@@ -747,7 +763,7 @@ func TestSpendingReportedCumulativeResetRemainsUnknown(t *testing.T) {
 
 	var calls atomic.Int32
 	limit := budgetLimit(1, .1)
-	team, ctx := workloadTeam(t, Options{SpendingLimits: &SpendingLimits{Run: &limit}, Agents: map[string]AgentConfig{"a": {Provider: Antigravity, Billing: Subscription}},
+	team, ctx := spendingFamilyTeam(t, Options{SpendingLimits: &SpendingLimits{Run: &limit}, Agents: map[string]AgentConfig{"a": {Provider: Antigravity, Billing: Subscription}},
 		Backend: backendFunc(func(context.Context, Request, func(Event)) (Response, error) {
 			value := []float64{.2, .35, .1}[calls.Add(1)-1]
 			return Response{Accounting: &NativeAccounting{Provider: Antigravity, ReportedUSD: USD(value), Cumulative: true}}, nil
@@ -757,6 +773,7 @@ func TestSpendingReportedCumulativeResetRemainsUnknown(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	replacementMoneyCheckpoint(t, team)
 	if s := budgetRead(t, team, "a"); s.Eligible || s.Reason != ErrBudgetUnknownCost || s.Run.SpentUSD != nil || s.Run.KnownSpentUSD != .35 || s.Run.UnknownTasks != 1 {
 		t.Fatal("reset counted as zero or as repeated cumulative total", s)
 	}
@@ -770,7 +787,7 @@ func TestSpendingLargeActualSumsCannotOverflowAdmission(t *testing.T) {
 
 	limit := budgetLimit(10, 1)
 	entered, release := make(chan struct{}, 2), make(chan struct{})
-	team, ctx := workloadTeam(t, Options{Concurrency: 2, SpendingLimits: &SpendingLimits{Run: &limit}, Agents: map[string]AgentConfig{"a": {Provider: Codex}},
+	team, ctx := spendingFamilyTeam(t, Options{Concurrency: 2, SpendingLimits: &SpendingLimits{Run: &limit}, Agents: map[string]AgentConfig{"a": {Provider: Codex}},
 		Backend: backendFunc(func(ctx context.Context, _ Request, _ func(Event)) (Response, error) {
 			entered <- struct{}{}
 			select {
@@ -787,6 +804,7 @@ func TestSpendingLargeActualSumsCannotOverflowAdmission(t *testing.T) {
 	second := workloadMessage(t, b, ctx, "second")
 	workloadReceive(t, ctx, entered)
 	workloadReceive(t, ctx, entered)
+	replacementMoneyCheckpoint(t, team)
 	runtime.GC() // Both Agent owners must survive while only handles are waited.
 	close(release)
 	for _, h := range []*TaskHandle{first, second} {

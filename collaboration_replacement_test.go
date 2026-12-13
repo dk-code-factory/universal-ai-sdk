@@ -15,6 +15,7 @@ func replacementFixture(t *testing.T, prebound bool) *assignedFixture {
 		ownershipOptions(o)
 		o.Peers = &PeerOptions{}
 		o.Coordinator = &CoordinatorOptions{Decisions: nil, RequestCapacity: 32, ResultCapacity: 32}
+		o.Participants = &ParticipantOptions{}
 	})
 }
 func replacementCandidate(t *testing.T, f *assignedFixture, alias string, prebound bool) *Agent {

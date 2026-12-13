@@ -22,7 +22,7 @@ func TestCollaborationSpendingConcurrentParticipantsAndSupervisor(t *testing.T) 
 	grant := make(chan struct{})
 	var release sync.Once
 	unblock := func() { release.Do(func() { close(grant) }) }
-	f := newSupervisorFixture(t, 3, SupervisorOptions{}, func(o *CollaborationOptions) {
+	f := spendingSupervisorFixture(t, 3, SupervisorOptions{}, func(o *CollaborationOptions) {
 		o.Limits = &CollaborationLimits{}
 		o.Delivery = &WorkDeliveryOptions{MaxActive: 3}
 	}, func(f *supervisorFixture, o *Options, _ *SupervisorOptions) {
@@ -84,6 +84,7 @@ func TestCollaborationSpendingConcurrentParticipantsAndSupervisor(t *testing.T) 
 			t.Fatal("query changed acceptance or reserved money", e, err)
 		}
 	}
+	replacementMoneyCheckpoint(t, f.team)
 	unblock()
 	participant := collabReceive(t, running)
 	supervisor := collabReceive(t, f.calls)
@@ -160,7 +161,7 @@ func TestCollaborationSpendingSupervisorValuationsAndUnknowns(t *testing.T) {
 		{"reported-missing", ReportedValuation, DenyUnknownCost, testPrices(), testAccounting(), 0, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			f := newSupervisorFixture(t, 2, SupervisorOptions{}, func(o *CollaborationOptions) { o.Limits = &CollaborationLimits{} }, func(_ *supervisorFixture, o *Options, _ *SupervisorOptions) {
+			f := spendingSupervisorFixture(t, 2, SupervisorOptions{}, func(o *CollaborationOptions) { o.Limits = &CollaborationLimits{} }, func(_ *supervisorFixture, o *Options, _ *SupervisorOptions) {
 				o.Prices = test.prices
 				cfg := o.Agents["supervisor"]
 				cfg.Billing = Subscription
@@ -170,6 +171,7 @@ func TestCollaborationSpendingSupervisorValuationsAndUnknowns(t *testing.T) {
 			source := f.start(t, "valuations")
 			peerPropose(t, source, "first", "b")
 			call := collabReceive(t, f.calls)
+			replacementMoneyCheckpoint(t, f.team)
 			data, _ := json.Marshal(supervisorReplyFor(call, "reject"))
 			call.reply <- supervisorTestReply{response: Response{Structured: data, Accounting: test.account}}
 			out := collabReceive(t, f.h.SupervisorResults())
@@ -227,7 +229,7 @@ func TestCollaborationSpendingSupervisorLedgerRecoveryAndFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	newFixture := func(ledger *Ledger, allowance float64) *supervisorFixture {
-		return newSupervisorFixture(t, 1, SupervisorOptions{}, func(o *CollaborationOptions) { o.Limits = &CollaborationLimits{} }, func(_ *supervisorFixture, o *Options, _ *SupervisorOptions) {
+		return spendingSupervisorFixture(t, 1, SupervisorOptions{}, func(o *CollaborationOptions) { o.Limits = &CollaborationLimits{} }, func(_ *supervisorFixture, o *Options, _ *SupervisorOptions) {
 			o.Ledger = ledger
 			o.Prices = PriceBook{Codex: {"test": {Input: .25, Output: 1}}}
 			limit := budgetLimit(allowance, 1)
@@ -255,6 +257,7 @@ func TestCollaborationSpendingSupervisorLedgerRecoveryAndFailure(t *testing.T) {
 	peerPropose(t, source, "root", "b")
 	finishPeerSession(source)
 	call := collabReceive(t, first.calls)
+	replacementMoneyCheckpoint(t, first.team)
 	call.reply <- supervisorTestReply{response: Response{Structured: []byte(`{}`), Accounting: &NativeAccounting{Provider: Codex, ReportedUSD: USD(.25)}}}
 	repair := collabReceive(t, first.calls)
 	data, _ := json.Marshal(supervisorReplyFor(repair, "reject"))
@@ -317,6 +320,7 @@ func TestCollaborationSpendingSupervisorLedgerRecoveryAndFailure(t *testing.T) {
 	}
 	// The real file fails during the controller's actual Record, after native
 	// invocation. No fake current task or monetary entry is inserted by the test.
+	replacementMoneyCheckpoint(t, second.team)
 	if err := reopened.file.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -377,7 +381,7 @@ func TestCollaborationSpendingSupervisorCancelledAfterReservation(t *testing.T) 
 	started := make(chan observed, 1)
 	closed := make(chan error, 1)
 	var f *supervisorFixture
-	f = newSupervisorFixture(t, 1, SupervisorOptions{}, func(o *CollaborationOptions) {
+	f = spendingSupervisorFixture(t, 1, SupervisorOptions{}, func(o *CollaborationOptions) {
 		o.Limits = &CollaborationLimits{}
 	}, func(_ *supervisorFixture, o *Options, _ *SupervisorOptions) {
 		limit := budgetLimit(1, 1)
@@ -389,6 +393,7 @@ func TestCollaborationSpendingSupervisorCancelledAfterReservation(t *testing.T) 
 				// Public Agent.Close cancels the actual running task. Wait for that
 				// task context before returning to the invocation recheck; cancellation
 				// of an outer observer alone would not establish this ordering.
+				replacementMoneyCheckpoint(t, f.team)
 				c := f.supervisor.c
 				c.mu.Lock()
 				taskContext := c.running.ctx
@@ -456,7 +461,7 @@ func TestCollaborationSpendingUnlimitedQueryLifecycle(t *testing.T) {
 	}
 	callbacks := make(chan observed, 4)
 	var f *executionLimitFixture
-	f = newExecutionLimitFixture(t, backendFunc(func(context.Context, Request, func(Event)) (Response, error) {
+	f = spendingExecutionFixture(t, backendFunc(func(context.Context, Request, func(Event)) (Response, error) {
 		return Response{Text: "unpriced answer"}, nil
 	}), func(o *CollaborationOptions, team *Options) {
 		o.Limits = nil
@@ -474,6 +479,7 @@ func TestCollaborationSpendingUnlimitedQueryLifecycle(t *testing.T) {
 	if out.Outcome.Err != nil || out.Outcome.Result.Cost.EstimatedUSD != nil || out.Outcome.Result.Cost.ReportedUSD != nil {
 		t.Fatal(out)
 	}
+	replacementMoneyCheckpoint(t, f.team)
 	for i := 0; i < 3; i++ {
 		seen := collabReceive(t, callbacks)
 		if seen.err != nil || seen.event.TaskID != out.Outcome.Result.TaskID || seen.query.AgentID != seen.event.AgentID || seen.query.WorkID != "unlimited" || seen.query.Spending.RunID != f.team.RunID() || !seen.query.Spending.Eligible || seen.query.Spending.Run != nil || seen.query.Spending.NamedAgent != nil || seen.query.NativeAttempts != nil {
