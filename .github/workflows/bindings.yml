@@ -16,6 +16,9 @@ jobs:
           go-version: stable
           cache: true
       - run: go test -race ./...
+        env:
+          # Native fixtures also run this race-instrumented test binary.
+          GORACE: atexit_sleep_ms=0
       - run: go vet ./...
       - run: ./scripts/check-downstream.sh
       - run: go run ./cmd/bindings -report compatibility-report.json
