@@ -437,17 +437,19 @@ func TestReplacementAlreadyUsedIdleDifferentCatalogAndCopiedSchema(t *testing.T)
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = team.Close() })
-	candidate, err := team.Start(context.Background(), "used")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	candidate, err := team.Start(ctx, "used")
 	if err != nil {
 		t.Fatal(err)
 	}
-	handle, err := candidate.Message(context.Background(), "caller-authorized earlier turn")
+	handle, err := candidate.Message(ctx, "caller-authorized earlier turn")
 	if err != nil {
 		t.Fatal(err)
 	}
 	prior := collabReceive(t, f.sessions)
 	finishPeerSession(prior)
-	if _, err = handle.Wait(context.Background()); err != nil {
+	if _, err = handle.Wait(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if err = bridge.Bind(f.h, "a", candidate); err != nil {

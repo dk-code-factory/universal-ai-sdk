@@ -289,6 +289,13 @@ func (h *Collaboration) enqueueNativeIntentLocked(ctx context.Context, intent co
 		if r.intent.assignment != nil {
 			r.context = context.WithValue(r.context, assignmentContextKey{}, r.intent.assignment)
 		}
+		// Keep ownership/acceptance identity on the existing immediate submission
+		// path without opting the collaboration into configured delivery ordering.
+		if err := h.prepareOwnershipIntentLocked(r); err != nil {
+			h.rejectNativeIntentLocked(r, err)
+			return r
+		}
+		h.composeOwnershipGuardLocked(r)
 		h.intentCount++
 		h.intentBytes += len(intent.prompt)
 		h.nativeActive++

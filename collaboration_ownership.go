@@ -1047,15 +1047,25 @@ func (h *Collaboration) ApplyWorkTransaction(ctx context.Context, input WorkTran
 		duration = h.limits.effective.CoordinationTimeout
 	}
 	deadline := h.policyNow().Add(duration)
-	for _, c := range input.Ownership {
-		if w := h.byID[c.WorkID]; w != nil && w.assigned.row.Deadline.Before(deadline) {
+	boundWorkDeadline := func(w *collaborationWork) {
+		if w == nil {
+			return
+		}
+		if d, ok := w.context.Deadline(); ok && d.Before(deadline) {
+			deadline = d
+		}
+		if w.assigned != nil && w.assigned.row.Deadline.Before(deadline) {
 			deadline = w.assigned.row.Deadline
+		}
+		if !w.limitDeadline.IsZero() && w.limitDeadline.Before(deadline) {
+			deadline = w.limitDeadline
 		}
 	}
+	for _, c := range input.Ownership {
+		boundWorkDeadline(h.byID[c.WorkID])
+	}
 	for _, c := range input.Reconciliations {
-		if w := h.byID[c.WorkID]; w != nil && w.assigned.row.Deadline.Before(deadline) {
-			deadline = w.assigned.row.Deadline
-		}
+		boundWorkDeadline(h.byID[c.WorkID])
 	}
 	pending := &workOwnershipPending{input, callbackCtx, cancel, deadline}
 	s.pending[input.ID] = pending
@@ -1270,6 +1280,9 @@ func (h *Collaboration) retireAssignmentDeliveriesLocked(w *collaborationWork, a
 func (h *Collaboration) ownershipTaskQueuedLocked(r *collaborationIntentRequest, id string) {
 	if h.ownership == nil || r.intent.assignment == nil {
 		return
+	}
+	if r.intent.kind == "work" {
+		r.intent.assignment.row.TaskID = id
 	}
 	for _, f := range h.ownership.fences {
 		if f.assignment == r.intent.assignment {

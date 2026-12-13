@@ -26,14 +26,16 @@ constructible but remains unready.
 
 Use either preparation order:
 
-1. Call `room.Tools(alias)` (the standard four operations), install the tools in
+1. Call `room.Tools(alias)` (the standard five operations), install the tools in
    AgentConfig before Start, and then Attach the resulting Agent.
 2. Create `agents.NewCollaborationBridge(agents.RoomOperations()...)`, install its
    Tool before Start, construct the Room, call `room.Bind(bridge, alias, agent)`,
    and then Attach. Binding does not attach or install new tools.
 
-The fixed operations are `peer`, `coordinate`, `participant` and `work`. An empty
-required Operations list requires all four. Explicit lists may select the needed
+The default fixed catalog contains `peer`, `coordinate`, `participant`, `work` and
+`replace`. Replacement proposals require the host to enable replacements and
+approve each request. An empty required Operations list requires the original four
+operations (`peer`, `coordinate`, `participant` and `work`). Explicit lists may select the needed
 standard operations; assignments always require `work`. An optional extra host
 operation can be prepared in the same catalog and remains governed by grants and
 actual callback settlement. A forged same-name implementation is not a standard

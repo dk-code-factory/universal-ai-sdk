@@ -531,6 +531,13 @@ func (h *Collaboration) coordinatorDecision(input CoordinatorDecision) {
 		return
 	}
 	d := copyCoordinatorDecision(input)
+	if pending, ok := c.inFlight[d.ID]; ok {
+		if !reflect.DeepEqual(pending, d) {
+			h.stopLocked(ErrPeerConflict)
+		}
+		h.mu.Unlock()
+		return
+	}
 	for _, replacement := range c.replacementOrder {
 		if replacement.row.Preparation.RequestID == d.RequestID {
 			h.replacementDecisionLocked(replacement, d)
@@ -548,13 +555,6 @@ func (h *Collaboration) coordinatorDecision(input CoordinatorDecision) {
 			h.stopLocked(ErrCollaborationOverflow)
 		} else {
 			h.coordinatorRecordDecisionLocked(c.byID[d.RequestID], d, ErrPeerConflict)
-		}
-		h.mu.Unlock()
-		return
-	}
-	if pending, ok := c.inFlight[d.ID]; ok {
-		if !reflect.DeepEqual(pending, d) {
-			h.stopLocked(ErrPeerConflict)
 		}
 		h.mu.Unlock()
 		return

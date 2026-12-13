@@ -521,7 +521,7 @@ func (l *collaborationLiveness) pingPromptLocked(p *workLivenessPing) string {
 		Epoch                uint64
 		Request              string
 	}{r.row.WorkID, r.row.AssignmentID, r.row.Epoch, "Please submit an explicit progress, change or completion report for this assignment using the fixed work operation. Inspect its current revision first. This reminder does not change work status."}
-	if r.key.assignment == nil {
+	if r.key.work.assigned == nil {
 		notice.Request = "The host has received no explicit work update for this work. This reminder does not change status. Legacy work ends at its original native outcome; ordinary output is not an explicit update."
 	}
 	encoded, _ := json.Marshal(notice)

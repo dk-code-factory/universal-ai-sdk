@@ -304,6 +304,12 @@ func (h *Collaboration) requestReplacement(ctx context.Context, input Replacemen
 	b, _ := json.Marshal(p)
 	sum := sha256.Sum256(b)
 	p.Digest = hex.EncodeToString(sum[:])
+	req := CoordinatorRequest{ID: p.RequestID, RootID: p.RequestID, Kind: "replacement", Proposal: PeerProposal{ProposalID: input.ID, Correlation: Correlation{CollaborationID: h.id, Participant: input.Participant}, AgentID: input.AgentID}, Revision: input.Revision, CreatedAt: now, Deadline: deadline, RootDeadline: deadline, Replacement: &p}
+	data, marshalErr := json.Marshal(req)
+	if marshalErr != nil || len(data) > c.options.MaxBytes {
+		h.stopLocked(ErrCollaborationOverflow)
+		return ReplacementRecord{}, ErrCollaborationOverflow
+	}
 	r.row = ReplacementRecord{Preparation: p, State: "pending"}
 	c.replacements[input.ID] = r
 	c.replacementOrder = append(c.replacementOrder, r)
@@ -324,7 +330,6 @@ func (h *Collaboration) requestReplacement(ctx context.Context, input Replacemen
 		case <-r.done:
 		}
 	}()
-	req := CoordinatorRequest{ID: p.RequestID, RootID: p.RequestID, Kind: "replacement", Proposal: PeerProposal{ProposalID: input.ID, Correlation: Correlation{CollaborationID: h.id, Participant: input.Participant}, AgentID: input.AgentID}, Revision: input.Revision, CreatedAt: now, Deadline: deadline, RootDeadline: deadline, Replacement: &p}
 	select {
 	case c.requests <- copyCoordinatorRequest(req):
 	default:
@@ -736,6 +741,10 @@ func executeReplacementOperation(ctx context.Context, inv CollaborationInvocatio
 	contextErr := ctx.Err()
 	h.mu.Lock()
 	callback.finishLocked(h)
+	if h.coordinator == nil || h.coordinator.replacementOptions == nil {
+		h.mu.Unlock()
+		return nil, ErrUnsupportedFeature
+	}
 	w := h.byID[inv.WorkID]
 	valid := contextErr == nil && w != nil && h.leases[inv.Participant] == stamp.membership && stamp.membership.agent.c.id == inv.AgentID && h.assignmentCurrentLocked(stamp.assignment, inv.WorkID)
 	var parent context.Context
