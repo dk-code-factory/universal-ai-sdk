@@ -838,14 +838,15 @@ func TestClaudeFailedSuccessResultText(t *testing.T) {
 						t.Fatalf("API-error result: %+v, %v", r, err)
 					}
 					mu.Lock()
-					public, _ := json.Marshal(events)
+					captured := append([]Event(nil), events...)
 					mu.Unlock()
+					public, _ := json.Marshal(captured)
 					encoded, _ := json.Marshal(r)
 					if strings.Contains(string(public)+string(encoded)+err.Error(), "secret-") {
 						t.Fatal("API diagnostic became public content")
 					}
 					if !enabled {
-						for _, e := range events {
+						for _, e := range captured {
 							if e.Type == EventOutputDelta || e.Type == EventOutputMessage || e.Type == EventNativeProgress {
 								t.Fatal("API-error output without opt-in")
 							}
