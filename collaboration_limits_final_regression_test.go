@@ -29,6 +29,8 @@ func (b *limitCoreWaitBarrier) Done() <-chan struct{} {
 }
 
 func TestExecutionLimitsInitialGuardExpiryTerminalOrdering(t *testing.T) {
+	t.Parallel()
+
 	for _, order := range []string{"execute-first", "core-first"} {
 		t.Run(order, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -199,6 +201,8 @@ func TestExecutionLimitsInitialGuardExpiryTerminalOrdering(t *testing.T) {
 }
 
 func TestExecutionLimitsCalendarBoundedPeerRoot(t *testing.T) {
+	t.Parallel()
+
 	start := time.Date(9999, 12, 31, 23, 59, 50, 0, time.UTC)
 	clock := manualClockForTest(t, start)
 	work := make(chan Work, 1)
@@ -243,6 +247,8 @@ func TestExecutionLimitsCalendarBoundedPeerRoot(t *testing.T) {
 }
 
 func TestExecutionLimitsCalendarBoundedLaterCoordinatorRequest(t *testing.T) {
+	t.Parallel()
+
 	start := time.Date(9999, 12, 31, 23, 59, 50, 0, time.UTC)
 	clock := manualClockForTest(t, start)
 	work := make(chan Work, 1)
@@ -302,6 +308,8 @@ func TestExecutionLimitsCalendarBoundedLaterCoordinatorRequest(t *testing.T) {
 // Both modes exercise the actual core timer, not a direct advanceLocked call:
 // inactivity -> logical response -> live handler -> timed-out retained handler.
 func TestExecutionLimitsLivenessNearestTimerBothModes(t *testing.T) {
+	t.Parallel()
+
 	for _, limited := range []bool{false, true} {
 		t.Run(map[bool]string{false: "legacy", true: "limits"}[limited], func(t *testing.T) {
 			clock := manualClockForTest(t, time.Now().UTC())

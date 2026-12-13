@@ -34,6 +34,8 @@ func (publicPeerBackend) Run(ctx context.Context, r agents.Request, _ func(agent
 }
 
 func TestPublicPeerConstructionAndApproval(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	work := make(chan agents.Work, 1)
 	decisions := make(chan agents.PeerDecision, 1)

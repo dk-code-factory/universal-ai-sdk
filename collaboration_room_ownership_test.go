@@ -8,6 +8,8 @@ import (
 )
 
 func TestRoomCoreClaimsFencesAndExplicitContinuation(t *testing.T) {
+	t.Parallel()
+
 	for _, prebound := range []bool{false, true} {
 		t.Run(fmt.Sprint(prebound), func(t *testing.T) {
 			f := roomFixture(t, prebound, true, 2, func(o *CollaborationOptions) {

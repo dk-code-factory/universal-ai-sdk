@@ -17,6 +17,8 @@ func closeEnough(t *testing.T, got *float64, want float64) {
 }
 
 func TestCodexDisjointCostsAndNoReasoningDoubleCount(t *testing.T) {
+	t.Parallel()
+
 	cost := estimate(testAccounting(), nil, false, AgentConfig{Provider: Codex}, testPrices())
 	closeEnough(t, cost.EstimatedUSD, (85*2+10*0.2+5*3+20*10)/1e6)
 	if cost.ReportedUSD != nil || cost.ChargedUSD != nil {
@@ -25,6 +27,8 @@ func TestCodexDisjointCostsAndNoReasoningDoubleCount(t *testing.T) {
 }
 
 func TestClaudeCumulativeAccountingAcrossResumes(t *testing.T) {
+	t.Parallel()
+
 	makeSnapshot := func(input, output, usd float64) *NativeAccounting {
 		data, _ := json.Marshal(map[string]float64{"inputTokens": input, "outputTokens": output, "cacheReadInputTokens": 0, "cacheCreationInputTokens": 0, "webSearchRequests": 0})
 		return &NativeAccounting{Provider: Claude, Cumulative: true, Models: map[string]json.RawMessage{"model": data}, ReportedUSD: USD(usd)}
@@ -52,6 +56,8 @@ func TestClaudeCumulativeAccountingAcrossResumes(t *testing.T) {
 }
 
 func TestAntigravityThinkingAndCacheAccounting(t *testing.T) {
+	t.Parallel()
+
 	current := &NativeAccounting{Provider: Antigravity, Model: "model", Usage: json.RawMessage(`{"prompt_token_count":1000,"cached_content_token_count":200,"candidates_token_count":300,"thoughts_token_count":100,"total_token_count":1400}`)}
 	book := PriceBook{Antigravity: {"model": {Input: 2, Output: 10, CacheRead: USD(.2)}}}
 	cost := estimate(current, nil, false, AgentConfig{Provider: Antigravity}, book)
@@ -62,6 +68,8 @@ func TestAntigravityThinkingAndCacheAccounting(t *testing.T) {
 }
 
 func TestUnknownAndPartialPricesNeverBecomeZero(t *testing.T) {
+	t.Parallel()
+
 	config := AgentConfig{Provider: Codex}
 	unknown := estimate(testAccounting(), nil, false, config, nil)
 	if unknown.EstimatedUSD != nil {
@@ -87,6 +95,8 @@ func TestUnknownAndPartialPricesNeverBecomeZero(t *testing.T) {
 }
 
 func TestLedgerPersistenceConcurrencyAndUnknownTotals(t *testing.T) {
+	t.Parallel()
+
 	path := filepath.Join(t.TempDir(), "nested", "spending.jsonl")
 	ledger, err := OpenLedger(path)
 	if err != nil {
@@ -142,6 +152,8 @@ func TestLedgerPersistenceConcurrencyAndUnknownTotals(t *testing.T) {
 }
 
 func TestLedgerWriteFailurePreservesMemoryAndStopsAppending(t *testing.T) {
+	t.Parallel()
+
 	ledger, err := OpenLedger(filepath.Join(t.TempDir(), "costs.jsonl"))
 	if err != nil {
 		t.Fatal(err)
@@ -162,6 +174,8 @@ func TestLedgerWriteFailurePreservesMemoryAndStopsAppending(t *testing.T) {
 }
 
 func TestCumulativeCodexAcrossMultipleCallsAndMissingBaseline(t *testing.T) {
+	t.Parallel()
+
 	config := AgentConfig{Provider: Codex, Model: "test"}
 	first := &NativeAccounting{Provider: Codex, Model: "test", Cumulative: true, Usage: codexCumulativeUsage(json.RawMessage(`{"inputTokens":1000,"cachedInputTokens":100,"outputTokens":200}`))}
 	second := &NativeAccounting{Provider: Codex, Model: "test", Cumulative: true, Usage: codexCumulativeUsage(json.RawMessage(`{"inputTokens":2500,"cachedInputTokens":300,"outputTokens":500}`))}
@@ -181,6 +195,8 @@ func TestCumulativeCodexAcrossMultipleCallsAndMissingBaseline(t *testing.T) {
 }
 
 func TestAntigravityOccupancyNeverBilledButUSDDeltasRemain(t *testing.T) {
+	t.Parallel()
+
 	config := AgentConfig{Provider: Antigravity}
 	first := &NativeAccounting{Provider: Antigravity, Cumulative: true, ReportedUSD: USD(.2)}
 	second := &NativeAccounting{Provider: Antigravity, Cumulative: true, ReportedUSD: USD(.35)}

@@ -83,6 +83,8 @@ func nativeToolConfig(p Provider, events *nativeToolEvents, synchronous *atomic.
 }
 
 func TestNativeMainToolRunCallbackWithoutObserver(t *testing.T) {
+	t.Parallel()
+
 	for _, p := range []Provider{Claude, Codex, Antigravity} {
 		t.Run(string(p), func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -112,6 +114,8 @@ func TestNativeMainToolRunCallbackWithoutObserver(t *testing.T) {
 }
 
 func TestNativeMainToolObserverDeliversOnceWithoutWorkAssociation(t *testing.T) {
+	t.Parallel()
+
 	for _, p := range []Provider{Claude, Codex, Antigravity} {
 		t.Run(string(p), func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
@@ -190,6 +194,8 @@ func TestNativeMainToolObserverDeliversOnceWithoutWorkAssociation(t *testing.T) 
 }
 
 func TestNativeOlderChildToolDuringLaterTurnHasNoWorkAssociation(t *testing.T) {
+	t.Parallel()
+
 	for _, p := range []Provider{Claude, Codex} {
 		t.Run(string(p), func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
@@ -289,6 +295,8 @@ func TestNativeOlderChildToolDuringLaterTurnHasNoWorkAssociation(t *testing.T) {
 }
 
 func TestTrustedBackendToolEventsRetainWorkAssociation(t *testing.T) {
+	t.Parallel()
+
 	var events nativeToolEvents
 	b := backendFunc(func(_ context.Context, _ Request, emit func(Event)) (Response, error) {
 		emit(Event{Type: "tool.call", Data: json.RawMessage(`{"callId":"trusted-call","name":"add","status":"started"}`)})

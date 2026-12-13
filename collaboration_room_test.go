@@ -69,6 +69,8 @@ func roomComplete(t *testing.T, f *assignedFixture, id string) {
 	f.proposals <- WorkStatusProposal{WorkID: id, Revision: s.Revision, Key: "host-" + id, Kind: "completion", Content: "verified by host"}
 }
 func TestRoomCoreReadinessAndBothOrders(t *testing.T) {
+	t.Parallel()
+
 	for _, prebound := range []bool{false, true} {
 		t.Run(fmt.Sprint(prebound), func(t *testing.T) {
 			f := roomFixture(t, prebound, false, 2, func(o *CollaborationOptions) { o.Coordinator.Decisions = make(chan CoordinatorDecision) })
@@ -133,6 +135,8 @@ func TestRoomCoreReadinessAndBothOrders(t *testing.T) {
 }
 
 func TestRoomSealKeepsPeerStateRepairAndPolicy(t *testing.T) {
+	t.Parallel()
+
 	for _, prebound := range []bool{false, true} {
 		for _, bounded := range []bool{false, true} {
 			t.Run(fmt.Sprint(prebound, "/", bounded), func(t *testing.T) {
@@ -216,6 +220,8 @@ func TestRoomSealKeepsPeerStateRepairAndPolicy(t *testing.T) {
 }
 
 func TestRoomElapsedNilRejectedAndSealed(t *testing.T) {
+	t.Parallel()
+
 	for _, mode := range []string{"nil", "rejected", "sealed"} {
 		t.Run(mode, func(t *testing.T) {
 			clock, _ := NewManualCollaborationClock(time.Date(2040, 1, 1, 0, 0, 0, 0, time.UTC))
@@ -255,6 +261,8 @@ func TestRoomElapsedNilRejectedAndSealed(t *testing.T) {
 }
 
 func TestRoomConfigurationAndCounterfeitCatalog(t *testing.T) {
+	t.Parallel()
+
 	base := CollaborationOptions{Room: &CollaborationRoomOptions{Required: []RoomParticipantRequirement{{Participant: "a"}}}}
 	for _, mutate := range []func(*CollaborationOptions){
 		func(o *CollaborationOptions) { o.Work = make(chan Work) },
@@ -324,6 +332,8 @@ func TestRoomConfigurationAndCounterfeitCatalog(t *testing.T) {
 }
 
 func TestRoomMissingPolicyCoordinatorAndOwnership(t *testing.T) {
+	t.Parallel()
+
 	for _, kind := range []string{"policy", "coordinator", "closed", "bridge", "duplicate", "competing"} {
 		t.Run(kind, func(t *testing.T) {
 			var decisions chan CoordinatorDecision
@@ -374,6 +384,8 @@ func TestRoomMissingPolicyCoordinatorAndOwnership(t *testing.T) {
 }
 
 func TestRoomOriginalDeadlineAfterCountAndDelayedTimer(t *testing.T) {
+	t.Parallel()
+
 	for _, prebound := range []bool{false, true} {
 		t.Run(fmt.Sprint(prebound), func(t *testing.T) {
 			clock, _ := NewManualCollaborationClock(time.Date(2040, 1, 1, 0, 0, 0, 0, time.UTC))
@@ -431,6 +443,8 @@ func TestRoomOriginalDeadlineAfterCountAndDelayedTimer(t *testing.T) {
 }
 
 func TestRoomNoReaderOverflowRecovery(t *testing.T) {
+	t.Parallel()
+
 	for _, kind := range []string{"admissions", "outcomes"} {
 		t.Run(kind, func(t *testing.T) {
 			f := roomFixture(t, false, false, 2, func(o *CollaborationOptions) {
@@ -479,6 +493,8 @@ func TestRoomNoReaderOverflowRecovery(t *testing.T) {
 }
 
 func TestRoomCommonDependenciesThroughCore(t *testing.T) {
+	t.Parallel()
+
 	f := roomFixture(t, false, false, 2, func(o *CollaborationOptions) {
 		o.Coordinator.Decisions = make(chan CoordinatorDecision)
 		o.WorkOwnership = &WorkOwnershipOptions{}
@@ -522,6 +538,8 @@ func TestRoomCommonDependenciesThroughCore(t *testing.T) {
 }
 
 func TestRoomAdmissionRequiredExternalCloseBoundary(t *testing.T) {
+	t.Parallel()
+
 	for _, prebound := range []bool{false, true} {
 		t.Run(fmt.Sprint(prebound), func(t *testing.T) {
 			f := roomFixture(t, prebound, false, 1, func(o *CollaborationOptions) { o.Coordinator.Decisions = make(chan CoordinatorDecision) })
@@ -553,6 +571,8 @@ func TestRoomAdmissionRequiredExternalCloseBoundary(t *testing.T) {
 }
 
 func TestRoomSupervisorRegistrationReadiness(t *testing.T) {
+	t.Parallel()
+
 	f := roomFixture(t, false, false, 1, nil)
 	if f.h.Snapshot().Room.Ready {
 		t.Fatal("nil C3 input approved without adapter")
@@ -595,6 +615,8 @@ func TestRoomSupervisorRegistrationReadiness(t *testing.T) {
 }
 
 func TestRoomCalendarBoundAndNoProfileMutation(t *testing.T) {
+	t.Parallel()
+
 	clock, _ := NewManualCollaborationClock(time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC))
 	_, err := constructRoomTest(t, CollaborationOptions{Room: &CollaborationRoomOptions{Required: []RoomParticipantRequirement{{Participant: "a"}}, MaxAdmittedWork: 1, MaxElapsed: 2 * time.Second}, Limits: &CollaborationLimits{Clock: clock}})
 	if !errors.Is(err, ErrRoomConfiguration) {
@@ -609,6 +631,8 @@ func TestRoomCalendarBoundAndNoProfileMutation(t *testing.T) {
 }
 
 func TestRoomPersistentSuccessiveFiniteHistory(t *testing.T) {
+	t.Parallel()
+
 	f := roomFixture(t, false, false, 1, func(o *CollaborationOptions) { o.MaxWork = 2; o.Coordinator.Decisions = make(chan CoordinatorDecision) })
 	for _, id := range []string{"first", "second"} {
 		f.input <- roomOne(id)
@@ -638,6 +662,8 @@ func TestRoomPersistentSuccessiveFiniteHistory(t *testing.T) {
 }
 
 func TestRoomNoReaderCoordinatorBounds(t *testing.T) {
+	t.Parallel()
+
 	for _, bounded := range []bool{false, true} {
 		t.Run(fmt.Sprint(bounded), func(t *testing.T) {
 			f := roomFixture(t, false, bounded, 1, func(o *CollaborationOptions) {
@@ -662,6 +688,8 @@ func TestRoomNoReaderCoordinatorBounds(t *testing.T) {
 }
 
 func TestRoomOriginalDeadlineWaitsForActualPolicyReturn(t *testing.T) {
+	t.Parallel()
+
 	clock, _ := NewManualCollaborationClock(time.Date(2040, 1, 1, 0, 0, 0, 0, time.UTC))
 	entered, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once

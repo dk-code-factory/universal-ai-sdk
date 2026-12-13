@@ -9,6 +9,8 @@ import (
 )
 
 func TestErrorCategoriesAndSafeWrapping(t *testing.T) {
+	t.Parallel()
+
 	for _, kind := range []ErrorKind{ErrAuthenticationRequired, ErrUnsupportedFeature, ErrUnavailable, ErrModelUnavailable, ErrProtocolFailure, ErrConversationLost, ErrBackpressure, ErrOwnershipConflict, ErrInterrupted, ErrNativeFailure} {
 		t.Run(string(kind), func(t *testing.T) {
 			for _, cancellation := range []error{nil, context.Canceled, context.DeadlineExceeded} {
@@ -77,6 +79,8 @@ func assertSafeErrorTree(t *testing.T, err error) {
 	}
 }
 func TestNativeClassificationRequiresScopedEvidence(t *testing.T) {
+	t.Parallel()
+
 	for _, tc := range []struct {
 		p      Provider
 		method string

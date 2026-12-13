@@ -12,6 +12,8 @@ import (
 )
 
 func TestParticipantMixedEffectIdentitiesAndRealDuplicates(t *testing.T) {
+	t.Parallel()
+
 	policy := ParticipantOptions{SelfUpdates: map[string]RestrictedSelfUpdatePolicy{"a": {Keys: []string{"status"}, MaxUses: 2, MaxValueBytes: 32, MaxLifetime: time.Second}}}
 	op := scopedTestOperation(t, func(context.Context, CollaborationInvocation, json.RawMessage) (any, error) { return nil, nil })
 	op.Name = "a" // Access (self,a) used to collide with a delegation to alias a.
@@ -67,6 +69,8 @@ func TestParticipantMixedEffectIdentitiesAndRealDuplicates(t *testing.T) {
 }
 
 func TestParticipantPolicyReplacementReservesOnlyActiveTerminals(t *testing.T) {
+	t.Parallel()
+
 	for _, kind := range []string{"grant", "permit"} {
 		t.Run(kind, func(t *testing.T) {
 			policy := ParticipantOptions{MaxHistory: 2, SelfUpdates: map[string]RestrictedSelfUpdatePolicy{"a": {Keys: []string{"status"}, MaxUses: 1, MaxValueBytes: 32, MaxLifetime: time.Second}}}
@@ -142,6 +146,8 @@ func (e participantReentrantWrappedError) MarshalJSON() ([]byte, error) {
 }
 
 func TestParticipantWrappedValidatorContextsReachProjectedHistory(t *testing.T) {
+	t.Parallel()
+
 	for _, mode := range participantProjectionErrorModes() {
 		t.Run(mode, func(t *testing.T) {
 			observed := make(chan string, 32)
@@ -210,6 +216,8 @@ func TestParticipantWrappedValidatorContextsReachProjectedHistory(t *testing.T) 
 }
 
 func TestParticipantProposalRetryKeepsOriginalReceipt(t *testing.T) {
+	t.Parallel()
+
 	for _, terminal := range []string{"updated", "rejected", "expired"} {
 		t.Run(terminal, func(t *testing.T) {
 			f := newParticipantFixture(t, false, ParticipantOptions{}, nil)
@@ -285,6 +293,8 @@ func TestParticipantProposalRetryKeepsOriginalReceipt(t *testing.T) {
 }
 
 func TestParticipantCompletedWorkContextsReachProjectedRequests(t *testing.T) {
+	t.Parallel()
+
 	for _, prebound := range []bool{false, true} {
 		for _, mode := range participantProjectionErrorModes() {
 			t.Run(fmt.Sprintf("%v/%s", prebound, mode), func(t *testing.T) {
@@ -449,6 +459,8 @@ func assertParticipantProjectionMatches(t *testing.T, mode string, got error, ex
 }
 
 func TestParticipantSafeErrorClassificationPreservesSDKMatches(t *testing.T) {
+	t.Parallel()
+
 	// Independent public targets cover identity sentinels and category implications.
 	targets := []error{context.Canceled, context.DeadlineExceeded,
 		ErrInvalidContent, ErrUnsupportedContent, ErrInvalidOutputSchema, ErrUnsupportedOutputSchema,

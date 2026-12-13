@@ -82,6 +82,8 @@ func workloadMessage(t *testing.T, a *Agent, ctx context.Context, prompt string)
 }
 
 func TestQueueCapacityAcceptanceCancellationAndFIFO(t *testing.T) {
+	t.Parallel()
+
 	entered := make(chan string, 4)
 	release := make(chan struct{})
 	team, ctx := workloadTeam(t, Options{QueueCapacity: 2, Prices: testPrices(), Agents: map[string]AgentConfig{"a": {Provider: Codex}},
@@ -155,6 +157,8 @@ func TestQueueCapacityAcceptanceCancellationAndFIFO(t *testing.T) {
 }
 
 func TestQueueCapacityConcurrentSubmissions(t *testing.T) {
+	t.Parallel()
+
 	entered := make(chan struct{}, 1)
 	release := make(chan struct{})
 	var executed []string // Read only after every accepted handle completes.
@@ -224,6 +228,8 @@ func TestQueueCapacityConcurrentSubmissions(t *testing.T) {
 }
 
 func TestProviderConcurrencyDoesNotReserveGlobalCapacity(t *testing.T) {
+	t.Parallel()
+
 	entered := make(chan string, 8)
 	releases := map[string]chan struct{}{}
 	for _, name := range []string{"a1", "a2", "b1", "b2", "g"} {
@@ -321,6 +327,8 @@ func TestProviderConcurrencyDoesNotReserveGlobalCapacity(t *testing.T) {
 }
 
 func TestAdmissionCancellationAndCloseDrainAcceptedWork(t *testing.T) {
+	t.Parallel()
+
 	entered := make(chan struct{}, 1)
 	team, ctx := workloadTeam(t, Options{Concurrency: 2, ProviderConcurrency: map[Provider]int{Codex: 1}, QueueCapacity: 2,
 		Agents: map[string]AgentConfig{"a": {Provider: Codex}},
@@ -381,6 +389,8 @@ func TestAdmissionCancellationAndCloseDrainAcceptedWork(t *testing.T) {
 }
 
 func TestWorkloadFinalizingAndSnapshotIsolation(t *testing.T) {
+	t.Parallel()
+
 	finalizing := make(chan struct{}, 1)
 	release := make(chan struct{})
 	callbackCtx, callbackCancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -420,6 +430,8 @@ func TestWorkloadFinalizingAndSnapshotIsolation(t *testing.T) {
 }
 
 func TestWorkloadSnapshotDuringConcurrentTransitions(t *testing.T) {
+	t.Parallel()
+
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	team, ctx := workloadTeam(t, Options{Concurrency: 2, ProviderConcurrency: map[Provider]int{Codex: 1},
@@ -487,6 +499,8 @@ func TestWorkloadSnapshotDuringConcurrentTransitions(t *testing.T) {
 }
 
 func TestWorkloadValidationFailureReleasesSlots(t *testing.T) {
+	t.Parallel()
+
 	team, ctx := workloadTeam(t, Options{Concurrency: 1, ProviderConcurrency: map[Provider]int{Codex: 1}, QueueCapacity: 1,
 		Prices: testPrices(), Agents: map[string]AgentConfig{"a": {Provider: Codex, OutputSchema: countOutputSchema()}},
 		Backend: backendFunc(func(_ context.Context, r Request, _ func(Event)) (Response, error) {
@@ -506,6 +520,8 @@ func TestWorkloadValidationFailureReleasesSlots(t *testing.T) {
 }
 
 func TestQueueSaturationThroughRunAndParallel(t *testing.T) {
+	t.Parallel()
+
 	entered := make(chan struct{}, 1)
 	release := make(chan struct{})
 	team, ctx := workloadTeam(t, Options{QueueCapacity: 1,
@@ -545,6 +561,8 @@ func TestQueueSaturationThroughRunAndParallel(t *testing.T) {
 }
 
 func TestAdmissionGrantRacingCancellationReleasesCapacity(t *testing.T) {
+	t.Parallel()
+
 	entered := make(chan struct{}, 1)
 	holds := make(chan chan struct{}, 1)
 	team, ctx := workloadTeam(t, Options{Concurrency: 2, ProviderConcurrency: map[Provider]int{Codex: 1},
@@ -606,6 +624,8 @@ func TestAdmissionGrantRacingCancellationReleasesCapacity(t *testing.T) {
 }
 
 func TestWorkloadOptionsAndDefaultQueue(t *testing.T) {
+	t.Parallel()
+
 	backend := backendFunc(func(context.Context, Request, func(Event)) (Response, error) { return Response{}, nil })
 	for _, options := range []Options{
 		{QueueCapacity: -1},

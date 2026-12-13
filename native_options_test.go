@@ -9,6 +9,8 @@ import (
 )
 
 func TestReviewedCodexFeatureOverrides(t *testing.T) {
+	t.Parallel()
+
 	valid := map[string]any{"features.shell_tool": false, "features.unified_exec": false, "features.js_repl": false, "features.code_mode": false, "features.multi_agent": false, "features.multi_agent_v2": false}
 	config := AgentConfig{Provider: Codex, Native: map[string]any{"thread": map[string]any{"config": valid}}}
 	if e := validateNative(config); e != nil {
@@ -23,6 +25,8 @@ func TestReviewedCodexFeatureOverrides(t *testing.T) {
 }
 
 func TestCodexFeatureOverridesPreservedWithMCP(t *testing.T) {
+	t.Parallel()
+
 	runtime := fixtureRuntime(t, Codex, "FIXTURE_EXPECT_RESTRICTED_TOOLS=1")
 	features := map[string]any{"features.shell_tool": false, "features.unified_exec": false, "features.js_repl": false, "features.code_mode": false, "features.multi_agent": false, "features.multi_agent_v2": false}
 	config := AgentConfig{Provider: Codex, Native: map[string]any{"thread": map[string]any{"config": features}}, Tools: []Tool{{Name: "add", InputSchema: map[string]any{"type": "object"}, Execute: func(context.Context, json.RawMessage) (any, error) { return 42, nil }}}}
@@ -38,6 +42,8 @@ func TestCodexFeatureOverridesPreservedWithMCP(t *testing.T) {
 }
 
 func TestNativeOptionDiagnosticsPreserveTrustedReasons(t *testing.T) {
+	t.Parallel()
+
 	const secret = "secret-credential"
 	cases := []struct {
 		name   string
@@ -100,6 +106,8 @@ func (secretNativeJSON) MarshalJSON() ([]byte, error) {
 }
 
 func TestNativeConstructorCategoryParity(t *testing.T) {
+	t.Parallel()
+
 	for _, tc := range []struct {
 		name     string
 		config   AgentConfig

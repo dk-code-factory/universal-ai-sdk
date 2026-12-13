@@ -115,6 +115,8 @@ func forkTurn(t *testing.T, ctx context.Context, a *Agent) Result {
 }
 
 func TestNativeForkIdentityLineageAccounting(t *testing.T) {
+	t.Parallel()
+
 	b := newForkTestBackend()
 	var mu sync.Mutex
 	var events []Event
@@ -177,6 +179,8 @@ func TestNativeForkIdentityLineageAccounting(t *testing.T) {
 }
 
 func TestNativeForkAdmissionGates(t *testing.T) {
+	t.Parallel()
+
 	for _, name := range []string{"missing_authorization", "capability_revoke", "denied", "wrong_instance", "foreign_owner", "cross_provider", "unsupported", "unknown", "unavailable", "closed", "leased", "busy", "authorization_error"} {
 		t.Run(name, func(t *testing.T) {
 			b := newForkTestBackend()
@@ -258,6 +262,8 @@ func TestNativeForkAdmissionGates(t *testing.T) {
 }
 
 func TestNativeForkReservationAndAuthorizationReentry(t *testing.T) {
+	t.Parallel()
+
 	b := newForkTestBackend()
 	o, a, ctx := forkTestTeam(t, b, nil)
 	entered := make(chan struct{})
@@ -311,6 +317,8 @@ func TestNativeForkReservationAndAuthorizationReentry(t *testing.T) {
 }
 
 func TestNativeForkCancellationAndPartialCleanup(t *testing.T) {
+	t.Parallel()
+
 	for _, boundary := range []string{"capability_close", "final_capability_close", "authorize_close", "authorize_cancel", "native_cancel", "native_partial", "native_bad_receipt", "orchestrator_close"} {
 		t.Run(boundary, func(t *testing.T) {
 			b := newForkTestBackend()
@@ -370,6 +378,8 @@ func TestNativeForkCancellationAndPartialCleanup(t *testing.T) {
 }
 
 func TestNativeForkCloseDuringChildInitialization(t *testing.T) {
+	t.Parallel()
+
 	for _, wholeTeam := range []bool{false, true} {
 		t.Run(fmt.Sprint(wholeTeam), func(t *testing.T) {
 			b := newForkTestBackend()

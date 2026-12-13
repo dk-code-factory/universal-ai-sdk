@@ -71,6 +71,8 @@ func livenessReport(t *testing.T, s collaborationToolSession, kind, key string) 
 	return input, out.(WorkStatusResult)
 }
 func TestWorkLivenessExactReportsAndPendingNativeBoundary(t *testing.T) {
+	t.Parallel()
+
 	for _, prebound := range []bool{false, true} {
 		t.Run(map[bool]string{false: "bridge", true: "prebound"}[prebound], func(t *testing.T) {
 			clock := newCoordinatorClock()
@@ -167,6 +169,8 @@ func TestWorkLivenessExactReportsAndPendingNativeBoundary(t *testing.T) {
 	}
 }
 func TestWorkLivenessFIFOAndAcceptedProviderBlockedBaseline(t *testing.T) {
+	t.Parallel()
+
 	clock := newCoordinatorClock()
 	f := newAssignedFixture(t, false, 1, rejectWorkPolicy, func(o *CollaborationOptions) {
 		o.WorkLiveness = livenessOptions(clock)
@@ -226,9 +230,14 @@ func TestWorkLivenessFIFOAndAcceptedProviderBlockedBaseline(t *testing.T) {
 	}
 }
 func TestWorkLivenessRunningPingResetRetainsPhysicalAndAccounting(t *testing.T) {
+	t.Parallel()
+
 	runPhysicalLivenessAccounting(t, false)
 }
-func TestConnectionLivenessPhysicalAccounting(t *testing.T) { runPhysicalLivenessAccounting(t, true) }
+func TestConnectionLivenessPhysicalAccounting(t *testing.T) {
+	t.Parallel()
+	runPhysicalLivenessAccounting(t, true)
+}
 func runPhysicalLivenessAccounting(t *testing.T, connection bool) {
 	legacy := newCoordinatorClock()
 	var clock CollaborationClock = legacy
@@ -327,6 +336,8 @@ func runPhysicalLivenessAccounting(t *testing.T, connection bool) {
 }
 
 func TestWorkLivenessInternalGuardBothOrdersAndRejectedWorkload(t *testing.T) {
+	t.Parallel()
+
 	for _, invalidFirst := range []bool{true, false} {
 		t.Run(map[bool]string{true: "reset_wins", false: "claim_wins"}[invalidFirst], func(t *testing.T) {
 			clock := newCoordinatorClock()
@@ -397,6 +408,8 @@ func TestWorkLivenessInternalGuardBothOrdersAndRejectedWorkload(t *testing.T) {
 }
 
 func TestWorkLivenessHandlerCancellationDrainAndOverflow(t *testing.T) {
+	t.Parallel()
+
 	for _, mode := range []string{"timeout", "close", "terminal", "external", "receipt_overflow", "escalation_overflow"} {
 		t.Run(mode, func(t *testing.T) {
 			clock := newCoordinatorClock()
@@ -492,6 +505,8 @@ func (h *Collaboration) controlCancelForLivenessTest(id string) {
 }
 
 func TestWorkLivenessDisabledAndAdmissionBound(t *testing.T) {
+	t.Parallel()
+
 	for _, o := range []*WorkLivenessOptions{nil, {Disabled: true}} {
 		h := newCollaborationTest(t, CollaborationOptions{WorkLiveness: o})
 		if h.Snapshot().Delivery.Configured || h.WorkPingReceipts() != nil || h.WorkEscalations() != nil {
@@ -511,6 +526,8 @@ func TestWorkLivenessDisabledAndAdmissionBound(t *testing.T) {
 }
 
 func TestWorkLivenessOverlappingWorkIdentityAndPartialSettlement(t *testing.T) {
+	t.Parallel()
+
 	clock := newCoordinatorClock()
 	sessions := make(chan collaborationToolSession, 16)
 	b := backendFunc(func(ctx context.Context, r Request, emit func(Event)) (Response, error) {
@@ -597,6 +614,8 @@ func TestWorkLivenessOverlappingWorkIdentityAndPartialSettlement(t *testing.T) {
 }
 
 func TestWorkLivenessGuardPermitDoesNotInventAcceptedTask(t *testing.T) {
+	t.Parallel()
+
 	clock := newCoordinatorClock()
 	f := newAssignedFixture(t, false, 2, rejectWorkPolicy, func(o *CollaborationOptions) { o.WorkLiveness = livenessOptions(clock) })
 	_ = f.start(t, "work", false)
@@ -641,6 +660,8 @@ func TestWorkLivenessGuardPermitDoesNotInventAcceptedTask(t *testing.T) {
 }
 
 func TestWorkLivenessHostTerminalAndInputClosure(t *testing.T) {
+	t.Parallel()
+
 	for _, terminalPolicy := range []bool{false, true} {
 		t.Run(map[bool]string{false: "closed_input_drains", true: "host_terminal"}[terminalPolicy], func(t *testing.T) {
 			clock := newCoordinatorClock()
@@ -684,6 +705,8 @@ func TestWorkLivenessHostTerminalAndInputClosure(t *testing.T) {
 }
 
 func TestWorkLivenessReplacementKeepsHistoricalInstance(t *testing.T) {
+	t.Parallel()
+
 	clock := newCoordinatorClock()
 	f := newAssignedFixture(t, false, 2, rejectWorkPolicy, func(o *CollaborationOptions) { o.WorkLiveness = livenessOptions(clock) })
 	ss := f.start(t, "old", false)

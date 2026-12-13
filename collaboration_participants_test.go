@@ -177,6 +177,8 @@ func accessEffect(f *participantFixture, target, operation, resource string) Coo
 }
 
 func TestParticipantVisibilityAndAtomicConcurrentPatches(t *testing.T) {
+	t.Parallel()
+
 	for _, prebound := range []bool{false, true} {
 		t.Run(fmt.Sprint(prebound), func(t *testing.T) {
 			policy := ParticipantOptions{MetadataVisibility: map[string]ParticipantVisibility{"public": {Participants: true, Coordinator: true}, "mine": {Self: true}, "team": {Groups: []string{"reviewers"}}, "coordinator": {Coordinator: true}}, GroupVisibility: map[string]ParticipantVisibility{"reviewers": {Coordinator: true, Aliases: []string{"b"}}}}
@@ -313,6 +315,8 @@ func TestParticipantVisibilityAndAtomicConcurrentPatches(t *testing.T) {
 }
 
 func TestParticipantRestrictedSelfUpdateBoundaries(t *testing.T) {
+	t.Parallel()
+
 	f := newParticipantFixture(t, false, ParticipantOptions{MetadataVisibility: map[string]ParticipantVisibility{"status": {Self: true}}, SelfUpdates: map[string]RestrictedSelfUpdatePolicy{"a": {Keys: []string{"status"}, AllowDelete: true, MaxValueBytes: 16, MaxUses: 2, MaxLifetime: time.Second}}}, nil)
 	a := f.start(t, "self", "a")
 	call := func(key, permit string, e CoordinatorEffects) (any, error) {
@@ -373,6 +377,8 @@ func TestParticipantRestrictedSelfUpdateBoundaries(t *testing.T) {
 }
 
 func TestParticipantScopedHostEnforcementAndRevocation(t *testing.T) {
+	t.Parallel()
+
 	for _, prebound := range []bool{false, true} {
 		t.Run(fmt.Sprint(prebound), func(t *testing.T) {
 			var calls atomic.Int32
@@ -455,6 +461,8 @@ func TestParticipantScopedHostEnforcementAndRevocation(t *testing.T) {
 }
 
 func TestParticipantGrantDenialExpiryStaleAndReplacement(t *testing.T) {
+	t.Parallel()
+
 	for _, mode := range []string{"denied", "missing", "expired", "stale", "replacement", "wrong-resource", "cancel"} {
 		t.Run(mode, func(t *testing.T) {
 			entered := make(chan struct{}, 1)
@@ -530,6 +538,8 @@ func TestParticipantGrantDenialExpiryStaleAndReplacement(t *testing.T) {
 }
 
 func TestParticipantGrantExpiryAndDelayedSideEffectBoundary(t *testing.T) {
+	t.Parallel()
+
 	entered := make(chan context.Context, 1)
 	release := make(chan struct{})
 	var once sync.Once
@@ -577,6 +587,8 @@ func TestParticipantGrantExpiryAndDelayedSideEffectBoundary(t *testing.T) {
 }
 
 func TestParticipantPermitExpiryPolicyRevocationAndHistoryBounds(t *testing.T) {
+	t.Parallel()
+
 	for _, mode := range []string{"expiry", "policy", "grant", "close", "history", "view"} {
 		t.Run(mode, func(t *testing.T) {
 			policy := ParticipantOptions{SelfUpdates: map[string]RestrictedSelfUpdatePolicy{"a": {Keys: []string{"status"}, MaxUses: 3, MaxValueBytes: 16, MaxLifetime: time.Second}}}
@@ -639,6 +651,8 @@ func TestParticipantPermitExpiryPolicyRevocationAndHistoryBounds(t *testing.T) {
 }
 
 func TestParticipantStrictInputsAndExactNativeOrigin(t *testing.T) {
+	t.Parallel()
+
 	f := newParticipantFixture(t, false, ParticipantOptions{}, nil)
 	a := f.start(t, "origin", "a")
 	var tool Tool
@@ -675,6 +689,8 @@ func TestParticipantStrictInputsAndExactNativeOrigin(t *testing.T) {
 }
 
 func TestParticipantApprovedGroupRoutingAndHiddenHistory(t *testing.T) {
+	t.Parallel()
+
 	f := newParticipantFixture(t, false, ParticipantOptions{GroupVisibility: map[string]ParticipantVisibility{"team": {Self: true}}}, nil)
 	a := f.start(t, "group-a", "a")
 	b := f.start(t, "group-b", "b")
@@ -736,6 +752,8 @@ func (e participantReentrantError) Is(error) bool {
 	return false
 }
 func TestParticipantHostErrorMethodsStayOutsideLocks(t *testing.T) {
+	t.Parallel()
+
 	observed := make(chan struct{}, 1)
 	var f *participantFixture
 	op := scopedTestOperation(t, func(context.Context, CollaborationInvocation, json.RawMessage) (any, error) { return nil, nil })
@@ -756,6 +774,8 @@ func TestParticipantHostErrorMethodsStayOutsideLocks(t *testing.T) {
 }
 
 func TestParticipantScopedGrantAndRoutingCommitTogether(t *testing.T) {
+	t.Parallel()
+
 	op := scopedTestOperation(t, func(ctx context.Context, _ CollaborationInvocation, _ json.RawMessage) (any, error) {
 		if err := CheckCollaborationAccess(ctx); err != nil {
 			return nil, err
@@ -835,6 +855,8 @@ func participantSchemaChange(before, after map[string]map[string]any) error {
 	return nil
 }
 func TestParticipantSchemaAssertionDetectsCurrentMutation(t *testing.T) {
+	t.Parallel()
+
 	for _, prebound := range []bool{false, true} {
 		t.Run(fmt.Sprint(prebound), func(t *testing.T) {
 			op := scopedTestOperation(t, func(context.Context, CollaborationInvocation, json.RawMessage) (any, error) { return nil, nil })
@@ -880,6 +902,8 @@ func TestParticipantSchemaAssertionDetectsCurrentMutation(t *testing.T) {
 	}
 }
 func TestParticipantProducerJoinIsBounded(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	results := make(chan error, 2)

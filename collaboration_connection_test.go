@@ -91,6 +91,8 @@ func connectionArtifactReview(t *testing.T, f *assignedFixture, s map[string]col
 	return artifact, collabReceive(t, f.h.CoordinatorRequests())
 }
 func TestConnectionCausalRepairBothOrdersAndSealing(t *testing.T) {
+	t.Parallel()
+
 	for _, prebound := range []bool{false, true} {
 		for _, bounded := range []bool{false, true} {
 			t.Run(fmt.Sprint(prebound, "/", bounded), func(t *testing.T) {
@@ -197,6 +199,8 @@ func TestConnectionCausalRepairBothOrdersAndSealing(t *testing.T) {
 	}
 }
 func TestConnectionRevisionBoundaryAndHostAcceptance(t *testing.T) {
+	t.Parallel()
+
 	for _, cap := range []int{0, 1} {
 		for _, mode := range []string{"cancel", "await_policy"} {
 			t.Run(fmt.Sprint(cap, "/", mode), func(t *testing.T) {
@@ -261,6 +265,8 @@ func TestConnectionRevisionBoundaryAndHostAcceptance(t *testing.T) {
 	}
 }
 func TestConnectionProfileAndRecipeBypass(t *testing.T) {
+	t.Parallel()
+
 	f := connectionFixture(t, false, false, 2, nil)
 	if err := f.h.Attach("third", f.agents[0]); !errors.Is(err, ErrConnectionConfiguration) {
 		t.Fatal(err)
@@ -292,6 +298,8 @@ func TestConnectionProfileAndRecipeBypass(t *testing.T) {
 }
 
 func TestConnectionPolicyRejectsSupersededEvidence(t *testing.T) {
+	t.Parallel()
+
 	entered := make(chan AssignedWorkSnapshot, 1)
 	release := make(chan struct{})
 	f := connectionFixture(t, false, false, 2, func(o *CollaborationOptions) {
@@ -330,12 +338,18 @@ func TestConnectionPolicyRejectsSupersededEvidence(t *testing.T) {
 }
 
 func TestConnectionSupervisorRecipeAtConcurrencyOne(t *testing.T) {
+	t.Parallel()
+
 	runConnectionSupervisorRecipe(t, false, false)
 }
 func TestConnectionSupervisorHostAcceptance(t *testing.T) {
+	t.Parallel()
+
 	runConnectionSupervisorRecipe(t, false, true)
 }
 func TestConnectionSupervisorWithOwnership(t *testing.T) {
+	t.Parallel()
+
 	runConnectionSupervisorRecipe(t, true, true)
 }
 func runConnectionSupervisorRecipe(t *testing.T, ownership, accept bool) {
@@ -367,6 +381,20 @@ func runConnectionSupervisorRecipe(t *testing.T, ownership, accept bool) {
 					for _, a := range w.assigned.assignments {
 						if a.row.Outcome == nil {
 							ready = false
+						}
+					}
+				}
+				// Native settlement wakes peer delivery recorders. Their retained
+				// outcomes must also settle before the supervisor freezes its view.
+				if ready {
+					for _, route := range f.h.peers.routes {
+						if route.work != w {
+							continue
+						}
+						for _, delivery := range route.deliveries {
+							if !delivery.terminal {
+								ready = false
+							}
 						}
 					}
 				}
@@ -521,6 +549,8 @@ func runConnectionSupervisorRecipe(t *testing.T, ownership, accept bool) {
 }
 
 func TestConnectionRepeatedRoots(t *testing.T) {
+	t.Parallel()
+
 	f := connectionFixture(t, false, false, 2, func(o *CollaborationOptions) {
 		o.AssignedWork.StatusPolicy = acceptWorkPolicy
 		o.Delivery = &WorkDeliveryOptions{MaxActive: 2}

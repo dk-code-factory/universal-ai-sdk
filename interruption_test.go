@@ -100,6 +100,8 @@ func interruptTestTeam(t *testing.T, b Backend, tools []Tool) (*Orchestrator, *A
 	return team, a, ctx
 }
 func TestInterruptWaitsForOriginalRunAndKeepsAccounting(t *testing.T) {
+	t.Parallel()
+
 	b := newInterruptBackend()
 	gate := make(chan struct{})
 	b.returnGate = gate
@@ -151,6 +153,8 @@ func TestInterruptWaitsForOriginalRunAndKeepsAccounting(t *testing.T) {
 	}
 }
 func TestInterruptCapabilityGatesLeaveTurnUntouched(t *testing.T) {
+	t.Parallel()
+
 	for _, tc := range []struct {
 		name      string
 		support   Support
@@ -204,6 +208,8 @@ func TestInterruptCapabilityGatesLeaveTurnUntouched(t *testing.T) {
 	}
 }
 func TestInterruptInvalidOrUncertainReceiptNeverResumes(t *testing.T) {
+	t.Parallel()
+
 	for _, mode := range []string{"wrong-task", "ack-only", "timeout", "bare-interrupted"} {
 		t.Run(mode, func(t *testing.T) {
 			b := newInterruptBackend()
@@ -259,6 +265,8 @@ func TestInterruptInvalidOrUncertainReceiptNeverResumes(t *testing.T) {
 	}
 }
 func TestInterruptDuplicateCloseAndContextRaces(t *testing.T) {
+	t.Parallel()
+
 	b := newInterruptBackend()
 	b.control = func(ctx context.Context, r InterruptRequest, s *interruptSession) (InterruptResult, error) {
 		<-s.ctx.Done()
@@ -299,6 +307,8 @@ func TestInterruptDuplicateCloseAndContextRaces(t *testing.T) {
 	}
 }
 func TestCollaborationInterruptOwnedQueuedAndBorrowedReuse(t *testing.T) {
+	t.Parallel()
+
 	b := newInterruptBackend()
 	bridge := mustBridge(t, testOperation(func(context.Context, CollaborationInvocation, json.RawMessage) (any, error) { return nil, nil }))
 	_, a, ctx := interruptTestTeam(t, b, []Tool{bridge.Tool()})
@@ -380,6 +390,8 @@ func TestCollaborationInterruptOwnedQueuedAndBorrowedReuse(t *testing.T) {
 }
 
 func TestCollaborationHardStopRetainsPartialAccountingAndAgentOwner(t *testing.T) {
+	t.Parallel()
+
 	b := newInterruptBackend()
 	bridge := mustBridge(t, testOperation(func(context.Context, CollaborationInvocation, json.RawMessage) (any, error) { return nil, nil }))
 	_, a, ctx := interruptTestTeam(t, b, []Tool{bridge.Tool()})
@@ -430,6 +442,8 @@ func TestCollaborationHardStopRetainsPartialAccountingAndAgentOwner(t *testing.T
 }
 
 func TestInterruptControlWaitReleasesExecutionCapacity(t *testing.T) {
+	t.Parallel()
+
 	b := newInterruptBackend()
 	release := make(chan struct{})
 	b.control = func(ctx context.Context, r InterruptRequest, s *interruptSession) (InterruptResult, error) {
@@ -478,6 +492,8 @@ func TestInterruptControlWaitReleasesExecutionCapacity(t *testing.T) {
 }
 
 func TestCollaborationInterruptKeepsApprovedPeerTurnsDistinct(t *testing.T) {
+	t.Parallel()
+
 	b := newInterruptBackend()
 	f := newPeerFixture(t, 1, nil, false, func(chan<- collaborationToolSession) Backend { return b })
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)

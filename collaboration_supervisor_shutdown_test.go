@@ -9,6 +9,8 @@ import (
 )
 
 func TestSupervisorShutdownDrainPreservesQueuedRequestCause(t *testing.T) {
+	t.Parallel()
+
 	for _, cause := range []string{"deadline", "custom"} {
 		for _, shutdown := range []string{"close", "parent-cancel", "external-close"} {
 			t.Run(cause+"/"+shutdown, func(t *testing.T) {

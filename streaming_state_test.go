@@ -93,6 +93,8 @@ func fixtureClaudeCompletedBlocks(full bool, session string, indexed bool, send 
 }
 
 func TestClaudeCompletedBlocksRetained(t *testing.T) {
+	t.Parallel()
+
 	for _, enabled := range []bool{false, true} {
 		for _, mode := range []string{"singleton", "full"} {
 			t.Run(strconv.FormatBool(enabled)+"/"+mode, func(t *testing.T) {
@@ -130,6 +132,8 @@ func TestClaudeCompletedBlocksRetained(t *testing.T) {
 }
 
 func TestClaudeCompletedBlockSnapshots(t *testing.T) {
+	t.Parallel()
+
 	for _, indexed := range []bool{false, true} {
 		t.Run(strconv.FormatBool(indexed), func(t *testing.T) {
 			var events []Event
@@ -183,6 +187,8 @@ func TestClaudeCompletedBlockSnapshots(t *testing.T) {
 }
 
 func TestClaudeDefaultCompletedBlocksOnCancel(t *testing.T) {
+	t.Parallel()
+
 	rt := fixtureRuntime(t, Claude, "FIXTURE_EXPECT_PARTIAL=0")
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -242,6 +248,8 @@ func TestClaudeDefaultCompletedBlocksOnCancel(t *testing.T) {
 }
 
 func TestACPProgressRetainsOmittedStatus(t *testing.T) {
+	t.Parallel()
+
 	var mu sync.Mutex
 	var events []Event
 	team := streamingTeam(t, Antigravity, true, func(e Event) { mu.Lock(); events = append(events, e); mu.Unlock() })

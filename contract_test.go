@@ -13,6 +13,8 @@ import (
 // Optional no-model checks against unmodified pinned applications. These do not
 // log in, load existing conversations, or send user prompts.
 func TestOfficialNativeInitializers(t *testing.T) {
+	t.Parallel()
+
 	for _, p := range []Provider{Codex, Claude, Antigravity} {
 		t.Run(string(p), func(t *testing.T) {
 			path := os.Getenv("UNIVERSAL_CONTRACT_" + strings.ToUpper(string(p)))

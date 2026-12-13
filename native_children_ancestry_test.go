@@ -31,6 +31,8 @@ func assertNativeChildAncestryAcyclic(t *testing.T, rows []NativeChild) {
 // These conflicting synthetic observations challenge defensive normalization;
 // they do not assert that the pinned ordinary producers normally emit cycles.
 func TestNativeChildContradictoryAncestryNeverPublishesCycle(t *testing.T) {
+	t.Parallel()
+
 	tests := []struct {
 		name             string
 		edges            [][2]string
@@ -83,6 +85,8 @@ func TestNativeChildContradictoryAncestryNeverPublishesCycle(t *testing.T) {
 }
 
 func TestNativeChildDeferredAncestryCanRecoverWithoutCycle(t *testing.T) {
+	t.Parallel()
+
 	r := parserRouter(Codex)
 	for _, link := range [][2]string{{"C", "B"}, {"B", "A"}, {"A", "private-root"}} {
 		body, _ := json.Marshal(map[string]any{"thread": map[string]any{"id": link[0], "parentThreadId": link[1]}})

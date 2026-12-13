@@ -131,6 +131,8 @@ func attachTest(t *testing.T, h *Collaboration, alias string, a *Agent) {
 	}
 }
 func TestCollaborationDrainCorrelationAndSnapshot(t *testing.T) {
+	t.Parallel()
+
 	var running, max atomic.Int32
 	backend := backendFunc(func(ctx context.Context, r Request, emit func(Event)) (Response, error) {
 		n := running.Add(1)
@@ -233,6 +235,8 @@ func TestCollaborationDrainCorrelationAndSnapshot(t *testing.T) {
 	}
 }
 func TestCollaborationAdmissionBoundsAndControls(t *testing.T) {
+	t.Parallel()
+
 	started := make(chan struct{}, 1)
 	o, a := collaborationFixture(t, backendFunc(func(ctx context.Context, r Request, _ func(Event)) (Response, error) {
 		started <- struct{}{}
@@ -273,6 +277,8 @@ func TestCollaborationAdmissionBoundsAndControls(t *testing.T) {
 	}
 }
 func TestCollaborationOutputOverflowRecovery(t *testing.T) {
+	t.Parallel()
+
 	for _, output := range []string{"admission", "outcome", "event"} {
 		t.Run(output, func(t *testing.T) {
 			started := make(chan struct{}, 4)
@@ -328,6 +334,8 @@ func TestCollaborationOutputOverflowRecovery(t *testing.T) {
 	}
 }
 func TestCollaborationExclusiveLeaseAndDetach(t *testing.T) {
+	t.Parallel()
+
 	_, a := collaborationFixture(t, backendFunc(func(ctx context.Context, r Request, _ func(Event)) (Response, error) {
 		return Response{Text: r.Prompt, Accounting: testAccounting()}, nil
 	}))
@@ -387,6 +395,8 @@ func TestCollaborationExclusiveLeaseAndDetach(t *testing.T) {
 	}
 }
 func TestCollaborationExternalCloseAndShutdownRunning(t *testing.T) {
+	t.Parallel()
+
 	for _, mode := range []string{"external", "shutdown"} {
 		t.Run(mode, func(t *testing.T) {
 			started := make(chan struct{}, 1)
@@ -423,6 +433,8 @@ func TestCollaborationExternalCloseAndShutdownRunning(t *testing.T) {
 	}
 }
 func TestCollaborationCloseAdmissionCancellationRaces(t *testing.T) {
+	t.Parallel()
+
 	for iteration := 0; iteration < 30; iteration++ {
 		o, a := collaborationFixture(t, backendFunc(func(ctx context.Context, r Request, _ func(Event)) (Response, error) {
 			select {
@@ -479,6 +491,8 @@ func TestCollaborationCloseAdmissionCancellationRaces(t *testing.T) {
 	}
 }
 func TestCollaborationNilClosedInputsAndTimeout(t *testing.T) {
+	t.Parallel()
+
 	closedWork := make(chan Work)
 	close(closedWork)
 	closedControl := make(chan CollaborationControl)
@@ -518,6 +532,8 @@ func TestCollaborationNilClosedInputsAndTimeout(t *testing.T) {
 }
 
 func TestCollaborationTimeoutWhileWaitingForOnlySlot(t *testing.T) {
+	t.Parallel()
+
 	started := make(chan string, 2)
 	release := make(chan struct{})
 	_, a := collaborationFixture(t, backendFunc(func(ctx context.Context, r Request, _ func(Event)) (Response, error) {
@@ -563,6 +579,8 @@ func TestCollaborationTimeoutWhileWaitingForOnlySlot(t *testing.T) {
 }
 
 func TestCollaborationAttachBusyAndCancelOnQueueBoundary(t *testing.T) {
+	t.Parallel()
+
 	var handle *Collaboration
 	workCtx, cancelWork := context.WithCancel(context.Background())
 	defer cancelWork()
@@ -633,6 +651,8 @@ func TestCollaborationAttachBusyAndCancelOnQueueBoundary(t *testing.T) {
 }
 
 func TestCollaborationInvalidConfigurationAndParticipantBounds(t *testing.T) {
+	t.Parallel()
+
 	if _, err := NewCollaboration(nil, CollaborationOptions{}); err == nil {
 		t.Fatal("nil context accepted")
 	}
@@ -670,6 +690,8 @@ func TestCollaborationInvalidConfigurationAndParticipantBounds(t *testing.T) {
 }
 
 func TestCollaborationDetachRacesUnrelatedSubmission(t *testing.T) {
+	t.Parallel()
+
 	_, a := collaborationFixture(t, backendFunc(func(ctx context.Context, r Request, _ func(Event)) (Response, error) {
 		return Response{Text: r.Prompt, Accounting: testAccounting()}, nil
 	}))
@@ -707,6 +729,8 @@ func TestCollaborationDetachRacesUnrelatedSubmission(t *testing.T) {
 }
 
 func TestCollaborationAliasAcrossReplacement(t *testing.T) {
+	t.Parallel()
+
 	o, first := collaborationFixture(t, backendFunc(func(ctx context.Context, r Request, _ func(Event)) (Response, error) {
 		return Response{Text: r.Prompt, Accounting: testAccounting()}, nil
 	}))
@@ -744,6 +768,8 @@ func TestCollaborationAliasAcrossReplacement(t *testing.T) {
 }
 
 func TestCollaborationSameAgentQueuedDeadlineReleasesCapacity(t *testing.T) {
+	t.Parallel()
+
 	started := make(chan string, 4)
 	release := make(chan struct{})
 	var releaseOnce sync.Once
@@ -860,6 +886,8 @@ func TestCollaborationSameAgentQueuedDeadlineReleasesCapacity(t *testing.T) {
 }
 
 func TestCollaborationRunningDeadlinePreservesSettlement(t *testing.T) {
+	t.Parallel()
+
 	started, cancelled := make(chan struct{}), make(chan struct{})
 	release := make(chan struct{})
 	var releaseOnce sync.Once
@@ -895,6 +923,8 @@ func TestCollaborationRunningDeadlinePreservesSettlement(t *testing.T) {
 }
 
 func TestCollaborationOverflowCancelsRunningAndQueued(t *testing.T) {
+	t.Parallel()
+
 	for _, output := range []string{"admission", "outcome", "event"} {
 		t.Run(output, func(t *testing.T) {
 			entered := make(chan struct{})
@@ -1019,6 +1049,8 @@ func TestCollaborationOverflowCancelsRunningAndQueued(t *testing.T) {
 }
 
 func TestCollaborationAgentCloseWaitsForRetiredAccounting(t *testing.T) {
+	t.Parallel()
+
 	entered, retiring, backendClosed := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	release := make(chan struct{})
 	var releaseOnce sync.Once
@@ -1068,6 +1100,8 @@ func TestCollaborationAgentCloseWaitsForRetiredAccounting(t *testing.T) {
 }
 
 func TestCollaborationQueuedCancellationWaitsForAcceptanceCallback(t *testing.T) {
+	t.Parallel()
+
 	entered, queued := make(chan struct{}), make(chan struct{})
 	release := make(chan struct{})
 	var releaseOnce sync.Once
@@ -1124,6 +1158,8 @@ func TestCollaborationQueuedCancellationWaitsForAcceptanceCallback(t *testing.T)
 }
 
 func TestCollaborationCancelledQueueDequeueRaces(t *testing.T) {
+	t.Parallel()
+
 	for i := 0; i < 40; i++ {
 		started := make(chan struct{})
 		release := make(chan struct{})
@@ -1179,6 +1215,8 @@ func TestCollaborationCancelledQueueDequeueRaces(t *testing.T) {
 }
 
 func TestCollaborationAdmissionRacesIdleDetach(t *testing.T) {
+	t.Parallel()
+
 	for iteration := 0; iteration < 40; iteration++ {
 		started, cancelled := make(chan struct{}, 1), make(chan struct{}, 1)
 		release := make(chan struct{})

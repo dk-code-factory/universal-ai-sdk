@@ -59,6 +59,8 @@ func assertNoOwnershipSession(t *testing.T, f *assignedFixture) {
 }
 
 func TestWorkOwnershipConcurrentClaimsAndRetainedRetry(t *testing.T) {
+	t.Parallel()
+
 	for _, prebound := range []bool{false, true} {
 		t.Run(fmt.Sprint(prebound), func(t *testing.T) {
 			f := newAssignedFixture(t, prebound, 1, rejectWorkPolicy, ownershipOptions)
@@ -125,6 +127,8 @@ func TestWorkOwnershipConcurrentClaimsAndRetainedRetry(t *testing.T) {
 	}
 }
 func TestWorkOwnershipUnownedCancellationAndAdmissionRollback(t *testing.T) {
+	t.Parallel()
+
 	f := newAssignedFixture(t, false, 1, rejectWorkPolicy, ownershipOptions)
 	w := ownershipWork("unowned", "")
 	w.Assignments[0].Claimable = true
@@ -149,6 +153,8 @@ func TestWorkOwnershipUnownedCancellationAndAdmissionRollback(t *testing.T) {
 	assertNoOwnershipSession(t, f)
 }
 func TestWorkDependenciesPublicCyclesFIFOAndPhysicalSettlement(t *testing.T) {
+	t.Parallel()
+
 	for _, prebound := range []bool{false, true} {
 		t.Run(fmt.Sprint(prebound), func(t *testing.T) {
 			release := make(chan struct{})
@@ -228,6 +234,8 @@ func TestWorkDependenciesPublicCyclesFIFOAndPhysicalSettlement(t *testing.T) {
 	}
 }
 func TestWorkDependenciesConditionsFailureCancellationAndMissingDeadline(t *testing.T) {
+	t.Parallel()
+
 	for _, status := range []WorkStatus{WorkFailed, WorkCancelled} {
 		for _, satisfy := range []bool{false, true} {
 			t.Run(fmt.Sprint(status, satisfy), func(t *testing.T) {
@@ -293,6 +301,8 @@ func TestWorkDependenciesConditionsFailureCancellationAndMissingDeadline(t *test
 }
 
 func TestWorkOwnershipQueuedInvalidationAndHistoricalReports(t *testing.T) {
+	t.Parallel()
+
 	for _, limits := range []bool{false, true} {
 		t.Run(fmt.Sprint(limits), func(t *testing.T) {
 			f := newAssignedFixture(t, false, 2, rejectWorkPolicy, func(o *CollaborationOptions) {
@@ -338,6 +348,8 @@ func TestWorkOwnershipQueuedInvalidationAndHistoricalReports(t *testing.T) {
 	}
 }
 func TestWorkOwnershipRunningUncertaintyExactReconciliationAndNoReplay(t *testing.T) {
+	t.Parallel()
+
 	for _, prebound := range []bool{false, true} {
 		t.Run(fmt.Sprint(prebound), func(t *testing.T) {
 			release := make(chan struct{})
@@ -427,6 +439,8 @@ func TestWorkOwnershipRunningUncertaintyExactReconciliationAndNoReplay(t *testin
 }
 
 func TestWorkOwnershipStaleFullReadSetAndCooperativeShutdown(t *testing.T) {
+	t.Parallel()
+
 	for _, change := range []string{"work", "graph", "grant", "policy", "membership"} {
 		t.Run(change, func(t *testing.T) {
 			entered, release := make(chan struct{}), make(chan struct{})
@@ -527,6 +541,8 @@ func TestWorkOwnershipStaleFullReadSetAndCooperativeShutdown(t *testing.T) {
 }
 
 func TestWorkOwnershipMixedC3Atomicity(t *testing.T) {
+	t.Parallel()
+
 	for _, prebound := range []bool{false, true} {
 		t.Run(fmt.Sprint(prebound), func(t *testing.T) {
 			f := newAssignedFixture(t, prebound, 2, rejectWorkPolicy, func(o *CollaborationOptions) {
@@ -606,6 +622,8 @@ func waitOwnershipSignal(t *testing.T, ch <-chan struct{}) {
 }
 
 func TestWorkOwnershipFinalPermissionInvalidationBothFeatureOrders(t *testing.T) {
+	t.Parallel()
+
 	for _, features := range []bool{false, true} {
 		t.Run(fmt.Sprint(features), func(t *testing.T) {
 			clock := manualClockForTest(t, time.Now())
@@ -682,6 +700,8 @@ func TestWorkOwnershipFinalPermissionInvalidationBothFeatureOrders(t *testing.T)
 }
 
 func TestWorkOwnershipLimitsAndOriginalDeadlineSurviveEpoch(t *testing.T) {
+	t.Parallel()
+
 	clock := manualClockForTest(t, time.Now())
 	f := newAssignedFixture(t, false, 1, rejectWorkPolicy, func(o *CollaborationOptions) {
 		ownershipOptions(o)
@@ -713,6 +733,8 @@ func TestWorkOwnershipLimitsAndOriginalDeadlineSurviveEpoch(t *testing.T) {
 }
 
 func TestWorkOwnershipScopedEffectRetainsRealCallbackAndNoReplay(t *testing.T) {
+	t.Parallel()
+
 	for _, prebound := range []bool{false, true} {
 		t.Run(fmt.Sprint(prebound), func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -871,6 +893,8 @@ func TestWorkOwnershipScopedEffectRetainsRealCallbackAndNoReplay(t *testing.T) {
 }
 
 func TestWorkOwnershipPeerUnclaimedInvalidationAndClaimedRetention(t *testing.T) {
+	t.Parallel()
+
 	for _, claimFirst := range []bool{false, true} {
 		t.Run(fmt.Sprint(claimFirst), func(t *testing.T) {
 			f := newAssignedFixture(t, false, 3, rejectWorkPolicy, func(o *CollaborationOptions) { ownershipOptions(o); o.Peers = &PeerOptions{} })
@@ -930,6 +954,8 @@ func TestWorkOwnershipPeerUnclaimedInvalidationAndClaimedRetention(t *testing.T)
 }
 
 func TestWorkOwnershipLivenessRetiresLogicalAndPreservesLifetimeBudget(t *testing.T) {
+	t.Parallel()
+
 	clock := manualClockForTest(t, time.Now())
 	f := newAssignedFixture(t, false, 2, rejectWorkPolicy, func(o *CollaborationOptions) {
 		ownershipOptions(o)
@@ -986,6 +1012,8 @@ func TestWorkOwnershipLivenessRetiresLogicalAndPreservesLifetimeBudget(t *testin
 }
 
 func TestWorkOwnershipBoundsCopiesAndUnresolvedShutdown(t *testing.T) {
+	t.Parallel()
+
 	f := newAssignedFixture(t, false, 1, rejectWorkPolicy, func(o *CollaborationOptions) { ownershipOptions(o); o.WorkOwnership.MaxEdges = 1 })
 	d := ownershipWork("dependent", "a")
 	d.Dependencies = []WorkDependency{{Prerequisite: "forward"}}
@@ -1024,6 +1052,8 @@ func TestWorkOwnershipBoundsCopiesAndUnresolvedShutdown(t *testing.T) {
 }
 
 func TestWorkOwnershipActivatedDependenciesRejectWithSpareCapacity(t *testing.T) {
+	t.Parallel()
+
 	for _, prebound := range []bool{false, true} {
 		t.Run(fmt.Sprint(prebound), func(t *testing.T) {
 			f := newAssignedFixture(t, prebound, 1, rejectWorkPolicy, func(o *CollaborationOptions) {
@@ -1053,6 +1083,8 @@ func TestWorkOwnershipActivatedDependenciesRejectWithSpareCapacity(t *testing.T)
 }
 
 func TestWorkOwnershipAcceptedQueuedRetainsOriginalAttemptAndActualSettlement(t *testing.T) {
+	t.Parallel()
+
 	f := newAssignedFixture(t, false, 1, rejectWorkPolicy, func(o *CollaborationOptions) {
 		ownershipOptions(o)
 		o.Limits = &CollaborationLimits{MaxNativeAttempts: 2}
@@ -1104,6 +1136,8 @@ func TestWorkOwnershipAcceptedQueuedRetainsOriginalAttemptAndActualSettlement(t 
 }
 
 func TestWorkOwnershipRetiredPolicyAndC3ValidationKeepPhysicalObligations(t *testing.T) {
+	t.Parallel()
+
 	t.Run("old-status-policy", func(t *testing.T) {
 		entered, release := make(chan struct{}), make(chan struct{})
 		var once sync.Once
@@ -1186,6 +1220,8 @@ func TestWorkOwnershipRetiredPolicyAndC3ValidationKeepPhysicalObligations(t *tes
 	})
 }
 func TestWorkOwnershipHistoryOverflowCancelsAndRetainsReservedResult(t *testing.T) {
+	t.Parallel()
+
 	entered := make(chan struct{})
 	f := newAssignedFixture(t, false, 1, rejectWorkPolicy, func(o *CollaborationOptions) {
 		ownershipOptions(o)
@@ -1224,6 +1260,8 @@ func TestWorkOwnershipHistoryOverflowCancelsAndRetainsReservedResult(t *testing.
 	}
 }
 func TestWorkOwnershipExternalOldClosePreservesNewSlotAndBorrowedAgent(t *testing.T) {
+	t.Parallel()
+
 	f := newAssignedFixture(t, false, 2, rejectWorkPolicy, ownershipOptions)
 	admitOwnershipWork(t, f, ownershipWork("external-old", "a"))
 	old := collabReceive(t, f.sessions)
@@ -1259,6 +1297,8 @@ func TestWorkOwnershipExternalOldClosePreservesNewSlotAndBorrowedAgent(t *testin
 }
 
 func TestWorkOwnershipAcceptedBeforeHandlePublicationKeepsPhysicalIdentity(t *testing.T) {
+	t.Parallel()
+
 	entered, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
 	f := newAssignedFixture(t, false, 1, rejectWorkPolicy, func(o *CollaborationOptions) {
@@ -1321,6 +1361,8 @@ func (c ownershipReentrantContext) Done() <-chan struct{} {
 }
 func (c ownershipReentrantContext) Err() error { _ = c.h.Snapshot(); return c.Context.Err() }
 func TestWorkOwnershipCallerContextOutsideLocksAndCanonicalValidationDeadline(t *testing.T) {
+	t.Parallel()
+
 	t.Run("reentrant-context", func(t *testing.T) {
 		f := newAssignedFixture(t, false, 1, rejectWorkPolicy, ownershipOptions)
 		w := ownershipWork("reentrant", "")

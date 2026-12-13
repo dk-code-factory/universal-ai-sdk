@@ -23,6 +23,8 @@ func deliveryWork(t *testing.T, h *Collaboration, id string) WorkDeliveryRecord 
 	return WorkDeliveryRecord{}
 }
 func TestWorkDeliveryFIFOAdmissionOrderAndPendingCancellation(t *testing.T) {
+	t.Parallel()
+
 	started := make(chan Request, 16)
 	release := make(chan struct{}, 16)
 	o, a := collaborationFixture(t, backendFunc(func(ctx context.Context, r Request, _ func(Event)) (Response, error) {
@@ -100,6 +102,8 @@ func TestWorkDeliveryFIFOAdmissionOrderAndPendingCancellation(t *testing.T) {
 }
 
 func TestWorkDeliveryFIFOHostTerminalAndActualSettlement(t *testing.T) {
+	t.Parallel()
+
 	started := make(chan Request, 8)
 	held := make(chan struct{}, 1)
 	release := make(chan struct{})
@@ -163,6 +167,8 @@ func TestWorkDeliveryFIFOHostTerminalAndActualSettlement(t *testing.T) {
 }
 
 func TestWorkDeliveryOverlapLimitAndFairNativeIntents(t *testing.T) {
+	t.Parallel()
+
 	started := make(chan Request, 16)
 	release := make(chan struct{}, 16)
 	f := newAssignedFixture(t, false, 1, rejectWorkPolicy, func(o *CollaborationOptions) { o.Delivery = &WorkDeliveryOptions{MaxActive: 2} }, backendFunc(func(ctx context.Context, r Request, _ func(Event)) (Response, error) {
@@ -233,6 +239,8 @@ func TestWorkDeliveryOverlapLimitAndFairNativeIntents(t *testing.T) {
 }
 
 func TestWorkDeliveryQueuedAcceptanceBeforeReentrantCallback(t *testing.T) {
+	t.Parallel()
+
 	var h *Collaboration
 	seen := make(chan WorkAnnouncement, 1)
 	_, a := collaborationFixture(t, backendFunc(func(context.Context, Request, func(Event)) (Response, error) {
@@ -258,6 +266,8 @@ func TestWorkDeliveryQueuedAcceptanceBeforeReentrantCallback(t *testing.T) {
 }
 
 func TestWorkDeliveryBoundsAndSequenceExhaustion(t *testing.T) {
+	t.Parallel()
+
 	for _, d := range []WorkDeliveryOptions{{Mode: "invalid"}, {Mode: WorkDeliveryFIFO, MaxActive: 2}, {MaxActive: -1}, {MaxIntents: -1}, {MaxIntentBytes: -1}, {MaxActive: 33}} {
 		if h, err := NewCollaboration(context.Background(), CollaborationOptions{Delivery: &d}); err == nil {
 			_ = h.Close()
@@ -284,6 +294,8 @@ func TestWorkDeliveryBoundsAndSequenceExhaustion(t *testing.T) {
 }
 
 func TestWorkDeliveryExplicitOverlapReportsKeepExactWork(t *testing.T) {
+	t.Parallel()
+
 	for _, prebound := range []bool{false, true} {
 		t.Run(fmt.Sprint(prebound), func(t *testing.T) {
 			f := newAssignedFixture(t, prebound, 1, rejectWorkPolicy, func(o *CollaborationOptions) { o.Delivery = &WorkDeliveryOptions{MaxActive: 2} })
@@ -329,6 +341,8 @@ func TestWorkDeliveryExplicitOverlapReportsKeepExactWork(t *testing.T) {
 }
 
 func TestWorkDeliveryExplicitOverlapPeerFallbackAndRepair(t *testing.T) {
+	t.Parallel()
+
 	var decisions chan CoordinatorDecision
 	f := newAssignedFixture(t, false, 1, rejectWorkPolicy, func(o *CollaborationOptions) {
 		o.Delivery = &WorkDeliveryOptions{}
@@ -389,6 +403,8 @@ func TestWorkDeliveryExplicitOverlapPeerFallbackAndRepair(t *testing.T) {
 }
 
 func TestWorkDeliveryExplicitOverlapInterruptKeepsOriginalTask(t *testing.T) {
+	t.Parallel()
+
 	backend := newInterruptBackend()
 	decisions := make(chan PeerDecision, 4)
 	f := newAssignedFixture(t, false, 2, rejectWorkPolicy, func(o *CollaborationOptions) {
@@ -432,6 +448,8 @@ func TestWorkDeliveryExplicitOverlapInterruptKeepsOriginalTask(t *testing.T) {
 }
 
 func TestWorkDeliveryExplicitReadyCancelAndAcceptedNoModelAccounting(t *testing.T) {
+	t.Parallel()
+
 	var h *Collaboration
 	started := make(chan Request, 4)
 	acceptanceContext, cancelAcceptance := context.WithCancel(context.Background())
@@ -501,6 +519,8 @@ func TestWorkDeliveryExplicitReadyCancelAndAcceptedNoModelAccounting(t *testing.
 }
 
 func TestWorkDeliveryProviderBlockedInstanceDoesNotHoldGlobalSlot(t *testing.T) {
+	t.Parallel()
+
 	started := make(chan Request, 4)
 	release := map[string]chan struct{}{"holding": make(chan struct{}), "blocked": make(chan struct{}), "other": make(chan struct{})}
 	bridge := mustBridge(t, CollaborationPeerOperation())
@@ -563,6 +583,8 @@ func TestWorkDeliveryProviderBlockedInstanceDoesNotHoldGlobalSlot(t *testing.T) 
 }
 
 func TestWorkDeliveryPendingBoundsOverflowAndExternalClosure(t *testing.T) {
+	t.Parallel()
+
 	for _, mode := range []string{"pending-bound", "output-overflow", "external-close", "intent-overflow"} {
 		t.Run(mode, func(t *testing.T) {
 			started := make(chan Request, 2)
@@ -636,6 +658,8 @@ func TestWorkDeliveryPendingBoundsOverflowAndExternalClosure(t *testing.T) {
 }
 
 func TestWorkDeliveryFIFOLegacyRoutingHoldsTokenAfterNativeAnswer(t *testing.T) {
+	t.Parallel()
+
 	sessions := make(chan collaborationToolSession, 8)
 	bridge := mustBridge(t, CollaborationPeerOperation())
 	o, ctx := workloadTeam(t, Options{Concurrency: 1, Agents: map[string]AgentConfig{"same": {Provider: Codex, Tools: []Tool{bridge.Tool()}}}, Backend: toolSessionBackend(sessions)})
@@ -691,6 +715,8 @@ func TestWorkDeliveryFIFOLegacyRoutingHoldsTokenAfterNativeAnswer(t *testing.T) 
 }
 
 func TestWorkDeliveryNilLegacyLargeGoalCompatibility(t *testing.T) {
+	t.Parallel()
+
 	goal := strings.Repeat("x", (16<<20)+1)
 	for _, configured := range []bool{false, true} {
 		t.Run(fmt.Sprint(configured), func(t *testing.T) {
@@ -747,6 +773,8 @@ func TestWorkDeliveryNilLegacyLargeGoalCompatibility(t *testing.T) {
 }
 
 func TestWorkDeliveryLegacyQuotaWhileRoutePending(t *testing.T) {
+	t.Parallel()
+
 	for _, mode := range []string{"nil", "fifo", "overlap"} {
 		t.Run(mode, func(t *testing.T) {
 			sessions := make(chan collaborationToolSession, 8)

@@ -9,6 +9,8 @@ import (
 )
 
 func TestSupervisorDuplicateStatusSuggestionRetainsEveryRequestResult(t *testing.T) {
+	t.Parallel()
+
 	for _, arrival := range []string{"pending", "completed"} {
 		t.Run(arrival, func(t *testing.T) {
 			reports := make(chan WorkReport, 2)

@@ -7,6 +7,8 @@ import (
 )
 
 func TestRoomConcurrentPeerGroupsAndExactWork(t *testing.T) {
+	t.Parallel()
+
 	for _, prebound := range []bool{false, true} {
 		for _, bounded := range []bool{false, true} {
 			t.Run(fmt.Sprint(prebound, "/", bounded), func(t *testing.T) {
@@ -95,6 +97,8 @@ func TestRoomConcurrentPeerGroupsAndExactWork(t *testing.T) {
 }
 
 func TestRoomDelayedDecisionUsesCurrentCommonRevisions(t *testing.T) {
+	t.Parallel()
+
 	for _, change := range []string{"group", "grant", "policy", "membership"} {
 		t.Run(change, func(t *testing.T) {
 			decisions := make(chan CoordinatorDecision, 8)
@@ -143,6 +147,8 @@ func TestRoomDelayedDecisionUsesCurrentCommonRevisions(t *testing.T) {
 }
 
 func TestRoomHostPolicyRejectsThenApprovesCompletion(t *testing.T) {
+	t.Parallel()
+
 	f := roomFixture(t, false, true, 1, func(o *CollaborationOptions) {
 		o.Coordinator.Decisions = make(chan CoordinatorDecision)
 		o.AssignedWork.StatusPolicy = func(_ context.Context, r WorkReport, s AssignedWorkSnapshot) (WorkStatusDecision, error) {

@@ -12,9 +12,18 @@ import (
 
 // Opt-in live checks spend provider quota and use explicitly prepared private
 // authentication. Default go test never installs, logs in, or calls a model.
-func TestLiveCodex(t *testing.T)       { testLiveProvider(t, Codex) }
-func TestLiveClaude(t *testing.T)      { testLiveProvider(t, Claude) }
-func TestLiveAntigravity(t *testing.T) { testLiveProvider(t, Antigravity) }
+func TestLiveCodex(t *testing.T) {
+	t.Parallel()
+	testLiveProvider(t, Codex)
+}
+func TestLiveClaude(t *testing.T) {
+	t.Parallel()
+	testLiveProvider(t, Claude)
+}
+func TestLiveAntigravity(t *testing.T) {
+	t.Parallel()
+	testLiveProvider(t, Antigravity)
+}
 func testLiveProvider(t *testing.T, p Provider) {
 	if os.Getenv("UNIVERSAL_LIVE_"+strings.ToUpper(string(p))) != "1" {
 		t.Skip("opt in with UNIVERSAL_LIVE_<PROVIDER>=1 and UNIVERSAL_LIVE_DIR")

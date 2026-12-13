@@ -27,6 +27,8 @@ func closeChildTeam(t *testing.T, team *Orchestrator, cancel context.CancelFunc)
 }
 
 func TestNativeChildrenCancellationAndProtocolLoss(t *testing.T) {
+	t.Parallel()
+
 	for _, p := range []Provider{Claude, Codex} {
 		for _, mode := range []string{"cancel", "protocol"} {
 			t.Run(string(p)+"/"+mode, func(t *testing.T) {
@@ -142,6 +144,8 @@ func (b *childBackend) push(id string, c NativeChild) {
 }
 
 func TestNativeChildrenIndependentAccountingAndBorrowedDetach(t *testing.T) {
+	t.Parallel()
+
 	b := newChildBackend()
 	o, a := collaborationFixture(t, b)
 	defer runtime.KeepAlive(a)
@@ -193,6 +197,8 @@ func TestNativeChildrenIndependentAccountingAndBorrowedDetach(t *testing.T) {
 	}
 }
 func TestNativeChildrenOverflowRetainsSnapshotAndCancelsCollaboration(t *testing.T) {
+	t.Parallel()
+
 	b := newChildBackend()
 	entered := make(chan struct{})
 	unblock := make(chan struct{})
@@ -239,6 +245,8 @@ func TestNativeChildrenOverflowRetainsSnapshotAndCancelsCollaboration(t *testing
 	collabDone(t, done)
 }
 func TestNativeChildrenUnknownAndUnsupported(t *testing.T) {
+	t.Parallel()
+
 	o, a := collaborationFixture(t, backendFunc(func(context.Context, Request, func(Event)) (Response, error) { return Response{}, nil }))
 	_ = o
 	defer runtime.KeepAlive(a)
@@ -263,6 +271,8 @@ func TestNativeChildrenUnknownAndUnsupported(t *testing.T) {
 	}
 }
 func TestNativeChildFiniteRegistry(t *testing.T) {
+	t.Parallel()
+
 	r := parserRouter(Codex)
 	for i := 0; i < nativeChildLimit; i++ {
 		_, err := r.child(fmt.Sprint(i))
@@ -288,6 +298,8 @@ func TestNativeChildFiniteRegistry(t *testing.T) {
 }
 
 func TestNativeChildRuntimeObserverOverflowRetainsTerminal(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	b := fixtureRuntime(t, Codex)
@@ -337,6 +349,8 @@ func TestNativeChildRuntimeObserverOverflowRetainsTerminal(t *testing.T) {
 }
 
 func TestNativeChildCallbackCanReadSnapshot(t *testing.T) {
+	t.Parallel()
+
 	b := newChildBackend()
 	seen := make(chan NativeChildSnapshot, 1)
 	var a *Agent
@@ -365,6 +379,8 @@ func TestNativeChildCallbackCanReadSnapshot(t *testing.T) {
 }
 
 func TestNativeChildLateEventCannotEnterReattachedMembership(t *testing.T) {
+	t.Parallel()
+
 	b := newChildBackend()
 	_, a := collaborationFixture(t, b)
 	defer runtime.KeepAlive(a)

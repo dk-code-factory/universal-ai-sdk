@@ -156,6 +156,8 @@ func peerRouteSnapshot(t *testing.T, h *Collaboration, id string, terminal bool)
 func finishPeerSession(s collaborationToolSession) { close(s.finish) }
 
 func TestPeerDirectedAndGroupExactApproval(t *testing.T) {
+	t.Parallel()
+
 	for _, prebound := range []bool{false, true} {
 		t.Run(fmt.Sprint(prebound), func(t *testing.T) {
 			f := newPeerFixture(t, 3, nil, prebound)
@@ -234,6 +236,8 @@ func TestPeerDirectedAndGroupExactApproval(t *testing.T) {
 }
 
 func TestPeerConcurrencyOneImmediateAndDuplicateReceipts(t *testing.T) {
+	t.Parallel()
+
 	f := newPeerFixture(t, 1, nil, false)
 	s := f.start(t, "one", "a")
 	first := peerPropose(t, s, "retry", "b")
@@ -268,6 +272,8 @@ func TestPeerConcurrencyOneImmediateAndDuplicateReceipts(t *testing.T) {
 }
 
 func TestPeerToolBoundaryAndFallbackClaims(t *testing.T) {
+	t.Parallel()
+
 	for _, claim := range []bool{true, false} {
 		t.Run(fmt.Sprint(claim), func(t *testing.T) {
 			f := newPeerFixture(t, 2, nil, false)
@@ -321,6 +327,8 @@ func TestPeerToolBoundaryAndFallbackClaims(t *testing.T) {
 }
 
 func TestPeerGroupRevisionRedirectAndDecisionHistory(t *testing.T) {
+	t.Parallel()
+
 	f := newPeerFixture(t, 3, nil, false)
 	if err := f.h.SetPeerGroup("g", "b"); err != nil {
 		t.Fatal(err)
@@ -380,6 +388,8 @@ func TestPeerGroupRevisionRedirectAndDecisionHistory(t *testing.T) {
 }
 
 func TestPeerUnauthorizedMalformedAndOrigin(t *testing.T) {
+	t.Parallel()
+
 	f := newPeerFixture(t, 1, nil, false)
 	s := f.start(t, "secure", "a")
 	for _, input := range []map[string]any{
@@ -423,6 +433,8 @@ func TestPeerUnauthorizedMalformedAndOrigin(t *testing.T) {
 }
 
 func TestPeerDifferentWorkCannotClaimActiveInbox(t *testing.T) {
+	t.Parallel()
+
 	f := newPeerFixture(t, 2, nil, false)
 	source := f.start(t, "source-work", "a")
 	target := f.start(t, "other-work", "b")
@@ -447,6 +459,8 @@ func TestPeerDifferentWorkCannotClaimActiveInbox(t *testing.T) {
 }
 
 func TestPeerCancellationAfterOriginalOutcomeAndPolicyClosure(t *testing.T) {
+	t.Parallel()
+
 	for _, action := range []string{"cancel", "policy-close", "close", "external-close", "timeout"} {
 		t.Run(action, func(t *testing.T) {
 			f := newPeerFixture(t, 1, nil, false)
@@ -490,6 +504,8 @@ func TestPeerCancellationAfterOriginalOutcomeAndPolicyClosure(t *testing.T) {
 }
 
 func TestPeerBoundedOverflowRetainsTerminalRoutes(t *testing.T) {
+	t.Parallel()
+
 	for _, bound := range []string{"proposals", "pending", "history", "receipts", "deliveries", "decisions", "oversized-decision"} {
 		t.Run(bound, func(t *testing.T) {
 			f := newPeerFixture(t, 1, func(o *PeerOptions) {
@@ -580,6 +596,8 @@ func (c *peerDeadlineContext) Err() error {
 }
 
 func TestPeerDeadlineExpiresMissingDecision(t *testing.T) {
+	t.Parallel()
+
 	f := newPeerFixture(t, 1, func(o *PeerOptions) { o.Decisions = nil }, false)
 	parent := &peerDeadlineContext{Context: context.Background(), done: make(chan struct{})}
 	f.work <- Work{ID: "deadline", Goal: "source", Assignee: "a", Context: parent}
@@ -606,6 +624,8 @@ func TestPeerDeadlineExpiresMissingDecision(t *testing.T) {
 }
 
 func TestPeerCancelledDeliveryPreservesPartialAndUnknownSpending(t *testing.T) {
+	t.Parallel()
+
 	f := newPeerFixture(t, 2, nil, false)
 	entered := make(chan struct{})
 	f.team.backend = backendFunc(func(ctx context.Context, req Request, emit func(Event)) (Response, error) {
@@ -641,6 +661,8 @@ func TestPeerCancelledDeliveryPreservesPartialAndUnknownSpending(t *testing.T) {
 }
 
 func TestPeerManyTurnsRemainSerialAndDrainClosedWork(t *testing.T) {
+	t.Parallel()
+
 	f := newPeerFixture(t, 3, nil, false)
 	a := f.start(t, "a-work", "a")
 	c := f.start(t, "c-work", "c")
@@ -684,6 +706,8 @@ func TestPeerManyTurnsRemainSerialAndDrainClosedWork(t *testing.T) {
 }
 
 func TestPeerInboxClaimRacesTurnCompletion(t *testing.T) {
+	t.Parallel()
+
 	for n := 0; n < 12; n++ {
 		f := newPeerFixture(t, 2, nil, false)
 		source := f.start(t, "race", "a")
@@ -718,6 +742,8 @@ func TestPeerInboxClaimRacesTurnCompletion(t *testing.T) {
 }
 
 func TestPeerFanoutPreflightHasNoPartialEffects(t *testing.T) {
+	t.Parallel()
+
 	f := newPeerFixture(t, 3, nil, false)
 	source := f.start(t, "atomic", "a")
 	peerPropose(t, source, "atomic", "b")
@@ -743,6 +769,8 @@ func TestPeerFanoutPreflightHasNoPartialEffects(t *testing.T) {
 }
 
 func TestPeerFullRecipientQueueFailsCollaboration(t *testing.T) {
+	t.Parallel()
+
 	f := newPeerFixture(t, 3, nil, false)
 	f.team.work.mu.Lock()
 	f.team.work.queueCapacity = 1
@@ -773,6 +801,8 @@ func TestPeerFullRecipientQueueFailsCollaboration(t *testing.T) {
 }
 
 func TestPeerRecipientEventProofIsExactAndExpiresWithLease(t *testing.T) {
+	t.Parallel()
+
 	f := newPeerFixture(t, 2, nil, false)
 	source := f.start(t, "event-work", "a")
 	peerPropose(t, source, "event", "b")

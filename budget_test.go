@@ -31,6 +31,8 @@ func budgetReported(value float64) Response {
 }
 
 func TestSpendingConcurrentRunAndNamedReservations(t *testing.T) {
+	t.Parallel()
+
 	for _, scope := range []string{"run", "name", "both"} {
 		t.Run(scope, func(t *testing.T) {
 			limit := budgetLimit(1, 1)
@@ -111,6 +113,8 @@ func TestSpendingConcurrentRunAndNamedReservations(t *testing.T) {
 }
 
 func TestSpendingJointScopeRollbackAndStableName(t *testing.T) {
+	t.Parallel()
+
 	var calls atomic.Int32
 	run := budgetLimit(1, 1)
 	team, ctx := workloadTeam(t, Options{SpendingLimits: &SpendingLimits{Run: &run, Agents: map[string]SpendingLimit{"a": budgetLimit(.5, 1)}},
@@ -159,6 +163,8 @@ func TestSpendingJointScopeRollbackAndStableName(t *testing.T) {
 }
 
 func TestSpendingSettlesBeforeReleasedPermitsAndSlowRecord(t *testing.T) {
+	t.Parallel()
+
 	entered, release := make(chan struct{}, 1), make(chan struct{})
 	var calls atomic.Int32
 	limit := budgetLimit(1, 1)
@@ -204,6 +210,8 @@ func TestSpendingSettlesBeforeReleasedPermitsAndSlowRecord(t *testing.T) {
 }
 
 func TestSpendingUnknownPoliciesPreservePartialValues(t *testing.T) {
+	t.Parallel()
+
 	partial := &NativeAccounting{Provider: Codex, Model: "test", Usage: json.RawMessage(`{"input_tokens":1000000,"cached_input_tokens":0,"cache_write_input_tokens":0}`)}
 	for _, policy := range []UnknownCostPolicy{DenyUnknownCost, ReserveUnknownCost} {
 		t.Run(string(policy), func(t *testing.T) {
@@ -259,6 +267,8 @@ func TestSpendingUnknownPoliciesPreservePartialValues(t *testing.T) {
 }
 
 func TestSpendingEstimatedAndReportedValuesAreIndependent(t *testing.T) {
+	t.Parallel()
+
 	for _, fixture := range []struct {
 		name      string
 		valuation SpendingValuation
@@ -292,6 +302,8 @@ func TestSpendingEstimatedAndReportedValuesAreIndependent(t *testing.T) {
 }
 
 func TestSpendingCancellationBeforeAndAfterModelWork(t *testing.T) {
+	t.Parallel()
+
 	limit := budgetLimit(2, 1)
 	var calls atomic.Int32
 	var cancelStarted context.CancelFunc
@@ -354,6 +366,8 @@ func TestSpendingCancellationBeforeAndAfterModelWork(t *testing.T) {
 }
 
 func TestSpendingBackendAndSchemaFailuresStillSettle(t *testing.T) {
+	t.Parallel()
+
 	for _, schema := range []bool{false, true} {
 		t.Run(map[bool]string{false: "backend", true: "schema"}[schema], func(t *testing.T) {
 			limit := budgetLimit(1, 1)
@@ -384,6 +398,8 @@ func TestSpendingBackendAndSchemaFailuresStillSettle(t *testing.T) {
 }
 
 func TestSpendingPersistenceFailureAndRunFiltering(t *testing.T) {
+	t.Parallel()
+
 	path := filepath.Join(t.TempDir(), "costs.jsonl")
 	ledger, err := OpenLedger(path)
 	if err != nil {
@@ -422,6 +438,8 @@ func TestSpendingPersistenceFailureAndRunFiltering(t *testing.T) {
 }
 
 func TestSpendingBoundaryPrecisionOvershootAndConfiguration(t *testing.T) {
+	t.Parallel()
+
 	limit := budgetLimit(.3, .1)
 	team, ctx := workloadTeam(t, Options{SpendingLimits: &SpendingLimits{Run: &limit}, Agents: map[string]AgentConfig{"a": {Provider: Codex}},
 		Backend: backendFunc(func(context.Context, Request, func(Event)) (Response, error) { return budgetReported(.1), nil })})
@@ -463,6 +481,8 @@ func TestSpendingBoundaryPrecisionOvershootAndConfiguration(t *testing.T) {
 }
 
 func TestSpendingAdmissionCancelCloseAndGrantRace(t *testing.T) {
+	t.Parallel()
+
 	limit := budgetLimit(1, .25)
 	entered, holds := make(chan struct{}, 1), make(chan chan struct{}, 1)
 	team, ctx := workloadTeam(t, Options{ProviderConcurrency: map[Provider]int{Codex: 1}, SpendingLimits: &SpendingLimits{Run: &limit},
@@ -555,6 +575,8 @@ func TestSpendingAdmissionCancelCloseAndGrantRace(t *testing.T) {
 }
 
 func TestSpendingContentRejectionQueueAndAcceptedDenial(t *testing.T) {
+	t.Parallel()
+
 	limit := budgetLimit(1, 1)
 	entered, release := make(chan struct{}, 1), make(chan struct{})
 	var calls atomic.Int32
@@ -608,6 +630,8 @@ func TestSpendingContentRejectionQueueAndAcceptedDenial(t *testing.T) {
 }
 
 func TestSpendingCumulativeOwnershipAndNoCallBaseline(t *testing.T) {
+	t.Parallel()
+
 	makeUsage := func(parent, child float64) *NativeAccounting {
 		row := func(n float64) json.RawMessage {
 			data, _ := json.Marshal(map[string]float64{"inputTokens": n, "outputTokens": 0, "cacheReadInputTokens": 0, "cacheCreationInputTokens": 0, "webSearchRequests": 0})
@@ -652,6 +676,8 @@ func TestSpendingCumulativeOwnershipAndNoCallBaseline(t *testing.T) {
 }
 
 func TestSpendingNoLimitsPreservesUnknownAccountingAndQueryIsPure(t *testing.T) {
+	t.Parallel()
+
 	var calls atomic.Int32
 	team, ctx := workloadTeam(t, Options{Agents: map[string]AgentConfig{"a": {Provider: Codex}},
 		Backend: backendFunc(func(context.Context, Request, func(Event)) (Response, error) { calls.Add(1); return Response{}, nil })})
@@ -674,6 +700,8 @@ func TestSpendingNoLimitsPreservesUnknownAccountingAndQueryIsPure(t *testing.T) 
 }
 
 func TestSpendingEligibilityInCallbackAndSlowTerminalPublication(t *testing.T) {
+	t.Parallel()
+
 	limit := budgetLimit(1, 1)
 	callback, release := make(chan SpendingEligibility, 1), make(chan struct{})
 	var team *Orchestrator
@@ -715,6 +743,8 @@ func TestSpendingEligibilityInCallbackAndSlowTerminalPublication(t *testing.T) {
 }
 
 func TestSpendingReportedCumulativeResetRemainsUnknown(t *testing.T) {
+	t.Parallel()
+
 	var calls atomic.Int32
 	limit := budgetLimit(1, .1)
 	team, ctx := workloadTeam(t, Options{SpendingLimits: &SpendingLimits{Run: &limit}, Agents: map[string]AgentConfig{"a": {Provider: Antigravity, Billing: Subscription}},
@@ -736,6 +766,8 @@ func TestSpendingReportedCumulativeResetRemainsUnknown(t *testing.T) {
 }
 
 func TestSpendingLargeActualSumsCannotOverflowAdmission(t *testing.T) {
+	t.Parallel()
+
 	limit := budgetLimit(10, 1)
 	entered, release := make(chan struct{}, 2), make(chan struct{})
 	team, ctx := workloadTeam(t, Options{Concurrency: 2, SpendingLimits: &SpendingLimits{Run: &limit}, Agents: map[string]AgentConfig{"a": {Provider: Codex}},

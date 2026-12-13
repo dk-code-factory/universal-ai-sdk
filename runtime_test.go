@@ -19,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -28,6 +29,9 @@ import (
 // It uses no JS/Python interpreter and never contacts a model service.
 func TestNativeFixture(t *testing.T) {
 	if os.Getenv("UNIVERSAL_NATIVE_FIXTURE") != "1" {
+		// The suite's no-op can run in parallel; provider subprocesses must
+		// enter the protocol handler immediately.
+		t.Parallel()
 		return
 	}
 	defer os.Exit(0)
@@ -387,6 +391,8 @@ func fixtureCheckOutputSchema(raw json.RawMessage) {
 }
 
 func TestNativeFixtureOutputSchemaPrecision(t *testing.T) {
+	t.Parallel()
+
 	executable, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -500,6 +506,19 @@ func fixturePrompt(prompt, endpoint, token string, send func(any)) string {
 	return prompt
 }
 
+func writeFixtureExecutable(t *testing.T, path string, data []byte, mode os.FileMode) {
+	t.Helper()
+	// A concurrent fork can temporarily inherit a writable descriptor even
+	// with close-on-exec, causing ETXTBSY when this script starts. Keep forks
+	// outside the open/write/close interval while allowing other writers.
+	syscall.ForkLock.RLock()
+	err := os.WriteFile(path, data, mode)
+	syscall.ForkLock.RUnlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 func fixtureRuntime(t *testing.T, p Provider, extra ...string) *SDKRuntime {
 	t.Helper()
 	root := t.TempDir()
@@ -518,15 +537,11 @@ func fixtureRuntime(t *testing.T, p Provider, extra ...string) *SDKRuntime {
 	}
 	// exec wrapper is deliberately a test artifact with a matching local receipt.
 	wrapper := "#!/bin/sh\nexec '" + strings.ReplaceAll(testBinary, "'", "'\\''") + "' -test.run='^TestNativeFixture$' -- \"$@\"\n"
-	if err := os.WriteFile(path, []byte(wrapper), 0500); err != nil {
-		t.Fatal(err)
-	}
+	writeFixtureExecutable(t, path, []byte(wrapper), 0500)
 	digest, _ := binaryDigest(path)
 	receipt := installReceipt{Version: b.Version, ArtifactDigest: a.Digest, BinaryDigest: digest}
 	for name, companion := range a.Companions {
-		if err := os.WriteFile(filepath.Join(filepath.Dir(path), name), []byte(wrapper), 0500); err != nil {
-			t.Fatal(err)
-		}
+		writeFixtureExecutable(t, filepath.Join(filepath.Dir(path), name), []byte(wrapper), 0500)
 		if receipt.Companions == nil {
 			receipt.Companions = make(map[string]installReceipt)
 		}
@@ -540,6 +555,8 @@ func fixtureRuntime(t *testing.T, p Provider, extra ...string) *SDKRuntime {
 }
 
 func TestNativeProtocolsToolsFollowupsAndIsolation(t *testing.T) {
+	t.Parallel()
+
 	for _, p := range []Provider{Codex, Claude, Antigravity} {
 		t.Run(string(p), func(t *testing.T) {
 			runtime := fixtureRuntime(t, p)
@@ -620,6 +637,8 @@ func TestNativeProtocolsToolsFollowupsAndIsolation(t *testing.T) {
 }
 
 func TestNativeFailuresNoReplayAndRedaction(t *testing.T) {
+	t.Parallel()
+
 	for _, prompt := range []string{"crash", "malformed", "hang"} {
 		t.Run(prompt, func(t *testing.T) {
 			r := fixtureRuntime(t, Codex)
@@ -664,6 +683,8 @@ func TestNativeFailuresNoReplayAndRedaction(t *testing.T) {
 }
 
 func TestRuntimeSetupAndIntegrity(t *testing.T) {
+	t.Parallel()
+
 	root := filepath.Join(t.TempDir(), "private")
 	var wg sync.WaitGroup
 	for i := 0; i < 8; i++ {
@@ -696,7 +717,33 @@ func TestRuntimeSetupAndIntegrity(t *testing.T) {
 	}
 }
 
+// Installer regressions exercise production executable writes. Isolate them
+// from unrelated fixture forks without changing the install code under test.
+func installerTestSubprocess(t *testing.T) bool {
+	t.Helper()
+	if os.Getenv("UNIVERSAL_INSTALL_TEST") == t.Name() {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(ctx, binary, "-test.run=^"+t.Name()+"$")
+	cmd.Env = append(os.Environ(), "UNIVERSAL_INSTALL_TEST="+t.Name())
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("installer regression: %v\n%s", err, output)
+	}
+	return true
+}
+
 func TestInstallDownloadsIntegrityVersionAndReuse(t *testing.T) {
+	t.Parallel()
+	if installerTestSubprocess(t) {
+		return
+	}
+
 	payload := []byte("#!/bin/sh\necho fixture-v1\n")
 	digest := sha256.Sum256(payload)
 	var requests atomic.Int32
@@ -743,6 +790,8 @@ func TestInstallDownloadsIntegrityVersionAndReuse(t *testing.T) {
 }
 
 func TestLoginReuseExpiryAndBillingConflicts(t *testing.T) {
+	t.Parallel()
+
 	for _, p := range []Provider{Codex, Claude} {
 		t.Run(string(p), func(t *testing.T) {
 			r := fixtureRuntime(t, p)
@@ -774,6 +823,8 @@ func TestLoginReuseExpiryAndBillingConflicts(t *testing.T) {
 }
 
 func TestProtocolReaderContinuesDuringCallback(t *testing.T) {
+	t.Parallel()
+
 	r := fixtureRuntime(t, Codex)
 	env, _ := r.environment(Codex, Subscription)
 	path, _ := r.executable(context.Background(), Codex, env)
@@ -828,6 +879,11 @@ func fixtureCallbackReply(decoder *json.Decoder, send func(any)) string {
 }
 
 func TestConcurrentInstallAndInterruptedDownload(t *testing.T) {
+	t.Parallel()
+	if installerTestSubprocess(t) {
+		return
+	}
+
 	payload := []byte("#!/bin/sh\necho installed-fixture\n")
 	hash := sha256.Sum256(payload)
 	var requests atomic.Int32
@@ -887,6 +943,8 @@ func TestConcurrentInstallAndInterruptedDownload(t *testing.T) {
 }
 
 func TestUnhandledNativeApprovalsAreDenied(t *testing.T) {
+	t.Parallel()
+
 	for _, p := range []Provider{Codex, Claude, Antigravity} {
 		t.Run(string(p), func(t *testing.T) {
 			r := fixtureRuntime(t, p)
@@ -926,6 +984,8 @@ func newTestTeamWithConfig(t *testing.T, b Backend, c AgentConfig) *Orchestrator
 }
 
 func TestNativeFreeTextQuestionMapping(t *testing.T) {
+	t.Parallel()
+
 	r := fixtureRuntime(t, Codex)
 	team := newTestTeamWithConfig(t, r, AgentConfig{Provider: Codex, OnInput: func(ctx context.Context, question string) (string, error) {
 		if question != "Which language?" {
@@ -946,6 +1006,11 @@ func TestNativeFreeTextQuestionMapping(t *testing.T) {
 }
 
 func TestInstallRequiredCompanionIntegrityAndAtomicity(t *testing.T) {
+	t.Parallel()
+	if installerTestSubprocess(t) {
+		return
+	}
+
 	payload := []byte("#!/bin/sh\necho fixture-v1\n")
 	digest := sha256.Sum256(payload)
 	var requests atomic.Int32
@@ -996,6 +1061,8 @@ func TestInstallRequiredCompanionIntegrityAndAtomicity(t *testing.T) {
 }
 
 func TestCodexPreflightRequiresToolHost(t *testing.T) {
+	t.Parallel()
+
 	r := fixtureRuntime(t, Codex)
 	host := filepath.Join(r.Directory, "providers", "codex", bindings()[Codex].Version, "codex-code-mode-host")
 	if err := os.Remove(host); err != nil {

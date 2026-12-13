@@ -208,6 +208,8 @@ func streamingTeam(t *testing.T, p Provider, enabled bool, onEvent func(Event), 
 }
 
 func TestNativeStreaming(t *testing.T) {
+	t.Parallel()
+
 	for _, p := range []Provider{Codex, Claude, Antigravity} {
 		for _, enabled := range []bool{false, true} {
 			name := string(p)
@@ -331,6 +333,8 @@ func TestNativeStreaming(t *testing.T) {
 }
 
 func TestNativeStreamingPartialFailure(t *testing.T) {
+	t.Parallel()
+
 	for _, p := range []Provider{Codex, Claude, Antigravity} {
 		t.Run(string(p), func(t *testing.T) {
 			team := streamingTeam(t, p, true, nil)
@@ -360,6 +364,8 @@ func TestNativeStreamingPartialFailure(t *testing.T) {
 }
 
 func TestNativeStreamingBlockedCancellation(t *testing.T) {
+	t.Parallel()
+
 	for _, p := range []Provider{Codex, Claude, Antigravity} {
 		t.Run(string(p), func(t *testing.T) {
 			entered, release := make(chan struct{}), make(chan struct{})
@@ -416,6 +422,8 @@ func TestNativeStreamingBlockedCancellation(t *testing.T) {
 }
 
 func TestNativeStreamingDeliveryFailures(t *testing.T) {
+	t.Parallel()
+
 	for _, scenario := range []string{"overflow", "panic"} {
 		t.Run(scenario, func(t *testing.T) {
 			team := streamingTeam(t, Codex, true, func(e Event) {
@@ -452,6 +460,8 @@ func TestNativeStreamingDeliveryFailures(t *testing.T) {
 }
 
 func TestStreamDeliveryCountBound(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	entered, release := make(chan struct{}), make(chan struct{})
@@ -487,6 +497,8 @@ func TestStreamDeliveryCountBound(t *testing.T) {
 }
 
 func TestStreamingPreservesStructuredFollowups(t *testing.T) {
+	t.Parallel()
+
 	for _, p := range []Provider{Codex, Claude} {
 		t.Run(string(p), func(t *testing.T) {
 			rt := fixtureRuntime(t, p, "FIXTURE_EXPECT_PARTIAL=1")
@@ -593,6 +605,8 @@ func fixtureAnswerStream(p Provider, text, session, turn string, send func(any))
 }
 
 func TestNativeFailureDoesNotWaitForBlockedDelivery(t *testing.T) {
+	t.Parallel()
+
 	marker := t.TempDir() + "/started"
 	entered, release := make(chan error, 1), make(chan struct{})
 	team := streamingTeam(t, Codex, true, func(e Event) {
@@ -632,6 +646,8 @@ func TestNativeFailureDoesNotWaitForBlockedDelivery(t *testing.T) {
 }
 
 func TestClaudeSyntheticErrorsDoNotBecomeAnswers(t *testing.T) {
+	t.Parallel()
+
 	for _, partial := range []bool{false, true} {
 		t.Run(strconv.FormatBool(partial), func(t *testing.T) {
 			var mu sync.Mutex
@@ -688,6 +704,8 @@ func TestClaudeSyntheticErrorsDoNotBecomeAnswers(t *testing.T) {
 }
 
 func TestOutputPhaseNormalization(t *testing.T) {
+	t.Parallel()
+
 	var events []Event
 	o := newNativeOutput(func(e Event) { events = append(events, e) })
 	for _, phase := range []string{"commentary", "partial_answer", "final_answer", "unknown", "provider-secret"} {
@@ -737,6 +755,8 @@ func BenchmarkNativeOutputDeltas(b *testing.B) {
 }
 
 func TestACPToolContentDoesNotBreakConversation(t *testing.T) {
+	t.Parallel()
+
 	for _, enabled := range []bool{false, true} {
 		t.Run(strconv.FormatBool(enabled), func(t *testing.T) {
 			var mu sync.Mutex
@@ -787,6 +807,8 @@ func TestACPToolContentDoesNotBreakConversation(t *testing.T) {
 }
 
 func TestClaudeFailedSuccessResultText(t *testing.T) {
+	t.Parallel()
+
 	for _, enabled := range []bool{false, true} {
 		for _, partial := range []bool{false, true} {
 			for _, variant := range []string{"result", "result-only", "result-unchecked"} {
@@ -837,6 +859,8 @@ func TestClaudeFailedSuccessResultText(t *testing.T) {
 }
 
 func TestClaudeUncheckedDenialPreservesModelResult(t *testing.T) {
+	t.Parallel()
+
 	for _, enabled := range []bool{false, true} {
 		for _, suffix := range []string{"", "-no-verdict", "-after-error", "-result-only"} {
 			t.Run(strconv.FormatBool(enabled)+suffix, func(t *testing.T) {

@@ -32,6 +32,8 @@ func fixtureClaudeTerminalCases(prompt, root string, send func(any)) bool {
 }
 
 func TestNativeClaudeMainTerminalConversationValidation(t *testing.T) {
+	t.Parallel()
+
 	for _, mode := range []string{"missing-session", "foreign-session", "child-controls"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -73,6 +75,8 @@ func TestNativeClaudeMainTerminalConversationValidation(t *testing.T) {
 }
 
 func TestNativeClaudeFinalUsageAfterTerminalPatch(t *testing.T) {
+	t.Parallel()
+
 	for _, status := range []string{"completed", "failed", "stopped"} {
 		for _, progress := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/progress=%t", status, progress), func(t *testing.T) {

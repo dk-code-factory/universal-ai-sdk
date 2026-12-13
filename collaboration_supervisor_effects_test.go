@@ -11,6 +11,8 @@ import (
 )
 
 func TestSupervisorPureDataEffectsUseC3AtomicHostAuthority(t *testing.T) {
+	t.Parallel()
+
 	for _, mode := range []string{"approve", "deny", "unknown-candidate", "reserved-alias"} {
 		t.Run(mode, func(t *testing.T) {
 			var candidate *Agent
@@ -138,6 +140,8 @@ func (b *supervisorChildBackend) Run(ctx context.Context, r Request, emit func(E
 	return b.Backend.Run(ctx, r, emit)
 }
 func TestSupervisorChildObservationKeepsPrivateRoleOrigin(t *testing.T) {
+	t.Parallel()
+
 	child := &supervisorChildBackend{childBackend: newChildBackend()}
 	f := newSupervisorFixture(t, 1, SupervisorOptions{}, nil, func(_ *supervisorFixture, o *Options, _ *SupervisorOptions) {
 		child.Backend = o.Backend
@@ -214,6 +218,8 @@ func (t supervisorStopGateTimer) Stop() bool {
 	return stopped
 }
 func TestSupervisorFIFOTracksProcessingAfterNativeAndRouteSettlement(t *testing.T) {
+	t.Parallel()
+
 	clock := &supervisorStopGateClock{coordinatorFakeClock: newCoordinatorClock(), entered: make(chan struct{}), release: make(chan struct{})}
 	var once sync.Once
 	unblock := func() { once.Do(func() { close(clock.release) }) }

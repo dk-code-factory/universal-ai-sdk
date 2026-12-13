@@ -169,6 +169,8 @@ func waitNativeInterrupt(t *testing.T, n *nativeAgent, needRequest bool) *native
 	}
 }
 func TestNativeInterruptAckSettlementAndReuse(t *testing.T) {
+	t.Parallel()
+
 	r, _, a, ctx := interruptNativeTeam(t, "")
 	defer runtime.KeepAlive(a)
 	task, err := a.Message(ctx, "first")
@@ -224,6 +226,8 @@ func TestNativeInterruptAckSettlementAndReuse(t *testing.T) {
 	}
 }
 func TestNativeInterruptFailureAndCompletionRaces(t *testing.T) {
+	t.Parallel()
+
 	for _, mode := range []string{"normal", "terminal-first", "eof", "rpc-error", "bad-ack", "wrong-thread", "wrong-turn", "missing-thread", "timeout"} {
 		t.Run(mode, func(t *testing.T) {
 			r, _, a, ctx := interruptNativeTeam(t, mode)
@@ -279,6 +283,8 @@ func TestNativeInterruptFailureAndCompletionRaces(t *testing.T) {
 	}
 }
 func TestNativeInterruptUnsupportedProviders(t *testing.T) {
+	t.Parallel()
+
 	for _, p := range []Provider{Claude, Antigravity} {
 		t.Run(string(p), func(t *testing.T) {
 			r := fixtureRuntime(t, p, "GEMINI_API_KEY=test")
@@ -304,6 +310,8 @@ func TestNativeInterruptUnsupportedProviders(t *testing.T) {
 }
 
 func TestNativeInterruptPartialUnknownAndHardCancellation(t *testing.T) {
+	t.Parallel()
+
 	for _, mode := range []string{"terminal-first", "hard-cancel"} {
 		t.Run(mode, func(t *testing.T) {
 			r, _, a, ctx := interruptNativeTeam(t, mode)
@@ -346,6 +354,8 @@ func TestNativeInterruptPartialUnknownAndHardCancellation(t *testing.T) {
 }
 
 func TestNativeInterruptStaleControlCannotReachSuccessor(t *testing.T) {
+	t.Parallel()
+
 	r, _, a, ctx := interruptNativeTeam(t, "terminal-first")
 	defer runtime.KeepAlive(a)
 	task, err := a.Message(ctx, "first")
@@ -376,6 +386,8 @@ func TestNativeInterruptStaleControlCannotReachSuccessor(t *testing.T) {
 }
 
 func TestNativeInterruptTimeoutReleasesBlockedDelivery(t *testing.T) {
+	t.Parallel()
+
 	r := fixtureRuntime(t, Codex, "FIXTURE_INTERRUPT=1", "FIXTURE_INTERRUPT_MODE=terminal-first")
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
@@ -417,6 +429,8 @@ func TestNativeInterruptTimeoutReleasesBlockedDelivery(t *testing.T) {
 }
 
 func TestNativeInterruptCloseWins(t *testing.T) {
+	t.Parallel()
+
 	r, _, a, ctx := interruptNativeTeam(t, "")
 	defer runtime.KeepAlive(a)
 	task, err := a.Message(ctx, "first")

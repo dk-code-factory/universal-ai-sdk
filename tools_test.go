@@ -14,6 +14,8 @@ import (
 )
 
 func TestMCPRejectedAttemptsHaveSafeFeedbackAndCorrelatedEvents(t *testing.T) {
+	t.Parallel()
+
 	const secret = "credential-do-not-emit"
 	var calls atomic.Int32
 	endpoint, err := openTools(AgentConfig{Tools: []Tool{{Name: "search", InputSchema: map[string]any{"type": "object", "properties": map[string]any{"context": map[string]any{"type": "integer", "minimum": 0, "maximum": 10}}, "required": []string{"context"}, "additionalProperties": false}, Execute: func(context.Context, json.RawMessage) (any, error) {
@@ -86,6 +88,8 @@ func TestMCPRejectedAttemptsHaveSafeFeedbackAndCorrelatedEvents(t *testing.T) {
 }
 
 func TestMCPAuthorizationValidationFailureAndCancellation(t *testing.T) {
+	t.Parallel()
+
 	var calls atomic.Int32
 	endpoint, err := openTools(AgentConfig{Tools: []Tool{{Name: "test", InputSchema: map[string]any{"type": "object", "properties": map[string]any{"value": map[string]any{"type": "integer", "minimum": 1}}, "required": []string{"value"}, "additionalProperties": false}, Execute: func(ctx context.Context, b json.RawMessage) (any, error) {
 		calls.Add(1)
@@ -150,6 +154,8 @@ func TestMCPAuthorizationValidationFailureAndCancellation(t *testing.T) {
 }
 
 func TestToolSchemasAreSelfContained(t *testing.T) {
+	t.Parallel()
+
 	tool := Tool{InputSchema: map[string]any{"type": "object", "properties": map[string]any{"remote": map[string]any{"$ref": "https://example.invalid/schema"}}}}
 	if checkToolSchema(tool) == nil {
 		t.Fatal("accepted remote schema reference")

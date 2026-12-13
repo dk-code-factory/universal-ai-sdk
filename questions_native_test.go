@@ -170,6 +170,8 @@ func nativeQuestionAnswer(_ context.Context, r QuestionRequest) (QuestionRespons
 	return response, nil
 }
 func TestNativeTypedQuestionsAndRedaction(t *testing.T) {
+	t.Parallel()
+
 	for _, provider := range []Provider{Codex, Claude} {
 		t.Run(string(provider), func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -222,6 +224,8 @@ func TestNativeTypedQuestionsAndRedaction(t *testing.T) {
 	}
 }
 func TestNativeQuestionsInvalidUnavailableAndCanceled(t *testing.T) {
+	t.Parallel()
+
 	for _, provider := range []Provider{Codex, Claude} {
 		for _, mode := range []string{"unavailable", "invalid", "cancel", "handler-error", "unsupported", "stale"} {
 			if provider == Claude && mode == "stale" {
@@ -270,6 +274,8 @@ func TestNativeQuestionsInvalidUnavailableAndCanceled(t *testing.T) {
 	}
 }
 func TestNativeQuestionWithdrawalAndLateCompletion(t *testing.T) {
+	t.Parallel()
+
 	for _, mode := range []string{"questions-withdraw", "questions-late"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
@@ -359,6 +365,8 @@ func (w questionReplyWriter) Write(data []byte) (int, error) {
 func (questionReplyWriter) Close() error { return nil }
 
 func TestNativeQuestionIdleIntakeCannotAdoptSuccessor(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	var calls atomic.Int32
@@ -492,6 +500,8 @@ func fixtureResolvedQuestion(prompt, session, turn string, send func(any), decod
 }
 
 func TestCodexResolvedQuestionCancelsOnlyMatchingRequest(t *testing.T) {
+	t.Parallel()
+
 	for _, mode := range []string{"questions-resolved-number", "questions-resolved-string", "questions-resolved-escaped"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
@@ -614,6 +624,8 @@ func (r preparedQuestionReply) MarshalJSON() ([]byte, error) {
 }
 
 func TestCanceledQuestionReplyQueuedBehindWriter(t *testing.T) {
+	t.Parallel()
+
 	for _, test := range []struct {
 		provider Provider
 		cancel   string

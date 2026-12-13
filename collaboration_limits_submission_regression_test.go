@@ -174,6 +174,8 @@ func TestExecutionLimitsAssignmentParentErrorAfterPreflight(t *testing.T) {
 }
 
 func TestExecutionLimitsAssignmentParentExpiredBeforeAdmission(t *testing.T) {
+	t.Parallel()
+
 	clock := manualClockForTest(t, manualClockTestTime)
 	f := newAssignedFixture(t, false, 1, rejectWorkPolicy, func(o *CollaborationOptions) { o.Limits = &CollaborationLimits{Clock: clock} })
 	parent, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))

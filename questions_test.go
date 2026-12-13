@@ -21,6 +21,8 @@ func testQuestions() QuestionRequest {
 	}}
 }
 func TestQuestionAnswerValidation(t *testing.T) {
+	t.Parallel()
+
 	request := testQuestions()
 	good := QuestionResponse{Answers: []QuestionAnswer{{QuestionID: "single", Text: questionText("Zig")}, {QuestionID: "multi", OptionIDs: []string{"race", "unit"}}}}
 	if err := validateQuestions(request); err != nil {
@@ -60,6 +62,8 @@ func TestQuestionAnswerValidation(t *testing.T) {
 	}
 }
 func TestQuestionHandlerCompatibilityIsolationAndSensitiveOptIn(t *testing.T) {
+	t.Parallel()
+
 	var oldCalls, typedCalls atomic.Int32
 	e := &toolEndpoint{config: AgentConfig{OnInput: func(context.Context, string) (string, error) { oldCalls.Add(1); return "old", nil }, OnQuestion: func(_ context.Context, r QuestionRequest) (QuestionResponse, error) {
 		typedCalls.Add(1)
@@ -105,6 +109,8 @@ func TestQuestionHandlerCompatibilityIsolationAndSensitiveOptIn(t *testing.T) {
 	}
 }
 func TestQuestionHandlerCanceledLateReturn(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	started, release, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
@@ -139,6 +145,8 @@ func TestQuestionHandlerCanceledLateReturn(t *testing.T) {
 	}
 }
 func TestNativeQuestionWireMappings(t *testing.T) {
+	t.Parallel()
+
 	codex := json.RawMessage(`{"threadId":"thread","turnId":"turn","itemId":"item","isBlocking":true,"questions":[{"id":"native-q","header":"Language","question":"Choose","isOther":true,"options":[{"label":"Go","description":"Compiled"},{"label":"Rust","description":"Safe"}]}]}`)
 	_, r, err := parseCodexQuestions(codex)
 	if err != nil {
@@ -193,6 +201,8 @@ func TestNativeQuestionWireMappings(t *testing.T) {
 	}
 }
 func TestSharedQuestionToolAndReservations(t *testing.T) {
+	t.Parallel()
+
 	var got QuestionRequest
 	config := AgentConfig{Provider: Antigravity, OnQuestion: func(_ context.Context, r QuestionRequest) (QuestionResponse, error) {
 		got = r
@@ -221,6 +231,8 @@ func TestSharedQuestionToolAndReservations(t *testing.T) {
 }
 
 func TestMCPQuestionsCompatibilityAndContentIsolation(t *testing.T) {
+	t.Parallel()
+
 	const secret = "question-private-value"
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
@@ -276,6 +288,8 @@ func TestMCPQuestionsCompatibilityAndContentIsolation(t *testing.T) {
 }
 
 func TestCodexQuestionChoiceNotesAndFreeform(t *testing.T) {
+	t.Parallel()
+
 	raw := json.RawMessage(`{"threadId":"thread","turnId":"turn","itemId":"item","isBlocking":true,"questions":[{"id":"choice","header":"Choice","question":"Pick","isOther":true,"options":[{"label":"A","description":"First"},{"label":"B","description":"Second"}]},{"id":"free","header":"Free","question":"Explain"}]}`)
 	_, request, err := parseCodexQuestions(raw)
 	if err != nil {
@@ -334,6 +348,8 @@ func TestCodexQuestionChoiceNotesAndFreeform(t *testing.T) {
 }
 
 func TestRPCRequestResolutionIdentities(t *testing.T) {
+	t.Parallel()
+
 	numeric, ok := rpcIDKey(json.RawMessage(`-7`))
 	if !ok {
 		t.Fatal("signed request ID rejected")
@@ -373,6 +389,8 @@ func TestRPCRequestResolutionIdentities(t *testing.T) {
 }
 
 func TestQuestionSelectionNotesOwnership(t *testing.T) {
+	t.Parallel()
+
 	note := "private note"
 	request := QuestionRequest{Provider: Codex, Questions: []Question{{ID: "q", Text: "Pick", AllowNotes: true, Options: []QuestionOption{{ID: "a", Label: "A"}}}}}
 	endpoint := &toolEndpoint{config: AgentConfig{OnQuestion: func(context.Context, QuestionRequest) (QuestionResponse, error) {

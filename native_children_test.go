@@ -126,6 +126,8 @@ func receiveChild(t *testing.T, ctx context.Context, events <-chan Event, match 
 	}
 }
 func TestNativeChildrenBetweenTurns(t *testing.T) {
+	t.Parallel()
+
 	for _, p := range []Provider{Claude, Codex} {
 		t.Run(string(p), func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -276,6 +278,8 @@ func parseChild(t *testing.T, r *nativeRouter, method, body string) []NativeChil
 	return out
 }
 func TestNativeChildClaudePartialAndRunOrdering(t *testing.T) {
+	t.Parallel()
+
 	r := parserRouter(Claude)
 	send := func(sub, extra string) []NativeChildEvent {
 		return parseChild(t, r, "", fmt.Sprintf(`{"type":"system","subtype":%q,"session_id":"private-root","task_id":"private-child","run_id":"002"%s}`, sub, extra))
@@ -315,6 +319,8 @@ func TestNativeChildClaudePartialAndRunOrdering(t *testing.T) {
 	}
 }
 func TestNativeChildCodexAncestryAndFollowup(t *testing.T) {
+	t.Parallel()
+
 	r := parserRouter(Codex)
 	r.origins["private-turn"] = nativeOrigin{task: "host-task"}
 	meta := json.RawMessage(`{"threadId":"private-grandchild","sessionId":"private-session"}`)
@@ -362,6 +368,8 @@ func TestNativeChildCodexAncestryAndFollowup(t *testing.T) {
 }
 
 func TestNativeChildDeferredOriginAndUnknownLauncher(t *testing.T) {
+	t.Parallel()
+
 	r := parserRouter(Claude)
 	// An unbound nested assistant is never mistaken for a root launcher.
 	parseChild(t, r, "", `{"type":"assistant","session_id":"private-root","parent_tool_use_id":"missing-launcher","message":{"content":[{"type":"tool_use","id":"nested-spawn","name":"Agent"}]}}`)
@@ -383,6 +391,8 @@ func TestNativeChildDeferredOriginAndUnknownLauncher(t *testing.T) {
 }
 
 func TestNativeChildParentResponseRaceAndHistoricalFilter(t *testing.T) {
+	t.Parallel()
+
 	r := parserRouter(Codex)
 	s, err := r.begin(Request{TaskID: "host-task", Correlation: Correlation{WorkID: "work"}})
 	if err != nil {

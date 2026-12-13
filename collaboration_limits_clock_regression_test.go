@@ -13,6 +13,8 @@ import (
 // Exercise the final authority check with a successful host policy, rather than
 // a rejecting callback or a direct private terminal-state transition.
 func TestExecutionLimitsAssignedPolicyUsesCanonicalClock(t *testing.T) {
+	t.Parallel()
+
 	for _, domain := range []string{"manual", "real", "legacy"} {
 		for _, status := range []WorkStatus{WorkInProgress, WorkCompleted} {
 			t.Run(domain+"/"+string(status), func(t *testing.T) {
@@ -108,6 +110,8 @@ func observePastPeerWallTimeout(t *testing.T, timeout time.Duration) {
 }
 
 func TestExecutionLimitsOriginalPeerRootUsesCanonicalClock(t *testing.T) {
+	t.Parallel()
+
 	const peerTimeout = 40 * time.Millisecond
 	for _, mode := range []string{"peer", "coordinator"} {
 		for _, action := range []string{"timely", "sdk-expiry", "parent-cancel"} {
@@ -219,6 +223,8 @@ func TestExecutionLimitsOriginalPeerRootUsesCanonicalClock(t *testing.T) {
 }
 
 func TestExecutionLimitsSupervisorOriginalRootPausedClock(t *testing.T) {
+	t.Parallel()
+
 	const peerTimeout = 40 * time.Millisecond
 	for _, expire := range []bool{false, true} {
 		t.Run(fmt.Sprint(expire), func(t *testing.T) {
@@ -276,6 +282,8 @@ func (e *limitPublicationBarrierError) Is(target error) bool {
 	return false
 }
 func TestExecutionLimitsLateExpiryPublishesOneTerminalState(t *testing.T) {
+	t.Parallel()
+
 	clock := manualClockForTest(t, time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC))
 	host := &limitPublicationBarrierError{entered: make(chan struct{}), release: make(chan struct{})}
 	var once sync.Once

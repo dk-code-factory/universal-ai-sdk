@@ -16,6 +16,8 @@ import (
 // Public Start and Login must retain the SDK recovery guidance without retaining
 // filesystem paths, binary contents or arbitrary receipt fields as causes.
 func TestPublicRuntimeInstallationPreflightDiagnostics(t *testing.T) {
+	t.Parallel()
+
 	for _, scenario := range []string{"missing-receipt", "malformed-receipt", "mismatched-receipt", "missing-binary", "corrupt-binary", "binary-receipt-mismatch", "missing-companion", "corrupt-companion", "missing-companion-receipt", "mismatched-companion-receipt"} {
 		for _, operation := range []string{"start", "login"} {
 			t.Run(scenario+"/"+operation, func(t *testing.T) {
@@ -128,6 +130,8 @@ func assertErrorTreeExcludes(t *testing.T, err error, private string) {
 }
 
 func TestPublicRuntimeSetupInputDiagnostics(t *testing.T) {
+	t.Parallel()
+
 	for _, tc := range []struct {
 		name     string
 		request  Request

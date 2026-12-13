@@ -79,6 +79,8 @@ func (f *livenessStateFixture) update(w *collaborationWork, a *assignedAssignmen
 	f.l.updatedLocked(w, a, WorkReport{ID: id, Correlation: Correlation{CollaborationID: f.h.id, WorkID: w.row.WorkID, Participant: a.row.Participant}, AssignmentID: a.row.AssignmentID, AgentID: a.row.AgentID, Epoch: a.row.Epoch})
 }
 func TestLivenessStateAnnouncementThresholdAndNearestTimer(t *testing.T) {
+	t.Parallel()
+
 	f := newLivenessStateFixture(t, nil)
 	w, a := f.work(t, "work", "p", "instance")
 	f.clock.Advance(time.Minute)
@@ -121,6 +123,8 @@ func TestLivenessStateAnnouncementThresholdAndNearestTimer(t *testing.T) {
 	}
 }
 func TestLivenessStateExactUpdateAndPhysicalSettlement(t *testing.T) {
+	t.Parallel()
+
 	f := newLivenessStateFixture(t, nil)
 	w, a := f.work(t, "one", "p", "same-instance")
 	other, b := f.work(t, "two", "p", "same-instance")
@@ -158,6 +162,8 @@ func TestLivenessStateExactUpdateAndPhysicalSettlement(t *testing.T) {
 	}
 }
 func TestLivenessStateInvalidUpdateAndUnacceptedClaim(t *testing.T) {
+	t.Parallel()
+
 	f := newLivenessStateFixture(t, nil)
 	w, a := f.work(t, "work", "p", "instance")
 	f.l.announcedLocked(w, a, "initial")
@@ -192,6 +198,8 @@ func TestLivenessStateInvalidUpdateAndUnacceptedClaim(t *testing.T) {
 	}
 }
 func TestLivenessStateTimeoutNoCatchupAndLifetimeBudgets(t *testing.T) {
+	t.Parallel()
+
 	f := newLivenessStateFixture(t, func(o *WorkLivenessOptions) { o.MaxPings = 2 })
 	w, a := f.work(t, "work", "p", "instance")
 	f.l.announcedLocked(w, a, "initial")
@@ -233,6 +241,8 @@ func TestLivenessStateTimeoutNoCatchupAndLifetimeBudgets(t *testing.T) {
 	}
 }
 func TestLivenessStateSnapshotCopiesAndClockFailure(t *testing.T) {
+	t.Parallel()
+
 	f := newLivenessStateFixture(t, nil)
 	w, a := f.work(t, "work", "p", "instance")
 	f.l.announcedLocked(w, a, "initial")
@@ -253,6 +263,8 @@ func TestLivenessStateSnapshotCopiesAndClockFailure(t *testing.T) {
 	}
 }
 func TestLivenessStateBoundedHandlerTimeoutAndReentry(t *testing.T) {
+	t.Parallel()
+
 	started := make(chan WorkEscalation, 2)
 	returned := make(chan struct{}, 2)
 	release := make(chan struct{})
@@ -327,6 +339,8 @@ func TestLivenessStateBoundedHandlerTimeoutAndReentry(t *testing.T) {
 	}
 }
 func TestLivenessStateOptionsAndBounds(t *testing.T) {
+	t.Parallel()
+
 	for _, o := range []WorkLivenessOptions{{MaxPings: -1}, {InactivityInterval: -1}, {HandlerTimeout: -1}, {MaxWorkers: -1}} {
 		if _, err := newCollaborationLiveness(nil, &o); err == nil {
 			t.Fatal(o)
@@ -345,6 +359,8 @@ func TestLivenessStateOptionsAndBounds(t *testing.T) {
 }
 
 func TestLivenessStateExhaustionAndCallbackError(t *testing.T) {
+	t.Parallel()
+
 	for _, which := range []string{"generation", "sequence", "escalation"} {
 		t.Run(which, func(t *testing.T) {
 			f := newLivenessStateFixture(t, func(o *WorkLivenessOptions) { o.MaxEscalations = 1 })

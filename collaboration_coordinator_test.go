@@ -137,6 +137,8 @@ func assertCoordinatorUnchanged(t *testing.T, before, after CollaborationSnapsho
 	}
 }
 func TestCoordinatorAtomicRouteStateAndHostValidation(t *testing.T) {
+	t.Parallel()
+
 	for _, prebound := range []bool{false, true} {
 		t.Run(fmt.Sprint(prebound), func(t *testing.T) {
 			entered, release := make(chan CoordinatorRequest, 1), make(chan struct{})
@@ -229,6 +231,8 @@ func TestCoordinatorAtomicRouteStateAndHostValidation(t *testing.T) {
 	}
 }
 func TestCoordinatorStaleValidationAndNoPartialEffects(t *testing.T) {
+	t.Parallel()
+
 	for _, change := range []string{"group", "grant", "detach", "invalid-final-effect"} {
 		t.Run(change, func(t *testing.T) {
 			entered, release := make(chan struct{}, 1), make(chan struct{})
@@ -282,6 +286,8 @@ func TestCoordinatorStaleValidationAndNoPartialEffects(t *testing.T) {
 }
 
 func TestCoordinatorVariantsStateMembershipRedirectAndStop(t *testing.T) {
+	t.Parallel()
+
 	f := newCoordinatorFixture(t, false, nil)
 	s := f.start(t, "variants", "a")
 	e := CoordinatorEffects{Metadata: []CoordinatorMetadata{{Participant: "b", Values: map[string]string{"role": "test"}}}}
@@ -400,6 +406,8 @@ func (c *coordinatorFakeClock) advance(d time.Duration, notify bool) {
 	}
 }
 func TestCoordinatorClockTimeoutAndClosedInput(t *testing.T) {
+	t.Parallel()
+
 	for _, mode := range []string{"nil", "closed", "slow", "cancel-after-source"} {
 		t.Run(mode, func(t *testing.T) {
 			clock := newCoordinatorClock()
@@ -462,6 +470,8 @@ func TestCoordinatorClockTimeoutAndClosedInput(t *testing.T) {
 }
 
 func TestCoordinatorRepairNativeBoundaryAndLineage(t *testing.T) {
+	t.Parallel()
+
 	f := newCoordinatorFixture(t, false, nil)
 	source := f.start(t, "repair-native", "a")
 	peerPropose(t, source, "root", "b")
@@ -517,6 +527,8 @@ func TestCoordinatorRepairNativeBoundaryAndLineage(t *testing.T) {
 	}
 }
 func TestCoordinatorRepairToolBoundaryLimitsAndTimeout(t *testing.T) {
+	t.Parallel()
+
 	clock := newCoordinatorClock()
 	f := newCoordinatorFixture(t, true, func(o *CoordinatorOptions) { o.MaxRepairs = 1; o.Clock = clock; o.Timeout = time.Second })
 	s := f.start(t, "bounded-repair", "a")
@@ -572,6 +584,8 @@ func TestCoordinatorRepairToolBoundaryLimitsAndTimeout(t *testing.T) {
 	collabDone(t, f.h.Done())
 }
 func TestCoordinatorStateAttachAndAtomicInvalidMembership(t *testing.T) {
+	t.Parallel()
+
 	f := newCoordinatorFixture(t, false, nil)
 	s := f.start(t, "members", "a")
 	extra, err := f.team.Start(context.Background(), "a")
@@ -614,6 +628,8 @@ func TestCoordinatorStateAttachAndAtomicInvalidMembership(t *testing.T) {
 	}
 }
 func TestCoordinatorHostGrantDenialAndSourceRevocation(t *testing.T) {
+	t.Parallel()
+
 	for _, mode := range []string{"missing", "denied", "source-revoked", "external-close"} {
 		t.Run(mode, func(t *testing.T) {
 			entered, release := make(chan struct{}, 1), make(chan struct{})
@@ -662,6 +678,8 @@ func TestCoordinatorHostGrantDenialAndSourceRevocation(t *testing.T) {
 	}
 }
 func TestCoordinatorBoundedOutputsWorkersAndDecisionHistory(t *testing.T) {
+	t.Parallel()
+
 	for _, mode := range []string{"requests", "results", "history", "workers"} {
 		t.Run(mode, func(t *testing.T) {
 			entered := make(chan struct{}, 4)
@@ -738,6 +756,8 @@ func TestCoordinatorBoundedOutputsWorkersAndDecisionHistory(t *testing.T) {
 }
 
 func TestCoordinatorConcurrentMetadataReadSetAndPolicyVersion(t *testing.T) {
+	t.Parallel()
+
 	for _, change := range []string{"metadata", "policy"} {
 		t.Run(change, func(t *testing.T) {
 			entered, release := make(chan struct{}, 1), make(chan struct{})
@@ -786,6 +806,8 @@ func TestCoordinatorConcurrentMetadataReadSetAndPolicyVersion(t *testing.T) {
 	}
 }
 func TestCoordinatorPendingRepairExpirationWaitsForActualSettlement(t *testing.T) {
+	t.Parallel()
+
 	clock := newCoordinatorClock()
 	f := newCoordinatorFixture(t, false, func(o *CoordinatorOptions) { o.Clock = clock; o.Timeout = time.Second })
 	s := f.start(t, "physical-repair", "a")
@@ -813,6 +835,8 @@ func TestCoordinatorPendingRepairExpirationWaitsForActualSettlement(t *testing.T
 	}
 }
 func TestCoordinatorRepairDuplicateAndUnknownRequest(t *testing.T) {
+	t.Parallel()
+
 	clock := newCoordinatorClock()
 	f := newCoordinatorFixture(t, false, func(o *CoordinatorOptions) { o.Clock = clock; o.Timeout = time.Second })
 	s := f.start(t, "retry-repair", "a")
@@ -857,6 +881,8 @@ func TestCoordinatorRepairDuplicateAndUnknownRequest(t *testing.T) {
 }
 
 func TestCoordinatorMultiGrantAndFanoutFailTogether(t *testing.T) {
+	t.Parallel()
+
 	f := newCoordinatorFixture(t, false, func(o *CoordinatorOptions) {
 		o.ValidateGrants = func(context.Context, CoordinatorRequest, CoordinatorDecision) error { return nil }
 	})
@@ -877,6 +903,8 @@ func TestCoordinatorMultiGrantAndFanoutFailTogether(t *testing.T) {
 	}
 }
 func TestCoordinatorPayloadBoundsAndExclusivePolicyInput(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	if _, err := NewCollaboration(ctx, CollaborationOptions{Peers: &PeerOptions{Decisions: make(chan PeerDecision)}, Coordinator: &CoordinatorOptions{}}); err == nil {
@@ -900,6 +928,8 @@ func (e *coordinatorHostError) MarshalJSON() ([]byte, error) {
 	return []byte(`"host failure"`), nil
 }
 func TestCoordinatorSnapshotSizingDoesNotInvokeHostErrorCode(t *testing.T) {
+	t.Parallel()
+
 	hostErr := &coordinatorHostError{marshaled: make(chan struct{}, 1)}
 	f := newCoordinatorFixture(t, false, nil, func(sessions chan<- collaborationToolSession) Backend {
 		inner := toolSessionBackend(sessions)
@@ -945,6 +975,8 @@ func TestCoordinatorSnapshotSizingDoesNotInvokeHostErrorCode(t *testing.T) {
 }
 
 func TestCoordinatorInterruptOriginalIdentityAndSettlement(t *testing.T) {
+	t.Parallel()
+
 	for _, kind := range []string{"accept", "revise"} {
 		t.Run(kind, func(t *testing.T) {
 			b := newInterruptBackend()
@@ -1064,6 +1096,8 @@ func TestCoordinatorInterruptOriginalIdentityAndSettlement(t *testing.T) {
 }
 
 func TestCoordinatorOriginalRejectedSubmissionPublishesReady(t *testing.T) {
+	t.Parallel()
+
 	f := newCoordinatorFixture(t, false, nil)
 	f.h.mu.Lock()
 	lease := f.h.leases["a"]
@@ -1089,6 +1123,8 @@ func TestCoordinatorOriginalRejectedSubmissionPublishesReady(t *testing.T) {
 }
 
 func TestCoordinatorRepairRejectsDifferentSDKAuthor(t *testing.T) {
+	t.Parallel()
+
 	f := newCoordinatorFixture(t, false, nil)
 	source := f.start(t, "author-work", "a")
 	peerPropose(t, source, "root", "b")
@@ -1144,6 +1180,8 @@ func TestCoordinatorRepairRejectsDifferentSDKAuthor(t *testing.T) {
 }
 
 func TestCoordinatorStateUsesIndependentCurrentGrant(t *testing.T) {
+	t.Parallel()
+
 	for _, prebound := range []bool{false, true} {
 		t.Run(fmt.Sprint(prebound), func(t *testing.T) {
 			f := newCoordinatorFixture(t, prebound, nil)
@@ -1194,6 +1232,8 @@ func TestCoordinatorStateUsesIndependentCurrentGrant(t *testing.T) {
 }
 
 func TestCoordinatorConflictingRetryRespectsValidatorHistoryReservation(t *testing.T) {
+	t.Parallel()
+
 	entered := make(chan struct{}, 1)
 	f := newCoordinatorFixture(t, false, func(o *CoordinatorOptions) {
 		o.MaxDecisions = 2
@@ -1233,6 +1273,8 @@ func TestCoordinatorConflictingRetryRespectsValidatorHistoryReservation(t *testi
 }
 
 func TestCoordinatorUnavailableDiagnosticMatchesState(t *testing.T) {
+	t.Parallel()
+
 	for _, mode := range []string{"work-stopped", "admission-stopped", "input-closed"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newCoordinatorFixture(t, false, nil)
@@ -1285,6 +1327,8 @@ func TestCoordinatorUnavailableDiagnosticMatchesState(t *testing.T) {
 }
 
 func TestCoordinatorRepairAdmissionExpiresBeforeTimerNotification(t *testing.T) {
+	t.Parallel()
+
 	clock := newCoordinatorClock()
 	f := newCoordinatorFixture(t, false, func(o *CoordinatorOptions) { o.Clock = clock; o.Timeout = time.Second })
 	source := f.start(t, "deadline-admission", "a")

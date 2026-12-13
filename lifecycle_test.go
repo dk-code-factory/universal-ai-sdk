@@ -40,6 +40,8 @@ func newTestTeam(t *testing.T, backend Backend) *Orchestrator {
 }
 
 func TestAgentFIFOHandlesRepeatedWaitAndResults(t *testing.T) {
+	t.Parallel()
+
 	firstStarted := make(chan struct{})
 	release := make(chan struct{})
 	var prompts []string
@@ -119,6 +121,8 @@ func (c *observedWaitContext) Done() <-chan struct{} {
 	return c.Context.Done()
 }
 func TestAgentWaitSubmissionBarrier(t *testing.T) {
+	t.Parallel()
+
 	first := make(chan struct{})
 	second := make(chan struct{})
 	entered := make(chan string, 2)
@@ -154,6 +158,8 @@ func TestAgentWaitSubmissionBarrier(t *testing.T) {
 }
 
 func TestMessageContextCancellationDoesNotCancelSiblingAndWaitDoesNotCancelWork(t *testing.T) {
+	t.Parallel()
+
 	started := make(chan struct{})
 	team := newTestTeam(t, backendFunc(func(ctx context.Context, r Request, _ func(Event)) (Response, error) {
 		if r.Prompt == "cancel" {
@@ -179,6 +185,8 @@ func TestMessageContextCancellationDoesNotCancelSiblingAndWaitDoesNotCancelWork(
 }
 
 func TestStartNoWorkCloseAndGCPlumbing(t *testing.T) {
+	t.Parallel()
+
 	var starts, runs, closes atomic.Int32
 	closed := make(chan string, 4)
 	backend := &lifecycleBackend{backendFunc: func(context.Context, Request, func(Event)) (Response, error) { runs.Add(1); return Response{}, nil }, start: func(context.Context, Request) error { starts.Add(1); return nil }, close: func(_ context.Context, id string) error { closes.Add(1); closed <- id; return nil }}
@@ -220,6 +228,8 @@ func TestStartNoWorkCloseAndGCPlumbing(t *testing.T) {
 }
 
 func TestAgentCloseRecordsRunningAndQueuedOnce(t *testing.T) {
+	t.Parallel()
+
 	entered := make(chan struct{})
 	team := newTestTeam(t, backendFunc(func(ctx context.Context, _ Request, _ func(Event)) (Response, error) {
 		close(entered)
@@ -248,6 +258,8 @@ func TestAgentCloseRecordsRunningAndQueuedOnce(t *testing.T) {
 }
 
 func TestStartCancellationAndTeamCloseDuringInitialization(t *testing.T) {
+	t.Parallel()
+
 	entered := make(chan struct{})
 	cleaned := make(chan struct{})
 	backend := &lifecycleBackend{backendFunc: func(context.Context, Request, func(Event)) (Response, error) { return Response{}, nil }, start: func(ctx context.Context, r Request) error { close(entered); <-ctx.Done(); return ctx.Err() }, close: func(context.Context, string) error { close(cleaned); return nil }}
@@ -265,6 +277,8 @@ func TestStartCancellationAndTeamCloseDuringInitialization(t *testing.T) {
 }
 
 func TestLogicalAgentIDAndCumulativePrivateBaselines(t *testing.T) {
+	t.Parallel()
+
 	totals := map[string]int{}
 	team := newTestTeam(t, backendFunc(func(_ context.Context, r Request, _ func(Event)) (Response, error) {
 		totals[r.AgentID]++

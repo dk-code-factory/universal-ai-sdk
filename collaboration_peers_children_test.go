@@ -41,6 +41,8 @@ func drainPeerChildEvents(ctx context.Context, input <-chan Event) ([]Event, err
 }
 
 func TestPeerChildDrainHandlesClosedOutputWithinDeadline(t *testing.T) {
+	t.Parallel()
+
 	h := newCollaborationTest(t, CollaborationOptions{})
 	h.emit(Event{Type: "task.queued"})
 	h.emit(Event{Type: EventNativeChild, TaskID: "buffered-child"})
@@ -71,6 +73,8 @@ func TestPeerChildDrainHandlesClosedOutputWithinDeadline(t *testing.T) {
 }
 
 func TestPeerRecipientNativeChildEventsKeepExactOrigin(t *testing.T) {
+	t.Parallel()
+
 	b := &peerChildBackend{childBackend: newChildBackend()}
 	f := newPeerFixture(t, 3, nil, false, func(sessions chan<- collaborationToolSession) Backend { b.sessions = sessions; return b })
 	source := f.start(t, "child-work", "a")

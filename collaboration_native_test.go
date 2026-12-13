@@ -15,6 +15,8 @@ import (
 // tests exercise SDKRuntime's real cancellation/loss policy without a model or
 // authenticated provider service.
 func TestCollaborationNativeBusyDetachPreservesConversation(t *testing.T) {
+	t.Parallel()
+
 	for _, provider := range []Provider{Codex, Claude, Antigravity} {
 		t.Run(string(provider), func(t *testing.T) {
 			backend := fixtureRuntime(t, provider, "GEMINI_API_KEY=fixture-api-key")

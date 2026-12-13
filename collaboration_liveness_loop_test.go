@@ -12,6 +12,8 @@ import (
 // Unlike livenessTick, this test never advances an engine or timer callback
 // directly. Clock.Advance is its only scheduling stimulus after announcement.
 func TestWorkLivenessLegacyClockLoopAndNativeBoundary(t *testing.T) {
+	t.Parallel()
+
 	clock := newCoordinatorClock()
 	started := make(chan Request, 16)
 	release := make(chan struct{})

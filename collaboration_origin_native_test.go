@@ -105,9 +105,14 @@ func fixtureOriginHTTP(endpoint, token, name string, params map[string]any) coll
 }
 
 func TestCollaborationNativeOriginFailsClosedAcrossTurnsAndMemberships(t *testing.T) {
+	t.Parallel()
+
 	runCollaborationNativeOrigin(t, false)
 }
-func TestConnectionRecipeNativeOriginFailsClosed(t *testing.T) { runCollaborationNativeOrigin(t, true) }
+func TestConnectionRecipeNativeOriginFailsClosed(t *testing.T) {
+	t.Parallel()
+	runCollaborationNativeOrigin(t, true)
+}
 func runCollaborationNativeOrigin(t *testing.T, recipe bool) {
 	for _, provider := range []Provider{Codex, Claude, Antigravity} {
 		for _, generic := range []bool{false, true} {

@@ -27,6 +27,8 @@ func countOutputSchema() map[string]any {
 }
 
 func TestOutputSchemaValidationBeforeWork(t *testing.T) {
+	t.Parallel()
+
 	for name, schema := range map[string]map[string]any{
 		"invalid type":            {"type": "not-a-type"},
 		"bad bound":               {"type": "number", "minimum": "one"},
@@ -110,6 +112,8 @@ func (m *statefulSchemaMarshaler) MarshalJSON() ([]byte, error) {
 }
 
 func TestOutputSchemaSnapshot(t *testing.T) {
+	t.Parallel()
+
 	for _, mode := range []string{"error", "panic", "change"} {
 		for _, after := range []int64{2, 3} {
 			t.Run(fmt.Sprintf("%s-after-%d", mode, after), func(t *testing.T) {
@@ -154,6 +158,8 @@ func TestOutputSchemaSnapshot(t *testing.T) {
 }
 
 func TestOutputSchemaDirectRuntimeSnapshot(t *testing.T) {
+	t.Parallel()
+
 	for _, provider := range []Provider{Codex, Claude} {
 		for _, mode := range []string{"error", "panic", "change"} {
 			for _, after := range []int64{2, 3} {
@@ -189,6 +195,8 @@ func TestOutputSchemaDirectRuntimeSnapshot(t *testing.T) {
 }
 
 func TestStructuredOutputOutOfRangeNumbers(t *testing.T) {
+	t.Parallel()
+
 	validator, err := compileOutputSchema(map[string]any{"type": "number", "minimum": 0})
 	if err != nil {
 		t.Fatal(err)
@@ -205,6 +213,8 @@ func TestStructuredOutputOutOfRangeNumbers(t *testing.T) {
 }
 
 func TestStructuredOutputDuplicateMembers(t *testing.T) {
+	t.Parallel()
+
 	validator, err := compileOutputSchema(map[string]any{
 		"type": "object",
 		"properties": map[string]any{"payload": map[string]any{
@@ -235,6 +245,8 @@ func TestStructuredOutputDuplicateMembers(t *testing.T) {
 }
 
 func TestOutputSchemaBundledResourcesAndNoRetrieval(t *testing.T) {
+	t.Parallel()
+
 	validator, err := compileOutputSchema(map[string]any{"$ref": "http://json-schema.org/draft-07/schema#/definitions/nonNegativeInteger"})
 	if err != nil {
 		t.Fatal("bundled standard meta-schema reference rejected", err)
@@ -267,6 +279,8 @@ func TestOutputSchemaBundledResourcesAndNoRetrieval(t *testing.T) {
 }
 
 func TestStructuredOutputJSONAndDecoding(t *testing.T) {
+	t.Parallel()
+
 	validator, err := compileOutputSchema(countOutputSchema())
 	if err != nil {
 		t.Fatal(err)
@@ -317,6 +331,8 @@ func (*secretDecoder) UnmarshalJSON([]byte) error {
 }
 
 func TestOutputSchemaLocalReferencesAndNumberPrecision(t *testing.T) {
+	t.Parallel()
+
 	// An explicitly empty schema still requests structured output after a
 	// configuration round trip; nil alone disables it.
 	for _, schema := range []map[string]any{nil, {}} {
@@ -350,6 +366,8 @@ func TestOutputSchemaLocalReferencesAndNumberPrecision(t *testing.T) {
 }
 
 func TestStructuredOutputCustomBackendIsolationAndFailures(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	schema := countOutputSchema()
@@ -431,6 +449,8 @@ func TestStructuredOutputCustomBackendIsolationAndFailures(t *testing.T) {
 }
 
 func TestStructuredOutputNativeMappingsAndHealthyFollowups(t *testing.T) {
+	t.Parallel()
+
 	for _, provider := range []Provider{Codex, Claude} {
 		t.Run(string(provider), func(t *testing.T) {
 			schema := countOutputSchema()
@@ -504,6 +524,8 @@ func TestStructuredOutputNativeMappingsAndHealthyFollowups(t *testing.T) {
 }
 
 func TestStructuredOutputCancellationAndTextCompatibility(t *testing.T) {
+	t.Parallel()
+
 	for _, provider := range []Provider{Codex, Claude} {
 		t.Run(string(provider), func(t *testing.T) {
 			runtime := fixtureRuntime(t, provider)

@@ -121,6 +121,8 @@ func toolRPC(t *testing.T, e *toolEndpoint, method string, params any) json.RawM
 }
 
 func TestCollaborationToolsConstructionOrdersAndImmutableCatalog(t *testing.T) {
+	t.Parallel()
+
 	for _, generic := range []bool{false, true} {
 		t.Run(fmt.Sprint("generic=", generic), func(t *testing.T) {
 			sessions := make(chan collaborationToolSession, 2)
@@ -274,6 +276,8 @@ func TestCollaborationToolsConstructionOrdersAndImmutableCatalog(t *testing.T) {
 }
 
 func TestCollaborationToolsIdentityAndOperationValidation(t *testing.T) {
+	t.Parallel()
+
 	for _, generic := range []bool{false, true} {
 		t.Run(fmt.Sprint(generic), func(t *testing.T) {
 			var count atomic.Int32
@@ -375,6 +379,8 @@ func TestCollaborationToolsIdentityAndOperationValidation(t *testing.T) {
 }
 
 func TestCollaborationToolRevocationBoundaryAndBusyDetach(t *testing.T) {
+	t.Parallel()
+
 	input := make(chan Work, 1)
 	sessions := make(chan collaborationToolSession, 1)
 	h := newCollaborationTest(t, CollaborationOptions{Work: input})
@@ -449,6 +455,8 @@ func TestCollaborationToolRevocationBoundaryAndBusyDetach(t *testing.T) {
 }
 
 func TestCollaborationToolBindingDetachAndGrantRaces(t *testing.T) {
+	t.Parallel()
+
 	bridge := mustBridge(t, testOperation(func(context.Context, CollaborationInvocation, json.RawMessage) (any, error) { return "receipt", nil }))
 	input := make(chan Work, 1)
 	sessions := make(chan collaborationToolSession, 1)
@@ -502,6 +510,8 @@ func TestCollaborationToolBindingDetachAndGrantRaces(t *testing.T) {
 }
 
 func TestCollaborationToolReadinessAndTemplateFailures(t *testing.T) {
+	t.Parallel()
+
 	h := newCollaborationTest(t, CollaborationOptions{})
 	backend := backendFunc(func(context.Context, Request, func(Event)) (Response, error) { return Response{}, nil })
 	_, unprepared := toolTestTeam(t, nil, backend)
@@ -589,6 +599,8 @@ func TestCollaborationToolReadinessAndTemplateFailures(t *testing.T) {
 }
 
 func TestCollaborationOperationSchemaErrors(t *testing.T) {
+	t.Parallel()
+
 	op := testOperation(func(context.Context, CollaborationInvocation, json.RawMessage) (any, error) { return nil, nil })
 	for _, schema := range []map[string]any{
 		{"type": "object", "bad": func() {}},

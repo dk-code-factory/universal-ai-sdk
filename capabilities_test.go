@@ -11,6 +11,8 @@ import (
 )
 
 func TestReviewedCapabilitiesPureAndOwned(t *testing.T) {
+	t.Parallel()
+
 	for _, p := range []Provider{Codex, Claude, Antigravity} {
 		s, err := ReviewedCapabilities(p)
 		if err != nil {
@@ -51,6 +53,8 @@ func TestReviewedCapabilitiesPureAndOwned(t *testing.T) {
 	}
 }
 func TestCachedCapabilityNegotiation(t *testing.T) {
+	t.Parallel()
+
 	for _, tc := range []struct {
 		name string
 		env  []string
@@ -122,6 +126,8 @@ func TestCachedCapabilityNegotiation(t *testing.T) {
 	}
 }
 func TestAbsentModelCatalogIsUnknown(t *testing.T) {
+	t.Parallel()
+
 	r := fixtureRuntime(t, Antigravity, "GEMINI_API_KEY=test", "FIXTURE_NO_MODEL_CATALOG=1")
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -136,6 +142,8 @@ func TestAbsentModelCatalogIsUnknown(t *testing.T) {
 	}
 }
 func TestCustomBackendCapabilityCompatibility(t *testing.T) {
+	t.Parallel()
+
 	// The unchanged required Backend needs only Run; no native optional operation.
 	var backend Backend = backendFunc(func(context.Context, Request, func(Event)) (Response, error) { return Response{Text: "ok"}, nil })
 	team := newTestTeam(t, backend)
@@ -161,6 +169,8 @@ func TestCustomBackendCapabilityCompatibility(t *testing.T) {
 }
 
 func TestCapabilityContentAdmissionAgreesWithRuntimeGate(t *testing.T) {
+	t.Parallel()
+
 	for _, feature := range []Feature{FeatureImages, FeatureResources} {
 		for _, advertisement := range []string{"true", "false", "absent"} {
 			t.Run(string(feature)+"/"+advertisement, func(t *testing.T) {
@@ -252,6 +262,8 @@ func assertUnavailableContent(t *testing.T, err error) {
 }
 
 func TestContentWrapperAvailabilityAdmission(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := contentTestContext(t)
 	capture := filepath.Join(t.TempDir(), "capture")
 	r, config := contentFixtureRuntime(t, Antigravity, "FIXTURE_NO_CONTENT_IMAGE=1", "FIXTURE_CONTENT_CAPTURE="+capture)
