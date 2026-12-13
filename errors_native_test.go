@@ -261,9 +261,11 @@ func TestClaudeStructuredStatusAndExitBoundaries(t *testing.T) {
 }
 
 func TestClaudeStatusCancellationPrecedesStructuredOutput(t *testing.T) {
+	t.Parallel()
 	for _, operation := range []string{"start", "login"} {
 		for _, mode := range []string{"cancel", "deadline"} {
 			t.Run(operation+"/"+mode, func(t *testing.T) {
+				t.Parallel()
 				outer, stop := context.WithTimeout(context.Background(), 10*time.Second)
 				defer stop()
 				ready := filepath.Join(t.TempDir(), "auth-ready")
