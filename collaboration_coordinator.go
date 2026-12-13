@@ -58,6 +58,8 @@ type CoordinatorOptions struct {
 }
 
 type CoordinatorRevision struct {
+	Work string `json:",omitempty"` // Exact work/dependency/ownership/delivery/effect read set when enabled.
+
 	Peer  PeerRevision
 	State uint64
 }
@@ -90,6 +92,10 @@ type CoordinatorGroup struct {
 }
 
 type CoordinatorEffects struct {
+	Dependencies    []WorkDependency      `json:"dependencies,omitempty"`
+	Ownership       []WorkOwnershipChange `json:"ownership,omitempty"`
+	Reconciliations []WorkReconciliation  `json:"reconciliations,omitempty"`
+
 	Metadata    []CoordinatorMetadata     `json:"metadata,omitempty"`
 	Groups      []CoordinatorGroup        `json:"groups,omitempty"`
 	Grants      []CoordinatorGrant        `json:"grants,omitempty"`
@@ -240,9 +246,12 @@ func (h *Collaboration) CoordinatorResults() <-chan CoordinatorResult {
 	return h.coordinator.results
 }
 func (h *Collaboration) coordinatorRevisionLocked() CoordinatorRevision {
-	return CoordinatorRevision{Peer: h.peerRevisionLocked(), State: h.coordinator.revision}
+	return CoordinatorRevision{Peer: h.peerRevisionLocked(), State: h.coordinator.revision, Work: h.workReadSetLocked()}
 }
 func copyCoordinatorEffects(e CoordinatorEffects) CoordinatorEffects {
+	e.Dependencies = append([]WorkDependency(nil), e.Dependencies...)
+	e.Ownership = append([]WorkOwnershipChange(nil), e.Ownership...)
+	e.Reconciliations = append([]WorkReconciliation(nil), e.Reconciliations...)
 	e.Metadata = append([]CoordinatorMetadata(nil), e.Metadata...)
 	for i := range e.Metadata {
 		e.Metadata[i].Values = clone(e.Metadata[i].Values)
@@ -510,7 +519,10 @@ func (h *Collaboration) coordinatorDecision(input CoordinatorDecision) {
 	if err == nil {
 		err = h.coordinatorVariantLocked(r, d)
 	}
-	if err == nil && (len(d.Effects.Grants) > 0 || len(d.Effects.Access) > 0) && c.options.ValidateGrants == nil {
+	if err == nil && hasWorkEffects(d.Effects) {
+		_, err = h.prepareWorkEffectsLocked(d.Effects)
+	}
+	if err == nil && (len(d.Effects.Grants) > 0 || len(d.Effects.Access) > 0 || hasWorkEffects(d.Effects)) && c.options.ValidateGrants == nil {
 		err = ErrCoordinatorGrant
 	}
 	if err != nil {
@@ -518,7 +530,7 @@ func (h *Collaboration) coordinatorDecision(input CoordinatorDecision) {
 		h.mu.Unlock()
 		return
 	}
-	if len(d.Effects.Grants) == 0 && len(d.Effects.Access) == 0 {
+	if len(d.Effects.Grants) == 0 && len(d.Effects.Access) == 0 && !hasWorkEffects(d.Effects) {
 		err = h.coordinatorCommitLocked(r, d)
 		if errors.Is(err, ErrCollaborationOverflow) {
 			h.stopLocked(err)
@@ -586,6 +598,9 @@ func (h *Collaboration) coordinatorCheckLocked(r *coordinatorRecord, d Coordinat
 	if err := h.supervisorDecisionCheckLocked(r, d); err != nil {
 		return err
 	}
+	if r.route.assignment != nil && r.route.assignment.retired {
+		return ErrWorkOwnership
+	}
 	p := r.route.row.Proposal
 	s := r.route.source
 	controller := s.agent.c
@@ -614,10 +629,10 @@ func coordinatorStringsBounded(v []string, n int) bool {
 	return true
 }
 func coordinatorEffectsBounded(e CoordinatorEffects, o CoordinatorOptions) bool {
-	if !participantEffectsBounded(e, o) {
+	if !workEffectsBounded(e, o.MaxEffects, o.MaxBytes) || !participantEffectsBounded(e, o) {
 		return false
 	}
-	if len(e.Metadata)+len(e.Groups)+len(e.Grants)+len(e.Membership)+len(e.Patches)+len(e.Access)+len(e.SelfUpdates) > o.MaxEffects {
+	if len(e.Dependencies)+len(e.Ownership)+len(e.Reconciliations)+len(e.Metadata)+len(e.Groups)+len(e.Grants)+len(e.Membership)+len(e.Patches)+len(e.Access)+len(e.SelfUpdates) > o.MaxEffects {
 		return false
 	}
 	for _, m := range e.Metadata {

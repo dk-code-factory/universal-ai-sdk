@@ -33,6 +33,8 @@ type WorkLimits struct {
 // Assignee is an attached participant alias. Context may be nil. Goal is the
 // message sent to that participant; only host code determines terminal status.
 type Work struct {
+	Dependencies []WorkDependency
+
 	ID       string
 	Goal     string
 	Assignee string
@@ -50,6 +52,11 @@ type CollaborationControl struct{ CancelWorkID string }
 // The SDK reads Work directly without an additional intake queue; the caller
 // chooses its channel capacity. Neither input is ever closed by the SDK.
 type CollaborationOptions struct {
+	// Room installs immutable structural readiness and optional run bounds.
+	Room *CollaborationRoomOptions
+
+	WorkOwnership *WorkOwnershipOptions
+
 	Limits *CollaborationLimits
 
 	Work              <-chan Work
@@ -119,6 +126,10 @@ type CollaborationParticipant struct {
 // in admission order; participants are sorted by alias. Err is the first engine
 // failure (ordinary work failures do not fail the collaboration).
 type CollaborationSnapshot struct {
+	Room *RoomSnapshot
+
+	WorkOwnership *WorkOwnershipSnapshot
+
 	Limits *CollaborationLimitSnapshot
 
 	ID                string
@@ -145,6 +156,7 @@ type collaborationLease struct {
 	revision uint64
 }
 type collaborationWork struct {
+	callbacks     int // Actual admitted host operations, including legacy work.
 	limitDeadline time.Time
 	limitErr      error
 
@@ -172,6 +184,12 @@ type collaborationWork struct {
 // Existing Backend implementations must honor cancellation; user callbacks must
 // return, as with ordinary Agent.Close. Coordination holds no native slots.
 type Collaboration struct {
+	room *collaborationRoom
+
+	callbackActive   int
+	callbackRevision uint64
+	ownership        *collaborationOwnership
+
 	limits             *collaborationLimitState
 	limitClock         CollaborationClock
 	limitManual        *manualCollaborationClockState
@@ -242,11 +260,14 @@ func NewCollaboration(ctx context.Context, options CollaborationOptions) (*Colla
 	if options.WorkTimeout == 0 {
 		options.WorkTimeout = 5 * time.Minute
 	}
+	if err := normalizeRoomOptions(&options); err != nil {
+		return nil, err
+	}
 	clock, manual, clockErr := normalizeCollaborationClockOptions(&options)
 	if clockErr != nil {
 		return nil, clockErr
 	}
-	deliveryConfigured := options.Limits != nil || options.Delivery != nil || (options.WorkLiveness != nil && !options.WorkLiveness.Disabled)
+	deliveryConfigured := options.WorkOwnership != nil || options.Limits != nil || options.Delivery != nil || (options.WorkLiveness != nil && !options.WorkLiveness.Disabled)
 	if err := normalizeWorkDelivery(&options); err != nil {
 		return nil, err
 	}
@@ -293,6 +314,12 @@ func NewCollaboration(ctx context.Context, options CollaborationOptions) (*Colla
 	}
 	h.liveness, err = newCollaborationLiveness(h, options.WorkLiveness)
 	if err != nil {
+		return nil, err
+	}
+	if err := h.initRoom(); err != nil {
+		return nil, err
+	}
+	if err := h.initWorkOwnership(options.WorkOwnership); err != nil {
 		return nil, err
 	}
 	go h.loop(ctx)
@@ -461,6 +488,17 @@ func (h *Collaboration) signal() {
 	}
 }
 func (h *Collaboration) stopLocked(err error) {
+	if h.room != nil {
+		if h.room.reason == "" || h.room.reason == "input_closed" || h.room.reason == "max_admitted_work" {
+			h.room.reason = "stopped"
+		}
+	}
+	if h.ownership != nil {
+		h.ownership.cancel()
+		for _, p := range h.ownership.pending {
+			p.cancel(context.Canceled)
+		}
+	}
 	h.retireAllLimitsLocked()
 	h.supervisorStopLocked()
 	h.stopping = true
@@ -526,6 +564,7 @@ func (h *Collaboration) loop(ctx context.Context) {
 				h.assignedSettleLocked(w)
 			}
 		}
+		h.advanceRoomLocked()
 		h.advanceLimitsLocked()
 		h.advanceLivenessLocked()
 		h.advanceDeliveryLocked()
@@ -533,13 +572,16 @@ func (h *Collaboration) loop(ctx context.Context) {
 			work = nil
 			assignedWork = nil
 		}
-		if !h.accepting && h.active == 0 && h.nativeActive == 0 && !h.supervisorBusyLocked() && (h.liveness == nil || h.liveness.workers == 0) && (h.peers == nil || h.peers.pending == 0) && (h.coordinator == nil || h.coordinator.workers == 0) {
+		if !h.accepting && h.active == 0 && h.nativeActive == 0 && h.callbackActive == 0 && !h.supervisorBusyLocked() && (h.liveness == nil || h.liveness.workers == 0) && (h.peers == nil || h.peers.pending == 0) && (h.coordinator == nil || h.coordinator.workers == 0) && (h.ownership == nil || h.ownership.workers == 0) {
 			for alias := range h.leases {
 				h.releaseLocked(alias)
 			}
 			h.supervisorReleaseLocked()
 			h.stopLimitTimerLocked()
 			h.finished = true
+			if h.ownership != nil {
+				h.ownership.cancel()
+			}
 			close(h.admissions)
 			close(h.outcomes)
 			close(h.events)
@@ -589,7 +631,7 @@ func (h *Collaboration) loop(ctx context.Context) {
 				h.mu.Lock()
 				workOpen = false
 				if !assignedOpen {
-					h.accepting = false
+					h.sealIntakeLocked("input_closed")
 				}
 				h.mu.Unlock()
 				work = nil
@@ -601,7 +643,7 @@ func (h *Collaboration) loop(ctx context.Context) {
 				h.mu.Lock()
 				assignedOpen = false
 				if !workOpen {
-					h.accepting = false
+					h.sealIntakeLocked("input_closed")
 				}
 				h.mu.Unlock()
 				assignedWork = nil
@@ -673,6 +715,10 @@ func (h *Collaboration) admit(proposal Work) {
 	receipt := WorkAdmission{Correlation: correlation}
 	lease := h.leases[proposal.Assignee]
 	err := correlation.validate()
+	graph, graphErr := h.stageAdmissionDependenciesLocked(proposal.ID, proposal.Dependencies)
+	if err == nil {
+		err = graphErr
+	}
 	if err == nil && strings.TrimSpace(proposal.Goal) == "" {
 		err = errors.New("work goal cannot be empty")
 	}
@@ -738,6 +784,7 @@ func (h *Collaboration) admit(proposal Work) {
 			}
 			receipt.Err = err
 		} else {
+			h.publishAdmissionDependenciesLocked(graph)
 			h.work = append(h.work, w)
 			h.byID[proposal.ID] = w
 			h.active++
@@ -823,6 +870,8 @@ func (h *Collaboration) Snapshot() CollaborationSnapshot {
 		row.Capacities, row.Timeouts = h.limitOwnerBoundsLocked()
 		snapshot.Limits = &row
 	}
+	snapshot.Room = h.roomSnapshotLocked()
+	snapshot.WorkOwnership = h.ownershipSnapshotLocked()
 	for alias, lease := range h.leases {
 		snapshot.Participants = append(snapshot.Participants, CollaborationParticipant{Participant: alias, AgentID: lease.agent.c.id})
 	}

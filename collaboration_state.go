@@ -10,7 +10,7 @@ import (
 )
 
 func coordinatorNoEffects(e CoordinatorEffects) bool {
-	return len(e.Metadata)+len(e.Groups)+len(e.Grants)+len(e.Membership)+len(e.Patches)+len(e.Access)+len(e.SelfUpdates) == 0
+	return len(e.Dependencies)+len(e.Ownership)+len(e.Reconciliations)+len(e.Metadata)+len(e.Groups)+len(e.Grants)+len(e.Membership)+len(e.Patches)+len(e.Access)+len(e.SelfUpdates) == 0
 }
 
 // coordinatorCommitLocked stages every application effect before taking the
@@ -25,6 +25,10 @@ func (h *Collaboration) coordinatorCommitLocked(r *coordinatorRecord, d Coordina
 		return ErrCoordinatorDecision
 	}
 	if err := h.coordinatorVariantLocked(r, d); err != nil {
+		return err
+	}
+	workPlan, err := h.prepareWorkEffectsLocked(d.Effects)
+	if err != nil {
 		return err
 	}
 	var plan peerCommitPlan
@@ -141,6 +145,23 @@ func (h *Collaboration) coordinatorCommitLocked(r *coordinatorRecord, d Coordina
 		}
 		plan = peerCommitPlan{aliases: []string{r.row.Request.Proposal.Participant}, leases: []*collaborationLease{r.route.source}, content: d.Guidance}
 	}
+	for _, v := range workPlan.changes {
+		if v.input.Kind != "continue" && v.work == r.route.work {
+			if v.old == r.route.assignment {
+				return ErrWorkOwnership
+			}
+			for _, lease := range plan.leases {
+				if lease == v.old.lease {
+					return ErrWorkOwnership
+				}
+			}
+			for _, access := range d.Effects.Access {
+				if access.Participant == v.old.row.Participant {
+					return ErrWorkOwnership
+				}
+			}
+		}
+	}
 	participantPlan, err := h.participantPrepareLocked(r, d, members)
 	if err != nil {
 		return err
@@ -227,8 +248,15 @@ func (h *Collaboration) coordinatorCommitLocked(r *coordinatorRecord, d Coordina
 	if err := h.participantFinalLocked(r, participantPlan); err != nil {
 		return err
 	}
+	if d.Revision.Work != h.workReadSetLocked() {
+		return ErrWorkOwnership
+	}
+	if err := h.finalWorkEffectsLocked(workPlan, members, grantMaps); err != nil {
+		return err
+	}
 	// All potential failures precede this point. No outside callback participates
 	// in the commit, and native intent goroutines cannot run until h.mu is released.
+	h.applyWorkEffectsLocked(workPlan)
 	c.metadata = metadata
 	h.peers.groups = groups
 	if len(d.Effects.Groups) > 0 {
