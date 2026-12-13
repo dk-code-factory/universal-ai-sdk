@@ -2,6 +2,8 @@
 
 The repository is a library. These `main` packages demonstrate consumers that build their own workflow binaries.
 
+For offline public Room and Connection workflows, see the [collaboration recipes](collaboration/README.md), the [collaboration guide](../docs/collaboration.md), and `./scripts/check-collaboration-examples.sh`.
+
 ```sh
 go run ./examples/workflow
 go run ./examples/parallel
