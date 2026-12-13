@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -216,7 +217,73 @@ func (w *localWorkspace) remove(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return os.RemoveAll(w.container)
+	// Keep ownership metadata and the lease until all workspace content is gone,
+	// so cancellation or a crash during a large deletion remains recoverable.
+	entries, err := os.ReadDir(w.container)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if entry.Name() == "record.json" || entry.Name() == "lease" {
+			continue
+		}
+		if err := removeWorkspaceTree(ctx, filepath.Join(w.container, entry.Name())); err != nil {
+			return err
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	for _, name := range []string{"record.json", "lease"} {
+		if err := os.Remove(filepath.Join(w.container, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	return os.Remove(w.container)
+}
+
+// Observe cancellation between filesystem operations and bound each directory
+// batch. Individual filesystem calls still depend on the underlying OS/storage.
+func removeWorkspaceTree(ctx context.Context, path string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return os.Remove(path)
+	}
+	directory, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer directory.Close()
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		entries, readErr := directory.ReadDir(64)
+		for _, entry := range entries {
+			if err := removeWorkspaceTree(ctx, filepath.Join(path, entry.Name())); err != nil {
+				return err
+			}
+		}
+		if readErr != nil {
+			if readErr != io.EOF {
+				return readErr
+			}
+			break
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return os.Remove(path)
 }
 
 func managedWorkspaceGit(ctx context.Context, source string, args ...string) ([]byte, error) {

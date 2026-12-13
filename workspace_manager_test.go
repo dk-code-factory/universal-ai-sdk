@@ -59,6 +59,60 @@ func assertWorkspaceExists(t *testing.T, dir string, want bool) {
 	}
 }
 
+func managedClose(t *testing.T, ctx context.Context, close func() error) error {
+	t.Helper()
+	_, err := contentTestCall(t, ctx, func() (bool, error) { return true, close() })
+	return err
+}
+
+type cancelDuringRemovalContext struct {
+	context.Context
+	dir    string
+	count  int
+	cancel context.CancelFunc
+}
+
+func (c cancelDuringRemovalContext) Err() error {
+	entries, err := os.ReadDir(c.dir)
+	if err == nil && len(entries) < c.count {
+		c.cancel()
+	}
+	return c.Context.Err()
+}
+
+func TestManagedWorkspaceCleanupCancellationDuringDeletion(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	w, err := (&LocalWorkspaceManager{Root: t.TempDir()}).Create(ctx, WorkspaceRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	local := w.(*localWorkspace)
+	defer local.lease.Close()
+	for _, name := range []string{"first", "second", "third"} {
+		if err := os.WriteFile(filepath.Join(w.Directory(), name), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cleanupCtx, stop := context.WithCancel(ctx)
+	defer stop()
+	during := cancelDuringRemovalContext{Context: cleanupCtx, dir: w.Directory(), count: 3, cancel: stop}
+	if err := managedClose(t, ctx, func() error { return w.Cleanup(during) }); !errors.Is(err, context.Canceled) {
+		t.Fatal("deletion ignored cancellation", err)
+	}
+	remaining, err := os.ReadDir(w.Directory())
+	if err != nil || len(remaining) == 0 || len(remaining) == 3 {
+		t.Fatal("did not stop after deletion started", remaining, err)
+	}
+	assertWorkspaceExists(t, filepath.Join(local.container, "record.json"), true)
+	assertWorkspaceExists(t, filepath.Join(local.container, "lease"), true)
+	if err := managedClose(t, ctx, func() error { return w.Cleanup(ctx) }); err != nil {
+		t.Fatal(err)
+	}
+	assertWorkspaceExists(t, local.container, false)
+}
+
 func TestManagedWorkspaceDefaultAndIndependentInstances(t *testing.T) {
 	t.Parallel()
 	o, ctx := managedTeam(t, backendFunc(func(_ context.Context, r Request, _ func(Event)) (Response, error) {
@@ -121,10 +175,10 @@ func TestManagedWorkspaceCustomManagerAndExplicitOverride(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := a.Close(); err != nil {
+	if err := managedClose(t, ctx, a.Close); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.Close(); err != nil {
+	if err := managedClose(t, ctx, a.Close); err != nil {
 		t.Fatal(err)
 	}
 	if creates.Load() != 1 || cleanups.Load() != 1 {
@@ -135,7 +189,7 @@ func TestManagedWorkspaceCustomManagerAndExplicitOverride(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := a.Close(); err != nil {
+	if err := managedClose(t, ctx, a.Close); err != nil {
 		t.Fatal(err)
 	}
 	if creates.Load() != 1 || cleanups.Load() != 1 {
@@ -257,11 +311,11 @@ func TestManagedWorkspaceFailedBackendClosePreservesFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := a.Close(); !errors.Is(err, failure) {
+	if err := managedClose(t, ctx, a.Close); !errors.Is(err, failure) {
 		t.Fatal(err)
 	}
 	assertWorkspaceExists(t, a.Directory(), true)
-	if err := o.Close(); !errors.Is(err, failure) {
+	if err := managedClose(t, ctx, o.Close); !errors.Is(err, failure) {
 		t.Fatal("team lost backend close error", err)
 	}
 	// This fixture owns no processes; release its preserved handle explicitly.
@@ -281,10 +335,10 @@ func TestManagedWorkspaceCleanupFailureReachesTeamClose(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := a.Close(); !errors.Is(err, failure) {
+	if err := managedClose(t, ctx, a.Close); !errors.Is(err, failure) {
 		t.Fatal(err)
 	}
-	if err := o.Close(); !errors.Is(err, failure) {
+	if err := managedClose(t, ctx, o.Close); !errors.Is(err, failure) {
 		t.Fatal("team lost workspace cleanup error", err)
 	}
 }
@@ -322,7 +376,7 @@ func TestManagedWorkspaceGitWorktreeAndPreserve(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(dir, "untracked"), []byte("output"), 0600); err != nil {
 				t.Fatal(err)
 			}
-			if err := a.Close(); err != nil {
+			if err := managedClose(t, ctx, a.Close); err != nil {
 				t.Fatal(err)
 			}
 			assertWorkspaceExists(t, dir, preserve)
@@ -363,7 +417,7 @@ func TestManagedWorkspaceForkGetsIndependentDirectory(t *testing.T) {
 	if child.Directory() == a.Directory() {
 		t.Fatal("managed fork reused source workspace")
 	}
-	if err := a.Close(); err != nil {
+	if err := managedClose(t, ctx, a.Close); err != nil {
 		t.Fatal(err)
 	}
 	assertWorkspaceExists(t, child.Directory(), true)
