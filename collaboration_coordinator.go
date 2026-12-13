@@ -137,12 +137,16 @@ type CoordinatorRepair struct {
 }
 
 // CoordinatorDecision is host input for an exact request. Kind is accept,
-// reject, redirect, revise, update, or stop. Accept uses the original peer content
-// and candidate recipients; redirect requires exact recipients and content.
+// reject, redirect, revise, update, stop, or request_repair. Accept uses the
+// original peer content and candidate recipients; redirect requires exact
+// recipients and content.
 // Update is for state proposals; effects are the explicit host-approved state changes.
 // Accept/redirect may carry explicit accompanying state effects. Reject/revise/
-// stop permit no effects. Revise supplies bounded Guidance; it approves only a
-// repair prompt to the original sender. None of these variants finalizes work.
+// stop/request_repair permit no effects. Revise supplies bounded Guidance; it
+// approves only a repair prompt to the original sender. For review/revise,
+// request_repair names the exact current author artifact and reviewer evidence in
+// RepairTarget and sends bounded Guidance to that original author.
+// None of these variants finalizes work.
 // An identical ID retry has no repeated effect; changed retries conflict.
 type CoordinatorDecision struct {
 	RepairTarget *ReviewRepairTarget `json:",omitempty"`

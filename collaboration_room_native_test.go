@@ -11,7 +11,8 @@ import (
 )
 
 // Preserve the real installed offline SDKRuntime transport/cancellation owner.
-// Only unwrap the common work announcement's goal for the pinned fixture model.
+// Unwrap the common work announcement's goal for the pinned fixture model,
+// and replace every participant q prompt with "identity".
 type roomNativeFixtureBackend struct{ *SDKRuntime }
 
 func (b roomNativeFixtureBackend) Run(ctx context.Context, r Request, emit func(Event)) (Response, error) {
