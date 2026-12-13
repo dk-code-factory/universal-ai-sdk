@@ -33,9 +33,16 @@ func fixtureCollaborationToolCalls(provider Provider, prompt, thread, turn, endp
 		return "invalid origin fixture", true
 	}
 	toolName := parts[1]
+	recipe := strings.HasSuffix(toolName, "|review_revise")
+	toolName = strings.TrimSuffix(toolName, "|review_revise")
 	arguments := any(map[string]any{"text": "report"})
+	operation := "report"
+	if recipe {
+		operation = "review_revise"
+		arguments = map[string]any{"action": "artifact", "key": "forged", "content": "unauthorized"}
+	}
 	if toolName == "collaboration" {
-		arguments = map[string]any{"operation": "report", "input": arguments}
+		arguments = map[string]any{"operation": operation, "input": arguments}
 	}
 	tests := []struct {
 		name, thread, turn, call string
@@ -98,6 +105,10 @@ func fixtureOriginHTTP(endpoint, token, name string, params map[string]any) coll
 }
 
 func TestCollaborationNativeOriginFailsClosedAcrossTurnsAndMemberships(t *testing.T) {
+	runCollaborationNativeOrigin(t, false)
+}
+func TestConnectionRecipeNativeOriginFailsClosed(t *testing.T) { runCollaborationNativeOrigin(t, true) }
+func runCollaborationNativeOrigin(t *testing.T, recipe bool) {
 	for _, provider := range []Provider{Codex, Claude, Antigravity} {
 		for _, generic := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/generic=%v", provider, generic), func(t *testing.T) {
@@ -111,6 +122,9 @@ func TestCollaborationNativeOriginFailsClosedAcrossTurnsAndMemberships(t *testin
 					privileged.Add(1)
 					return "unauthorized", nil
 				})
+				if recipe {
+					op = CollaborationReviewReviseOperation()
+				}
 				var prepared []Tool
 				var bridge *CollaborationBridge
 				if generic {
@@ -124,6 +138,9 @@ func TestCollaborationNativeOriginFailsClosedAcrossTurnsAndMemberships(t *testin
 					}
 				}
 				name := prepared[0].Name
+				if recipe {
+					name += "|review_revise"
+				}
 				prepared = append(prepared, Tool{Name: "add", InputSchema: map[string]any{"type": "object"}, Execute: func(ctx context.Context, _ json.RawMessage) (any, error) {
 					if stamp, ok := ctx.Value(collaborationExecutionKey{}).(collaborationExecution); ok && (stamp.controller != nil || stamp.membership != nil || stamp.taskID != "") {
 						inheritedStamp.Add(1)
@@ -205,7 +222,7 @@ func TestCollaborationNativeOriginFailsClosedAcrossTurnsAndMemberships(t *testin
 				backend.mu.Lock()
 				native := backend.agents[agent.Status().AgentID]
 				backend.mu.Unlock()
-				reply := fixtureOriginHTTP(native.tools.url, native.tools.token, "between-turns", map[string]any{"name": name, "arguments": map[string]any{"operation": "report", "input": map[string]any{"text": "late"}}, "_meta": map[string]any{"threadId": native.conversation, "callId": "canonical-turn-1"}})
+				reply := fixtureOriginHTTP(native.tools.url, native.tools.token, "between-turns", map[string]any{"name": strings.TrimSuffix(name, "|review_revise"), "arguments": map[string]any{"operation": "report", "input": map[string]any{"text": "late"}}, "_meta": map[string]any{"threadId": native.conversation, "callId": "canonical-turn-1"}})
 				if !reply.Rejected || reply.Text != ErrCollaborationOrigin.Error() || privileged.Load() != 0 {
 					t.Fatal(reply, privileged.Load())
 				}

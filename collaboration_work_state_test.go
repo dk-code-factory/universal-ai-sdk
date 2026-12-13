@@ -59,14 +59,20 @@ func newAssignedFixture(t *testing.T, prebound bool, concurrency int, policy fun
 		cancel()
 		t.Fatal(err)
 	}
-	bridge := mustBridge(t, CollaborationWorkOperation(), CollaborationPeerOperation(), CollaborationCoordinatorOperation(), CollaborationParticipantOperation())
+	operations := RoomOperations()
+	aliases := []string{"a", "b", "supervisor"}
+	if opts.Connection != nil {
+		operations = ConnectionOperations()
+		aliases = []string{"a", "b"}
+	}
+	bridge := mustBridge(t, operations...)
 	configs := make(map[string]AgentConfig)
-	for _, alias := range []string{"a", "b", "supervisor"} {
+	for _, alias := range aliases {
 		tools := []Tool{bridge.Tool()}
 		name := "same"
 		if prebound {
 			name = alias
-			tools, err = f.h.Tools(alias, CollaborationWorkOperation(), CollaborationPeerOperation(), CollaborationCoordinatorOperation(), CollaborationParticipantOperation())
+			tools, err = f.h.Tools(alias, operations...)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -87,7 +93,7 @@ func newAssignedFixture(t *testing.T, prebound bool, concurrency int, policy fun
 		cancel()
 		t.Fatal(err)
 	}
-	for _, alias := range []string{"a", "b", "supervisor"} {
+	for _, alias := range aliases {
 		name := "same"
 		if prebound {
 			name = alias

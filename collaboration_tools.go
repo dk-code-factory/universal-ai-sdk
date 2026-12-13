@@ -143,6 +143,8 @@ type collaborationToolState struct {
 
 type collaborationExecutionKey struct{}
 type collaborationExecution struct {
+	recipe *ReviewReviseReference
+
 	assignment  *assignedAssignment
 	controller  *controller
 	membership  *collaborationLease

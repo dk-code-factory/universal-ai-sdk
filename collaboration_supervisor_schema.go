@@ -28,6 +28,8 @@ type SupervisorEffects struct {
 
 // SupervisorDecision has exactly the C3 decision variants and no status setter.
 type SupervisorDecision struct {
+	RepairTarget *ReviewRepairTarget `json:"repairTarget,omitempty"`
+
 	ID         string            `json:"id"`
 	Kind       string            `json:"kind"`
 	Recipients []string          `json:"recipients"`
@@ -71,7 +73,7 @@ func CoordinatorOutputSchema() map[string]any {
 	p := s["properties"].(map[string]any)
 	p["version"] = map[string]any{"type": "integer", "const": 1}
 	d := p["decision"].(map[string]any)["properties"].(map[string]any)
-	d["kind"] = map[string]any{"type": "string", "enum": []string{"accept", "reject", "redirect", "revise", "update", "stop"}}
+	d["kind"] = map[string]any{"type": "string", "enum": []string{"accept", "reject", "redirect", "revise", "update", "stop", "request_repair"}}
 	return s
 }
 
@@ -138,7 +140,7 @@ func supervisorResponseDecision(r SupervisorResponse, req CoordinatorRequest, ca
 		effects.Membership = append(effects.Membership, CoordinatorMembership{Participant: m.Participant, Detach: m.Detach, Agent: a})
 	}
 	d := r.Decision
-	return CoordinatorDecision{ID: d.ID, RequestID: req.ID, ProposalID: req.Proposal.ProposalID, WorkID: req.Proposal.WorkID, Kind: d.Kind, Revision: r.Revision, Recipients: append([]string(nil), d.Recipients...), Content: d.Content, Reason: d.Reason, Guidance: d.Guidance, Effects: copyCoordinatorEffects(effects)}, nil
+	return copyCoordinatorDecision(CoordinatorDecision{RepairTarget: d.RepairTarget, ID: d.ID, RequestID: req.ID, ProposalID: req.Proposal.ProposalID, WorkID: req.Proposal.WorkID, Kind: d.Kind, Revision: r.Revision, Recipients: append([]string(nil), d.Recipients...), Content: d.Content, Reason: d.Reason, Guidance: d.Guidance, Effects: copyCoordinatorEffects(effects)}), nil
 }
 
 func copySupervisorResponse(r *SupervisorResponse) *SupervisorResponse {

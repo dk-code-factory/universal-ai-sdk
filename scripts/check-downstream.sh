@@ -221,6 +221,19 @@ func main(){
  select{case <-room.Done():case <-ctx.Done():panic(ctx.Err())}
  if err:=room.Close();err!=nil{panic(err)}
  roomInput<-collab.Work{ID:"caller-owned"}
+ connectionInput:=make(chan collab.Work,1)
+ zeroRevisions:=0
+ connection,err:=collab.RunConnection(ctx,collab.RunConnectionOptions{ConnectionOptions:collab.ConnectionOptions{Participants:[2]string{"author","reviewer"},Work:connectionInput,ReviewRevise:&collab.ReviewReviseOptions{Author:"author",Reviewer:"reviewer",MaxRevisions:&zeroRevisions}},MaxAdmittedWork:1,MaxElapsed:time.Second})
+ if err!=nil{panic(err)}
+ if connection.Core().AssignedAdmissions()!=connection.Admissions()||connection.Core().AssignedOutcomes()!=connection.Outcomes(){panic("connection output identity")}
+ if len(agents.ConnectionOperations())!=5{panic("connection catalog")}
+ if _,err:=connection.Tools("author");err!=nil{panic(err)}
+ connectionInput<-collab.Work{ID:"unready-pair",Goal:"no native task",Assignments:[]collab.Assignment{{Participant:"author",Responsibility:"write"},{Participant:"reviewer",Responsibility:"review"}}}
+ select{case a:=<-connection.Admissions():if a.Admitted||a.Err==nil{panic("unready connection admitted")};case <-ctx.Done():panic(ctx.Err())}
+ if err:=connection.Stop();err!=nil{panic(err)}
+ select{case <-connection.Done():case <-ctx.Done():panic(ctx.Err())}
+ if err:=connection.Close();err!=nil{panic(err)}
+
  _=collab.Outcome{Work:agents.AssignedWorkSnapshot{WorkID:"public"}}
  _=agents.Task{"builder","positional compatibility"}
 }

@@ -86,6 +86,9 @@ func (h *Collaboration) runNativeIntent(ctx context.Context, intent collaboratio
 	defer runtime.KeepAlive(intent.lease.agent)
 	h.mu.Lock()
 	r := h.enqueueNativeIntentLocked(ctx, intent, -1)
+	if turn, ok := ctx.Value(supervisorExecutionKey{}).(*supervisorExecutionView); ok {
+		turn.native = r
+	}
 	h.mu.Unlock()
 	return h.awaitNativeIntent(r)
 }

@@ -413,7 +413,10 @@ func (h *Collaboration) rootLimitDeadlineLocked(w *collaborationWork, parent *co
 	if err != nil {
 		return now, time.Time{}, err
 	}
-	if w.limitDeadline.Before(d) {
+	// Proposal deadlines cross a UTC/JSON boundary and lose monotonic metadata.
+	// Clamp their wall instant as well: equal monotonic instants can have slightly
+	// different wall readings after clock calibration.
+	if w.limitDeadline.Round(0).Before(d.Round(0)) {
 		d = w.limitDeadline
 	}
 	return now, d, nil

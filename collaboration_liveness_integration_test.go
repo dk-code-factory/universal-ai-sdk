@@ -226,8 +226,38 @@ func TestWorkLivenessFIFOAndAcceptedProviderBlockedBaseline(t *testing.T) {
 	}
 }
 func TestWorkLivenessRunningPingResetRetainsPhysicalAndAccounting(t *testing.T) {
-	clock := newCoordinatorClock()
-	f := newAssignedFixture(t, false, 2, rejectWorkPolicy, func(o *CollaborationOptions) { o.WorkLiveness = livenessOptions(clock) })
+	runPhysicalLivenessAccounting(t, false)
+}
+func TestConnectionLivenessPhysicalAccounting(t *testing.T) { runPhysicalLivenessAccounting(t, true) }
+func runPhysicalLivenessAccounting(t *testing.T, connection bool) {
+	legacy := newCoordinatorClock()
+	var clock CollaborationClock = legacy
+	var manual *ManualCollaborationClock
+	if connection {
+		manual = manualClockForTest(t, manualClockTestTime)
+		clock = manual
+	}
+	f := newAssignedFixture(t, false, 2, rejectWorkPolicy, func(o *CollaborationOptions) {
+		o.WorkLiveness = livenessOptions(clock)
+		if connection {
+			o.Connection = &CollaborationConnectionOptions{Participants: [2]string{"a", "b"}, ReviewRevise: &ReviewReviseOptions{Author: "a", Reviewer: "b"}}
+			o.Coordinator = &CoordinatorOptions{Decisions: make(chan CoordinatorDecision)}
+		}
+	})
+	tick := func(d time.Duration) {
+		if manual == nil {
+			livenessTick(f.h, legacy, d)
+			return
+		}
+		if err := manual.Advance(d); err != nil {
+			t.Fatal(err)
+		}
+		f.h.mu.Lock()
+		f.h.advanceLivenessLocked()
+		f.h.advanceDeliveryLocked()
+		f.h.liveness.timerChannelLocked()
+		f.h.mu.Unlock()
+	}
 	ss := f.start(t, "work", false)
 	close(ss["a"].finish)
 	// Wait on the actual original intent before advancing; no fake task outcome.
@@ -236,7 +266,7 @@ func TestWorkLivenessRunningPingResetRetainsPhysicalAndAccounting(t *testing.T) 
 	f.h.mu.Unlock()
 	collabDone(t, initial.done)
 	livenessAwait(t, f.h, func(s CollaborationSnapshot) bool { return s.AssignedWork[0].Assignments[0].Outcome != nil })
-	livenessTick(f.h, clock, 100*time.Millisecond)
+	tick(100 * time.Millisecond)
 	ping := collabReceive(t, f.sessions)
 	if ping.request.Participant != "a" {
 		t.Fatal(ping.request)
@@ -247,7 +277,7 @@ func TestWorkLivenessRunningPingResetRetainsPhysicalAndAccounting(t *testing.T) 
 	}
 	livenessReport(t, ping, "progress", "responded")
 	collabReceive(t, f.h.WorkStatusResults())
-	livenessTick(f.h, clock, 100*time.Millisecond)
+	tick(100 * time.Millisecond)
 	row = livenessRow(t, f.h, "work", "a")
 	if row.PingsIssued != 1 || row.LogicalOutstanding || !row.PhysicalOutstanding || row.Generation != 2 {
 		t.Fatal(row)
@@ -290,7 +320,7 @@ func TestWorkLivenessRunningPingResetRetainsPhysicalAndAccounting(t *testing.T) 
 	if err := f.h.Attach("a", f.agents[0]); err != nil {
 		t.Fatal(err)
 	}
-	livenessTick(f.h, clock, time.Second)
+	tick(time.Second)
 	if r := livenessRow(t, f.h, "work", "a"); r.PingsIssued != 2 || !r.Retired {
 		t.Fatal(r)
 	}

@@ -63,6 +63,9 @@ func CollaborationCoordinatorOperation() CollaborationOperation {
 			}
 			return h.coordinatorStateProposalLocked(inv, stamp, args.Key, args.Effects)
 		}
+		if h.reviewEnabled() {
+			return nil, ErrReviewRevise
+		}
 		if args.Action != "repair" || !coordinatorNoEffects(args.Effects) {
 			return nil, ErrCoordinatorRepair
 		}

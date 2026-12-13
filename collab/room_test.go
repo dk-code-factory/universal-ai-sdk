@@ -107,6 +107,9 @@ type fixture struct {
 }
 
 func newFixture(t *testing.T, bounded, prebound bool, adjust func(*collab.RoomOptions), extra ...agents.CollaborationOperation) *fixture {
+	return newPatternFixture(t, "room", bounded, prebound, adjust, extra...)
+}
+func newPatternFixture(t *testing.T, pattern string, bounded, prebound bool, adjust func(*collab.RoomOptions), extra ...agents.CollaborationOperation) *fixture {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	f := &fixture{work: make(chan collab.Work, 8), control: make(chan collab.Control, 8), proposals: make(chan agents.WorkStatusProposal, 8), decisions: make(chan agents.CoordinatorDecision, 16), backend: &backend{sessions: make(chan session, 16), running: map[string]int{}}, cancel: cancel}
@@ -137,7 +140,18 @@ func newFixture(t *testing.T, bounded, prebound bool, adjust func(*collab.RoomOp
 		adjust(&o)
 	}
 	var err error
-	if bounded {
+	if pattern == "connection" {
+		co := collab.ConnectionOptions{Participants: [2]string{"a", "b"}, Work: o.Work, Control: o.Control, Collaboration: o.Collaboration}
+		var connection *collab.Connection
+		if bounded {
+			connection, err = collab.RunConnection(ctx, collab.RunConnectionOptions{ConnectionOptions: co, MaxAdmittedWork: 2, MaxElapsed: 8 * time.Second})
+		} else {
+			connection, err = collab.NewConnection(ctx, co)
+		}
+		if connection != nil {
+			f.room = connection.Room
+		}
+	} else if bounded {
 		f.room, err = collab.RunRoom(ctx, collab.RunRoomOptions{RoomOptions: o, MaxAdmittedWork: 2, MaxElapsed: 8 * time.Second})
 	} else {
 		f.room, err = collab.NewRoom(ctx, o)
@@ -219,11 +233,13 @@ func invoke(t *testing.T, s session, name string, input any) (any, error) {
 	return nil, nil
 }
 
-func TestRoomPublicConformance(t *testing.T) {
+func TestRoomPublicConformance(t *testing.T)       { runPublicConformance(t, "room") }
+func TestConnectionPublicConformance(t *testing.T) { runPublicConformance(t, "connection") }
+func runPublicConformance(t *testing.T, pattern string) {
 	for _, bounded := range []bool{false, true} {
 		for _, prebound := range []bool{false, true} {
 			t.Run(fmt.Sprint(bounded, "/", prebound), func(t *testing.T) {
-				f := newFixture(t, bounded, prebound, nil)
+				f := newPatternFixture(t, pattern, bounded, prebound, nil)
 				close(f.control)
 				if f.room.Admissions() != f.room.Core().AssignedAdmissions() || f.room.Outcomes() != f.room.Core().AssignedOutcomes() || f.room.Events() != f.room.Core().Events() || f.room.Done() != f.room.Core().Done() {
 					t.Fatal("output identity")
@@ -306,11 +322,13 @@ func TestRoomPublicConformance(t *testing.T) {
 	}
 }
 
-func TestRoomPublicLifetimeParity(t *testing.T) {
+func TestRoomPublicLifetimeParity(t *testing.T)       { runPublicLifetimeParity(t, "room") }
+func TestConnectionPublicLifetimeParity(t *testing.T) { runPublicLifetimeParity(t, "connection") }
+func runPublicLifetimeParity(t *testing.T, pattern string) {
 	for _, bounded := range []bool{false, true} {
 		for _, action := range []string{"cancel", "stop", "close", "external", "context", "overflow"} {
 			t.Run(fmt.Sprint(bounded, "/", action), func(t *testing.T) {
-				f := newFixture(t, bounded, false, func(o *collab.RoomOptions) {
+				f := newPatternFixture(t, pattern, bounded, false, func(o *collab.RoomOptions) {
 					if action == "overflow" {
 						o.Collaboration.EventCapacity = 1
 					}
@@ -374,7 +392,11 @@ func TestRoomPublicLifetimeParity(t *testing.T) {
 	}
 }
 
-func TestRoomPublicCallbackSettlement(t *testing.T) {
+func TestRoomPublicCallbackSettlement(t *testing.T) { runPublicCallbackSettlement(t, "room") }
+func TestConnectionPublicCallbackSettlement(t *testing.T) {
+	runPublicCallbackSettlement(t, "connection")
+}
+func runPublicCallbackSettlement(t *testing.T, pattern string) {
 	for _, bounded := range []bool{false, true} {
 		for _, prebound := range []bool{false, true} {
 			for _, ownership := range []bool{false, true} {
@@ -388,7 +410,7 @@ func TestRoomPublicCallbackSettlement(t *testing.T) {
 							<-release
 							return nil, nil
 						}}
-						f := newFixture(t, bounded, prebound, func(o *collab.RoomOptions) {
+						f := newPatternFixture(t, pattern, bounded, prebound, func(o *collab.RoomOptions) {
 							if ownership {
 								o.Collaboration.WorkOwnership = &agents.WorkOwnershipOptions{}
 							}

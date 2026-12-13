@@ -414,6 +414,9 @@ func (h *Collaboration) projectParticipantEffectsLocked(e CoordinatorEffects, a 
 func (h *Collaboration) projectCoordinatorRequestLocked(r CoordinatorRequest, a participantAudience) CoordinatorRequest {
 	r = copyCoordinatorRequest(r)
 	r.Effects.Reconciliations = nil
+	if h.reviewEnabled() && !a.coordinator && a.alias != h.options.Connection.ReviewRevise.Author && r.Proposal.ReviewRevise != nil {
+		r.Proposal.ReviewRevise.Guidance = ""
+	}
 	if h.participantPolicyLocked() == nil {
 		return r
 	}
@@ -472,6 +475,10 @@ func projectParticipantError(err, classified error) error {
 func (h *Collaboration) projectCoordinatorResultLocked(r CoordinatorResult, a participantAudience) CoordinatorResult {
 	r = copyCoordinatorResult(r)
 	r.Decision.Effects.Reconciliations = nil
+	if h.reviewEnabled() && !a.coordinator && a.alias != h.options.Connection.ReviewRevise.Author && r.Decision.Kind == "request_repair" {
+		r.Decision.Guidance = ""
+		r.Decision.RepairTarget = nil
+	}
 	if h.participantPolicyLocked() == nil {
 		return r
 	}
@@ -760,5 +767,5 @@ func participantErrorSentinels() []error {
 		ErrPeerDecision, ErrPeerConflict, ErrPeerPolicyClosed,
 		ErrCoordinatorDecision, ErrCoordinatorClosed, ErrCoordinatorRepair, ErrCoordinatorGrant,
 		ErrCollaborationTools, ErrCollaborationOrigin, ErrParticipantPolicy, ErrHostAccess, ErrReplacementRequired,
-		ErrWorkStatusPolicy, ErrWorkStatusStale, ErrWorkReportConflict}
+		ErrWorkStatusPolicy, ErrWorkStatusStale, ErrWorkReportConflict, ErrConnectionConfiguration, ErrReviewRevise, ErrReviewReviseExhausted}
 }

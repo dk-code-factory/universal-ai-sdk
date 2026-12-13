@@ -1463,3 +1463,13 @@ work. Native answers never finalize room work: host status and actual settlement
 are both required. Close releases borrowed Agents without closing them. Core()
 exposes the same profile-bearing engine for common extensions and recovery. See
 [room configuration, ownership and limits](docs/rooms.md).
+
+### Two-agent connections
+
+`collab.NewConnection` and bounded `collab.RunConnection` use the same engine
+with an immutable pair of participant aliases. Each AssignedWork supplies both
+responsibilities. Directed exchange routes only to the other participant.
+Optional `ReviewRevise` adds exact-artifact reviewer evidence and host-requested
+original-author child revisions, with finite `MaxRevisions`. Native answers and
+agreement remain pending until the caller's Go status policy decides completion.
+See [connection setup, review/revise and lifetime](docs/connections.md).
