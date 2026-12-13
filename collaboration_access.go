@@ -79,9 +79,13 @@ func CheckCollaborationAccess(ctx context.Context) error {
 		return ErrHostAccess
 	}
 	h := stamp.membership.handle
+	contextErr := ctx.Err()
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if err := h.collaborationInvocationLocked(ctx, proof.invocation, stamp, proof.operation); err != nil {
+	if !h.assignmentCurrentLocked(stamp.assignment, proof.invocation.WorkID) {
+		return ErrWorkStatusStale
+	}
+	if err := h.collaborationInvocationLocked(contextErr, proof.invocation, stamp, proof.operation); err != nil {
 		return err
 	}
 	g, err := h.participantAccessLocked(proof.invocation, proof.operation, proof.scope)
