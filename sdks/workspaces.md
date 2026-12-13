@@ -1,5 +1,41 @@
 # Workspace ownership and cleanup
 
+## Automatic agent workspaces
+
+`Start`, wrapper calls such as `Run`, and native `Fork` allocate a separate workspace for each SDK agent instance when its configured `Directory` is empty. Allocation happens before backend initialization and the resulting absolute path is supplied through `AgentConfig.Directory`. Two instances with the same name receive different directories. `agent.Directory()` exposes the assigned path. Provider-created native subagents remain under their provider's workspace policy.
+
+The default `LocalWorkspaceManager` creates empty folders under a per-user root in `os.TempDir()`. Configure a manager once to choose another root or create detached Git worktrees:
+
+```go
+team, err := agents.New(agents.Options{
+    Backend: runtime,
+    WorkspaceManager: &agents.LocalWorkspaceManager{
+        Root: "/workspaces/my-app",
+        SourceDirectory: "/repos/project",
+    },
+    Agents: map[string]agents.AgentConfig{
+        "builder": {Provider: agents.Codex},
+    },
+})
+// Handle err and defer team.Close(). No per-agent directory setup is needed.
+```
+
+`SourceDirectory` must be an existing absolute checkout without symlink components. Each worktree starts at source HEAD; uncommitted source changes are not copied. Git must be installed. A missing root is created with private permissions. Working-directory assignment does not impose a filesystem sandbox. `SDKRuntime.Directory` still holds runtime executables and provider state, separately from agent workspaces.
+
+`agent.Close()` cancels and drains work, shuts down the backend, then cleans the managed allocation. `team.Close()` also waits for in-progress allocation and cleans remaining agents. Failed startup cleans partial allocations using a fresh cleanup context. Cleanup failures are returned by agent/startup and team closure. If backend shutdown fails, the SDK retains the workspace because users may still be running. The finalizer makes a best-effort attempt; explicit closure is the application lifecycle boundary. Exiting the process does not execute deferred functions automatically.
+
+Automatic local cleanup removes all owned content, including agent commits, ignored files, and uncommitted changes. It also removes Git worktree registration. Persist wanted results before closing agents. Configure `Preserve: true` on the local manager to retain allocations instead; that policy is recorded for recovery too. Caller-supplied `AgentConfig.Directory` overrides bypass the manager and are never automatically cleaned. Thus existing `PrepareWorkspace(...).Bind(...)` callers retain their explicit resource ownership.
+
+Each recognized local allocation has an ownership record and a lifetime file lock. On subsequent creation under the same root, the local manager removes abandoned allocations whose locks are free; live leases, preserved allocations, and unrecognized folders are skipped. The bundled runtime passes the lease descriptor into its native harness, so a surviving harness can retain the lease after host exit. Recovery requires Unix file locks. Protect the root against outside mutation; identity checks reject observed replacements, but this is not an OS security boundary. Recovery failures are surfaced instead of silently deleting uncertain resources.
+
+## Custom workspace managers
+
+Implement `WorkspaceManager.Create(ctx, WorkspaceRequest) (ManagedWorkspace, error)` and pass it in `Options.WorkspaceManager`. Requests carry run ID, unique agent instance ID, configured name, provider, and fork lineage. Implement `ManagedWorkspace.Directory() string` and `Cleanup(context.Context) error` on the returned handle. Managers can provision remote mounts, copies, or another local layout without per-agent configuration.
+
+Managers must support concurrent creation, honor contexts, and return a stable existing absolute directory without symlinks on success. Return a nonnil handle alongside an error when partial allocation requires cleanup. Cleanup must be idempotent, honor its context, and touch only owned resources. The SDK invokes callbacks outside its locks. The SDK does not close a shared manager; each handle owns its allocation. Custom managers control their own crash recovery and any lifetime protection for custom backend processes. Configure managers before concurrent use.
+
+## Explicit workspace resources
+
 `PrepareWorkspace` separates workspace resources from agent ownership. Choose an existing caller directory or verified provider-native creation explicitly. A directory binding is not a filesystem sandbox: native and Go tools retain their own permissions and can access other paths.
 
 ```go
