@@ -69,7 +69,9 @@ func conformanceBoundaryAuthority(t *testing.T, factory conformanceFactory) {
 					t.Fatal(e)
 				}
 			case "membership":
-				if e := f.members["b"].Close(); e != nil {
+				closed := make(chan error, 1)
+				go func() { closed <- f.members["b"].Close() }()
+				if e := conformanceReceive(t, f.ctx, closed); e != nil {
 					t.Fatal(e)
 				}
 			case "assignment":

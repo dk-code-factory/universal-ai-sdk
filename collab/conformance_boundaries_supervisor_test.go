@@ -68,7 +68,9 @@ func conformanceBoundarySupervisor(t *testing.T, factory conformanceFactory) {
 			case "cancel":
 				f.input.Control <- agents.CollaborationControl{CancelWorkID: "supervised"}
 			case "external_close":
-				if e := f.supervisor.Close(); e != nil {
+				closed := make(chan error, 1)
+				go func() { closed <- f.supervisor.Close() }()
+				if e := conformanceReceive(t, f.ctx, closed); e != nil {
 					t.Fatal(e)
 				}
 			case "failed_valid":

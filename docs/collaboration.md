@@ -197,7 +197,9 @@ aggregate completion independently. A keyed `Core().ProposePipelineStage` can
 explicitly reevaluate an existing output without rerunning its native task.
 
 All-successful joins require every selected successful host-accepted source.
-All-settled joins retain each declared terminal outcome and labeled partial data.
+All-settled joins retain each declared terminal outcome descriptor. Their explicit
+`PipelinePartialDataInclude` policy permits validated failed/cancelled partial
+payloads; `PipelinePartialDataOmit` omits those dependency payloads.
 Dependency `Outcome` carries only the validated declared payload. An invalid
 payload has a nonnil `ValueError` and nil dependency `Outcome`; raw native recovery
 outcomes remain in assignment snapshots and stage policy reports.

@@ -194,7 +194,9 @@ func conformanceBoundaryTerminal(t *testing.T, factory conformanceFactory) {
 			}
 			switch mode {
 			case "external_close":
-				if e := f.members["a"].Close(); e != nil {
+				closed := make(chan error, 1)
+				go func() { closed <- f.members["a"].Close() }()
+				if e := conformanceReceive(t, f.ctx, closed); e != nil {
 					t.Fatal(e)
 				}
 			case "exhaustion":
