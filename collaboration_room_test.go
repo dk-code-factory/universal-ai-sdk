@@ -11,6 +11,30 @@ import (
 	"time"
 )
 
+// Retain even an unexpectedly accepted constructor result before assertions.
+func constructRoomTest(t *testing.T, options CollaborationOptions) (*Collaboration, error) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	var h *Collaboration
+	t.Cleanup(func() {
+		cancel()
+		if h == nil {
+			return
+		}
+		closed := make(chan struct{})
+		go func() { _ = h.Close(); close(closed) }()
+		select {
+		case <-closed:
+		case <-time.After(3 * time.Second):
+			t.Error("room construction cleanup timed out")
+		}
+		runtime.KeepAlive(h)
+	})
+	var err error
+	h, err = NewCollaboration(ctx, options)
+	return h, err
+}
+
 func roomFixture(t *testing.T, prebound, bounded bool, concurrency int, adjust func(*CollaborationOptions)) *assignedFixture {
 	return newAssignedFixture(t, prebound, concurrency, acceptWorkPolicy, func(o *CollaborationOptions) {
 		o.Peers = &PeerOptions{Timeout: 5 * time.Second}
@@ -256,8 +280,7 @@ func TestRoomConfigurationAndCounterfeitCatalog(t *testing.T) {
 	} {
 		o := base
 		mutate(&o)
-		if h, err := NewCollaboration(context.Background(), o); err == nil {
-			_ = h.Close()
+		if _, err := constructRoomTest(t, o); err == nil {
 			t.Fatal("invalid room accepted")
 		}
 	}
@@ -573,7 +596,7 @@ func TestRoomSupervisorRegistrationReadiness(t *testing.T) {
 
 func TestRoomCalendarBoundAndNoProfileMutation(t *testing.T) {
 	clock, _ := NewManualCollaborationClock(time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC))
-	_, err := NewCollaboration(context.Background(), CollaborationOptions{Room: &CollaborationRoomOptions{Required: []RoomParticipantRequirement{{Participant: "a"}}, MaxAdmittedWork: 1, MaxElapsed: 2 * time.Second}, Limits: &CollaborationLimits{Clock: clock}})
+	_, err := constructRoomTest(t, CollaborationOptions{Room: &CollaborationRoomOptions{Required: []RoomParticipantRequirement{{Participant: "a"}}, MaxAdmittedWork: 1, MaxElapsed: 2 * time.Second}, Limits: &CollaborationLimits{Clock: clock}})
 	if !errors.Is(err, ErrRoomConfiguration) {
 		t.Fatal("overflowed room deadline", err)
 	}
