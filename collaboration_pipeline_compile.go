@@ -31,9 +31,9 @@ func normalizePipelineLimits(l PipelineGraphLimits) (PipelineGraphLimits, error)
 	if l.CallbackTimeout == 0 {
 		l.CallbackTimeout = 30 * time.Second
 	}
-	// Every possible stage can retain terminal/output records and four kinds
-	// of callback attempt. Check arithmetic before any graph allocation. This is
-	// capacity validation, not a reservation in an existing runtime owner.
+	// Check arithmetic for the descriptor-based history admission floor before
+	// graph allocation. This does not bound all later generation history or
+	// reserve runtime capacity; admission separately reserves MaxHistory.
 	maxInt := int(^uint(0) >> 1)
 	if l.MaxStages > maxInt/4 || l.MaxEdges > maxInt-2*l.MaxStages || l.MaxAttempts > (maxInt-l.MaxEdges-2*l.MaxStages)/(4*l.MaxStages) {
 		return l, pipelineInvalid("record capacity overflows")
@@ -203,8 +203,9 @@ func CompilePipelineGraph(input PipelineGraph) (*CompiledPipelineGraph, error) {
 	if err := g.compileOrder(stages); err != nil {
 		return nil, err
 	}
-	// Conservative complete stage/output + edge decision + attempt history. Each
-	// stage can have transform, acceptance and branch/join decision attempts.
+	// Descriptor-based history admission floor, not an upper bound on execution
+	// history. W3 generations can retain additional output/join/decision records.
+	// MaxHistory is the runtime hard budget, including terminal recovery space.
 	g.records = 2*n + len(g.graph.Edges) + 4*n*limits.MaxAttempts
 	if g.records > limits.MaxHistory {
 		return nil, pipelineInvalid("insufficient causal history capacity")
@@ -610,6 +611,10 @@ func (g *CompiledPipelineGraph) StageOrder() []string {
 	return out
 }
 
-// RecordCapacity is the conservative per-root causal history capacity checked
-// by compilation. It is not a runtime reservation or a native-attempt count.
+// RecordCapacity returns the descriptor-based history admission floor checked
+// by compilation. MaxHistory must also satisfy other configured limits. This is
+// not an upper bound on retained execution history: optional W3 generations can
+// consume more. Common admission reserves MaxHistory; history exhaustion stops
+// the collaboration with ErrWorkLimit while protecting terminal recovery.
+// This method reserves no runtime capacity and counts no native attempts.
 func (g *CompiledPipelineGraph) RecordCapacity() int { return g.records }

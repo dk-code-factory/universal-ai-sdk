@@ -181,6 +181,16 @@ cancels unfinished work at the original deadline. Repairs and branches do not
 reset run or work clocks. Persistent pipelines retain finite common work/history
 caps; they are not an unbounded retention service.
 
+`RecordCapacity()` is the compiler's descriptor-based admission floor for
+`MaxHistory`, not a worst-case history bound. Other configured limits still apply.
+Optional W3 generations retain extra output/join/decision records: a five-stage
+chain with selected branches, one-input Partial joins and four generations has a
+source-derived lower bound of 95 retained records despite a 94-record compiler
+floor. Size `MaxHistory` for the host's recovery policy. Common admission reserves that actual
+configured budget, including terminal recovery space. If history runs out, the
+engine stops with `ErrWorkLimit`, cancels work and retains terminal recovery;
+compilation does not promise that every permitted recovery schedule will fit.
+
 One root activation progresses with `MaxActive: 1` and global/provider concurrency
 one. Ready stage tasks use the existing fair queues and controller serialization.
 Native attempts, fallback, repairs, pings and supervisor turns use the sole W5

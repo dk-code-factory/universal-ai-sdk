@@ -178,7 +178,9 @@ func checkPipelineConstructor(t *testing.T, build func(context.Context) (*collab
 		go func() { joined <- p.Close() }()
 		select {
 		case err := <-joined:
-			if err != nil {
+			// Our own cancellation may win the main-loop race before Close.
+			// It is expected cleanup, while other failures remain errors.
+			if err != nil && !errors.Is(err, context.Canceled) {
 				t.Error("constructor cleanup", err)
 			}
 		case <-time.After(time.Second):

@@ -104,20 +104,30 @@ func TestPipelineRuntimeHostRefusalDoesNotExecuteTarget(t *testing.T) {
 	first := collabReceive(t, f.sessions)
 	close(first.finish)
 	collabReceive(t, f.h.WorkStatusResults())
-	select {
-	case <-f.sessions:
-		t.Fatal("policy refusal executed target")
-	case <-time.After(15 * time.Millisecond):
-	}
 	if s := pipelineWorkSnapshot(t, f); s.Status.terminal() {
 		t.Fatal(s)
 	}
 	f.control <- CollaborationControl{CancelWorkID: "refused"}
 	close(input)
-	if o := collabReceive(t, f.h.AssignedOutcomes()); o.Work.Status != WorkCancelled {
-		t.Fatal(o)
+	out := collabReceive(t, f.h.AssignedOutcomes())
+	if out.Work.Status != WorkCancelled {
+		t.Fatal(out)
 	}
 	collabDone(t, f.h.Done())
+	// Done joins every accepted native producer. This final invariant catches a
+	// target delayed until after the refusal observation or racing cancellation.
+	entries := f.team.Ledger().Entries()
+	if len(entries) != 1 || entries[0].TaskID != first.request.TaskID {
+		t.Fatal("refused target admitted an extra native task", entries)
+	}
+	if len(out.Work.Assignments) != 2 || out.Work.Assignments[1].TaskID != "" || out.Work.Assignments[1].Outcome != nil {
+		t.Fatal("refused target gained native attribution", out)
+	}
+	select {
+	case extra := <-f.sessions:
+		t.Fatal("refused target executed", extra.request)
+	default:
+	}
 }
 
 func pipelineFanInFixture(mode PipelineJoinMode) PipelineGraph {

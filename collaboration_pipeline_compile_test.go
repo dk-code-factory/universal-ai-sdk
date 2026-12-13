@@ -445,7 +445,13 @@ func TestPipelineCompileConcurrentSnapshots(t *testing.T) {
 	// returns can run concurrently with independent compiled descriptor reads.
 	g.Input.Schema["type"] = "string"
 	g.Stages[0].Dependencies[0] = "changed"
-	wg.Wait()
+	joined := make(chan struct{})
+	go func() { wg.Wait(); close(joined) }()
+	select {
+	case <-joined:
+	case <-time.After(3 * time.Second):
+		t.Fatal("concurrent graph snapshots did not finish")
+	}
 	if c.Graph().Input.Schema["type"] != "object" || c.StageOrder()[0] != "root" {
 		t.Fatal("immutable graph changed")
 	}
@@ -527,5 +533,63 @@ func TestPipelineCompileRejectsAddressableSchemaCallbacks(t *testing.T) {
 		if c, err := CompilePipelineGraph(pipelineStructuredFixture(map[string]any{"const": value})); c != nil || !errors.Is(err, ErrPipelineGraph) {
 			t.Fatal(c, err)
 		}
+	}
+}
+
+func TestPipelineCompileHistoryFloorAndGenerationBudget(t *testing.T) {
+	text := PipelineValueContract{Kind: PipelineText, MaxBytes: 256}
+	g := PipelineGraph{Input: text, Limits: PipelineGraphLimits{MaxStages: 5, MaxEdges: 4, MaxDepth: 5, MaxFanOut: 1, MaxHistory: 94, MaxAttempts: 4}}
+	ids := []string{"root", "middle1", "middle2", "middle3", "leaf"}
+	for i, id := range ids {
+		stage := PipelineStage{ID: id, Participant: "a", Responsibility: "finite generation history", Input: PipelineInputTransform{Mode: PipelineIdentity, IncludeRoot: i == 0, Output: text}, Output: text, Branch: PipelineBranchPolicy{Mode: PipelineBranchTerminal}}
+		if i > 0 {
+			edge := ids[i-1] + "-" + id
+			stage.Dependencies = []string{edge}
+			stage.Input.Sources = []PipelineTransformSource{{EdgeID: edge, Kind: PipelineText}}
+			stage.Join = &PipelineJoinPolicy{Mode: PipelinePartial, MinimumSuccessful: 1, Unused: PipelineUnusedSettle, Unselected: PipelineUnselectedExclude, Failure: PipelineFailureWait, PartialData: PipelinePartialDataOmit, Empty: PipelineEmptyReject, Unsatisfied: PipelineCancelWork, Select: func(context.Context, PipelineJoinInput) ([]string, error) { panic("compiler invoked join") }}
+			g.Edges = append(g.Edges, PipelineEdge{ID: edge, From: ids[i-1], To: id, Kind: PipelineText, Condition: PipelineEdgeSuccess})
+		}
+		if i < len(ids)-1 {
+			stage.Branch = PipelineBranchPolicy{Mode: PipelineBranchSelect, MaxSelected: 1, Empty: PipelineEmptyReject, OnError: PipelineCancelWork, Select: func(context.Context, PipelineBranchInput) ([]string, error) { panic("compiler invoked branch") }}
+		}
+		g.Stages = append(g.Stages, stage)
+	}
+	compiled, err := CompilePipelineGraph(g)
+	if err != nil || compiled.RecordCapacity() != 94 {
+		t.Fatal("admission floor changed", compiled, err)
+	}
+	// Source-derived W3 schedule, not an executed-generation claim: retire the
+	// first three nonleaf generations at their held branch (4 root records,
+	// 5 intermediate records); retire leaf generations at held output policy
+	// (3 records). The final generations seal (5,6,6 records respectively).
+	retainedRoot := 3*4 + 5
+	retainedMiddle := 3 * (3*5 + 6)
+	retainedLeaf := 3*3 + 6
+	if retainedRoot+retainedMiddle+retainedLeaf != 95 || retainedRoot+retainedMiddle+retainedLeaf <= compiled.RecordCapacity() {
+		t.Fatal("history floor mistaken for an upper bound")
+	}
+	// Host-configured runtime history is independent of the admission floor.
+	g.Limits.MaxHistory = 95
+	expanded, err := CompilePipelineGraph(g)
+	if err != nil || expanded.RecordCapacity() != 94 || expanded.Graph().Limits.MaxHistory != 95 {
+		t.Fatal(expanded, err)
+	}
+	// Other admission limits still apply; the descriptor floor alone is not
+	// the minimum valid budget for an independently enlarged worker limit.
+	g.Limits.MaxWorkers = 100
+	g.Limits.MaxHistory = 100
+	workers, err := CompilePipelineGraph(g)
+	if err != nil || workers.RecordCapacity() != 94 {
+		t.Fatal(workers, err)
+	}
+	g.Limits.MaxHistory = 94
+	if c, err := CompilePipelineGraph(g); c != nil || !errors.Is(err, ErrPipelineGraph) {
+		t.Fatal("worker/history contradiction accepted", c, err)
+	}
+	g.Limits.MaxWorkers = 0
+	g.Limits.MaxHistory = 0
+	defaults, err := CompilePipelineGraph(g)
+	if err != nil || defaults.Graph().Limits.MaxHistory != 8192 || defaults.RecordCapacity() != 94 {
+		t.Fatal("default history changed", defaults, err)
 	}
 }

@@ -243,8 +243,10 @@ type PipelineStage struct {
 
 // PipelineGraphLimits bounds static descriptors and prospective per-root causal
 // records/callbacks. Zero fields use finite defaults; negative fields reject.
-// MaxHistory must fit the compiler's conservative record capacity. These limits
-// reserve no runtime capacity or native permit; later core admission must do so.
+// MaxHistory is the per-root runtime history budget, including reserved terminal
+// recovery. It must meet RecordCapacity's compiler admission floor; optional W3
+// generations can require more and may exhaust the configured budget. Compilation
+// reserves no runtime capacity or native permit; common admission does so.
 type PipelineGraphLimits struct {
 	MaxStages, MaxEdges, MaxDepth, MaxFanOut, MaxIDBytes, MaxResponsibilityBytes int
 	MaxValueBytes, MaxSchemaBytes, MaxSchemaDepth, MaxDescriptorBytes            int

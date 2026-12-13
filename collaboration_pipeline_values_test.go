@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func pipelineValuesFixture(t *testing.T, root, input PipelineValueContract) *CompiledPipelineGraph {
@@ -268,7 +269,13 @@ func TestPipelineValuesCopyIsolationAndConcurrentReads(t *testing.T) {
 			}
 		}()
 	}
-	workers.Wait()
+	joined := make(chan struct{})
+	go func() { workers.Wait(); close(joined) }()
+	select {
+	case <-joined:
+	case <-time.After(3 * time.Second):
+		t.Fatal("concurrent value copies did not finish")
+	}
 	if string(first.Structured) != string(immutable.Structured) || string(immutable.Structured) != `{"n":9007199254740993}` {
 		t.Fatal("returned copies mutated shared input")
 	}
