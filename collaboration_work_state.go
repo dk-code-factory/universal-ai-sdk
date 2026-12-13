@@ -145,6 +145,10 @@ type assignedWorkRecord struct {
 	workers         int
 }
 type workReportRecord struct {
+	policyContext  context.Context
+	policyCancel   context.CancelFunc
+	policyDeadline time.Time
+
 	report             WorkReport
 	result             WorkStatusResult
 	supervisorLease    *collaborationLease  // Private non-assignee role authority.
@@ -249,6 +253,7 @@ func (h *Collaboration) assignedCancelLocked(w *collaborationWork, err error) {
 	if r == nil || r.row.Settled {
 		return
 	}
+	h.retireLimitWorkLocked(w)
 	h.liveness.retireWorkLocked(w, "cancelled")
 	r.row.CancellationRequested = true
 	if !r.row.Status.terminal() {
@@ -271,6 +276,7 @@ func (h *Collaboration) assignedCancelLocked(w *collaborationWork, err error) {
 func (h *Collaboration) assignedTerminalLocked(w *collaborationWork, status WorkStatus) {
 	r := w.assigned
 	r.row.Status = status
+	h.retireLimitWorkLocked(w)
 	h.liveness.retireWorkLocked(w, "terminal")
 	if status == WorkCancelled {
 		r.row.CancellationRequested = true
@@ -315,6 +321,18 @@ func validWorkText(s string, max int) bool {
 	return strings.TrimSpace(s) != "" && utf8.ValidString(s) && len(s) <= max
 }
 func (h *Collaboration) admitAssigned(input AssignedWork) {
+	preflights := make(map[string]CollaborationEligibility)
+	var preflightErr error
+	if h.options.Limits != nil {
+		for _, a := range input.Assignments {
+			value, err := h.admissionSpending(a.Participant)
+			if err != nil {
+				preflightErr = err
+				break
+			}
+			preflights[a.Participant] = value
+		}
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if !h.accepting {
@@ -330,6 +348,19 @@ func (h *Collaboration) admitAssigned(input AssignedWork) {
 	receipt := AssignedWorkAdmission{CollaborationID: h.id, WorkID: input.ID}
 	err := h.validateAssignedLocked(input)
 	if err == nil {
+		err = h.validateWorkCountOptions(input.Limits)
+	}
+	if err == nil {
+		err = preflightErr
+	}
+	if err == nil && h.limits != nil {
+		for _, a := range input.Assignments {
+			if err = h.admissionSourceLocked(a.Participant, preflights[a.Participant]); err != nil {
+				break
+			}
+		}
+	}
+	if err == nil {
 		timeout := input.Limits.Timeout
 		if timeout == 0 {
 			timeout = h.options.WorkTimeout
@@ -338,7 +369,7 @@ func (h *Collaboration) admitAssigned(input AssignedWork) {
 		if parent == nil {
 			parent = context.Background()
 		}
-		ctx, cancel := context.WithTimeout(parent, timeout)
+		ctx, cancel := h.workContext(parent, timeout)
 		execution, cancelExecution := context.WithCancel(ctx)
 		deadline, _ := ctx.Deadline()
 		r := &assignedWorkRecord{row: AssignedWorkSnapshot{CollaborationID: h.id, WorkID: input.ID, Goal: input.Goal, Status: WorkPending, Revision: 1, Limits: WorkLimits{Timeout: timeout}, Deadline: deadline}, context: ctx, execution: execution, cancelExecution: cancelExecution, reports: make(map[string]*workReportRecord)}
@@ -349,7 +380,12 @@ func (h *Collaboration) admitAssigned(input AssignedWork) {
 			lease := h.leases[v.Participant]
 			r.assignments = append(r.assignments, &assignedAssignment{row: WorkAssignmentSnapshot{WorkAssignment: v, AssignmentID: newID(), AgentID: lease.agent.c.id, Epoch: 1}, lease: lease, ready: make(chan struct{})})
 		}
-		if err := h.liveness.reserveLocked(w); err != nil {
+		if err := h.reserveWorkLimitsLocked(w, input.Limits, parent); err != nil {
+			cancelExecution()
+			cancel()
+			receipt.Err = err
+		} else if err := h.liveness.reserveLocked(w); err != nil {
+			h.rollbackWorkLimitsLocked(w)
 			cancelExecution()
 			cancel()
 			receipt.Err = err
@@ -609,6 +645,17 @@ func (h *Collaboration) admitWorkReportLocked(w *collaborationWork, report WorkR
 			}
 		}
 	}
+	if h.limits != nil {
+		duration := o.PolicyTimeout
+		if duration > h.limits.works[w.row.WorkID].row.Effective.CoordinationTimeout {
+			duration = h.limits.works[w.row.WorkID].row.Effective.CoordinationTimeout
+		}
+		rec.policyDeadline = h.limitClock.Now().Add(duration)
+		if w.limitDeadline.Before(rec.policyDeadline) {
+			rec.policyDeadline = w.limitDeadline
+		}
+		rec.policyContext, rec.policyCancel = context.WithCancel(r.context)
+	}
 	snapshot := h.assignedSnapshotLocked(w)
 	r.workers++
 	h.assigned.workers++
@@ -625,15 +672,23 @@ func (h *Collaboration) publishWorkStatusLocked(result WorkStatusResult) {
 func (h *Collaboration) evaluateWorkReport(w *collaborationWork, rec *workReportRecord, snapshot AssignedWorkSnapshot) {
 	r := w.assigned
 	ctx, cancel := context.WithTimeout(r.context, h.assigned.options.PolicyTimeout)
+	if rec.policyContext != nil {
+		cancel()
+		ctx = rec.policyContext
+		cancel = rec.policyCancel
+	}
 	decision, err := h.assigned.options.StatusPolicy(ctx, rec.report, copyAssignedWork(snapshot))
 	callbackErr := ctx.Err()
 	policyDeadline, _ := ctx.Deadline()
+	if rec.policyContext != nil {
+		policyDeadline = rec.policyDeadline
+	}
 	cancel()
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if err == nil {
 		err = callbackErr
-		if !time.Now().Before(policyDeadline) {
+		if !h.policyNow().Before(policyDeadline) {
 			err = context.DeadlineExceeded
 		}
 	}
@@ -646,7 +701,7 @@ func (h *Collaboration) evaluateWorkReport(w *collaborationWork, rec *workReport
 	unlock, authorityErr := h.assignedAuthorityLocked(w, rec.supervisorLease)
 	if err == nil {
 		err = authorityErr
-		if !time.Now().Before(policyDeadline) {
+		if !h.policyNow().Before(policyDeadline) {
 			err = context.DeadlineExceeded
 		}
 	}
@@ -686,6 +741,7 @@ func (h *Collaboration) evaluateWorkReport(w *collaborationWork, rec *workReport
 	h.mu.Lock()
 	rec.result = WorkStatusResult{WorkID: r.row.WorkID, ReportID: rec.report.ID, State: state, Decision: decision, Err: err, participantErr: participantErr}
 	r.row.Results = append(r.row.Results, rec.result)
+	rec.policyCancel = nil
 	r.workers--
 	h.assigned.workers--
 	h.supervisorStatusResultLocked(rec)

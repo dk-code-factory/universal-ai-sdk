@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"reflect"
 	"sort"
-	"time"
 )
 
 // CollaborationCoordinatorOperation prepares the fixed state/repair proposal
@@ -128,8 +127,17 @@ func (h *Collaboration) coordinatorStateProposalLocked(inv CollaborationInvocati
 	}
 	w := h.byID[inv.WorkID]
 	routeCtx, cancel := context.WithTimeout(w.routeContext, p.options.Timeout)
+	if h.limits != nil {
+		cancel()
+		routeCtx, cancel = context.WithCancel(w.routeContext)
+	}
 	deadline, _ := routeCtx.Deadline()
-	proposal := PeerProposal{Correlation: inv.Correlation, ProposalID: newID(), Key: key, AgentID: inv.AgentID, TaskID: inv.TaskID, MembershipRevision: inv.MembershipRevision, GrantRevision: inv.GrantRevision, Content: string(encoded), Revision: h.peerRevisionLocked(), CreatedAt: time.Now().UTC(), Deadline: deadline.UTC()}
+	created, deadline, deadlineErr := h.rootLimitDeadlineLocked(w, nil, deadline)
+	if deadlineErr != nil {
+		cancel()
+		return nil, deadlineErr
+	}
+	proposal := PeerProposal{Correlation: inv.Correlation, ProposalID: newID(), Key: key, AgentID: inv.AgentID, TaskID: inv.TaskID, MembershipRevision: inv.MembershipRevision, GrantRevision: inv.GrantRevision, Content: string(encoded), Revision: h.peerRevisionLocked(), CreatedAt: created, Deadline: deadline.UTC()}
 	route := &peerRoute{row: PeerRoutingRecord{Proposal: proposal, State: "pending"}, source: stamp.membership, work: w, context: routeCtx, cancel: cancel}
 	stamp.controller.mu.Lock()
 	route.stopGrant = context.AfterFunc(stamp.controller.collaborationTools.grantContext, cancel)

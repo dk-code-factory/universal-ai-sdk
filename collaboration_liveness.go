@@ -214,6 +214,10 @@ func (l *collaborationLiveness) reserveLocked(w *collaborationWork) error {
 		}
 	}
 	deadline, err := livenessDeadline(now, timeout, time.Time{})
+	if !w.limitDeadline.IsZero() {
+		deadline = w.limitDeadline
+		err = nil
+	}
 	if err != nil {
 		return err
 	}
@@ -622,6 +626,9 @@ func (l *collaborationLiveness) workWorkersLocked(w *collaborationWork) int {
 	return n
 }
 func (l *collaborationLiveness) timerChannelLocked() <-chan time.Time {
+	if l != nil && l.owner.limits != nil {
+		return l.owner.deadlineTimerChannelLocked()
+	}
 	if l != nil && l.owner.stopping {
 		l.stopTimerLocked()
 		return nil
