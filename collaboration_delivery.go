@@ -68,6 +68,9 @@ type WorkDeliverySnapshot struct {
 }
 
 type collaborationIntentRequest struct {
+	// Initialized before dispatch; owns internal binding before host event delivery.
+	event func(Event)
+
 	guard    *nativeIntentGuard
 	finished bool
 	taskID   string
@@ -244,6 +247,7 @@ func (h *Collaboration) activateDeliveryLocked(w *collaborationWork, token bool)
 func (h *Collaboration) enqueueNativeIntentLocked(ctx context.Context, intent collaborationNativeIntent, announcement int) *collaborationIntentRequest {
 	w := h.byID[intent.correlation.WorkID]
 	r := &collaborationIntentRequest{context: ctx, intent: intent, work: w, announcement: announcement, done: make(chan struct{})}
+	r.event = h.nativeIntentEvent(r)
 	if intent.ping != nil {
 		if !h.liveness.validPingLocked(intent.ping) {
 			h.rejectNativeIntentLocked(r, ErrWorkStatusStale)
@@ -454,6 +458,37 @@ func (h *Collaboration) finishNativeIntentLocked(q *collaborationIntentQueue, r 
 	close(r.done)
 	h.signal()
 }
+func (h *Collaboration) nativeIntentEvent(r *collaborationIntentRequest) func(Event) {
+	return func(e Event) {
+		if e.Type == "task.queued" {
+			h.mu.Lock()
+			r.taskID = e.TaskID
+			h.ownershipTaskQueuedLocked(r, e.TaskID)
+			if r.limit != nil {
+				if e := h.limits.queuedLocked(r.limit, e.TaskID); e != nil {
+					h.stopLocked(e)
+				}
+			}
+			if r.announcement >= 0 {
+				a := &r.work.delivery.Announcements[r.announcement]
+				a.Accepted = true
+				a.TaskID = e.TaskID
+				a.State = "accepted"
+				h.liveness.announcedLocked(r.work, r.intent.assignment, e.TaskID)
+			}
+			if r.intent.ping != nil {
+				h.liveness.pingQueuedLocked(r.intent.ping, e.TaskID)
+			}
+			if r.intent.kind == "assignment" {
+				r.intent.assignment.row.TaskID = e.TaskID
+			}
+			h.mu.Unlock()
+		}
+		if r.intent.event != nil {
+			r.intent.event(e)
+		}
+	}
+}
 func (h *Collaboration) submitNativeIntent(q *collaborationIntentQueue, r *collaborationIntentRequest) {
 	defer runtime.KeepAlive(r.intent.lease.agent)
 	c := r.intent.lease.agent.c
@@ -482,35 +517,7 @@ func (h *Collaboration) submitNativeIntent(q *collaborationIntentQueue, r *colla
 		}
 	}
 	if err == nil {
-		task, err = c.submitOwned(r.context, r.intent.prompt, nil, MessageOptions{Correlation: r.intent.correlation}, h, func(e Event) {
-			if e.Type == "task.queued" {
-				h.mu.Lock()
-				r.taskID = e.TaskID
-				h.ownershipTaskQueuedLocked(r, e.TaskID)
-				if r.limit != nil {
-					if e := h.limits.queuedLocked(r.limit, e.TaskID); e != nil {
-						h.stopLocked(e)
-					}
-				}
-				if r.announcement >= 0 {
-					a := &r.work.delivery.Announcements[r.announcement]
-					a.Accepted = true
-					a.TaskID = e.TaskID
-					a.State = "accepted"
-					h.liveness.announcedLocked(r.work, r.intent.assignment, e.TaskID)
-				}
-				if r.intent.ping != nil {
-					h.liveness.pingQueuedLocked(r.intent.ping, e.TaskID)
-				}
-				if r.intent.kind == "assignment" {
-					r.intent.assignment.row.TaskID = e.TaskID
-				}
-				h.mu.Unlock()
-			}
-			if r.intent.event != nil {
-				r.intent.event(e)
-			}
-		})
+		task, err = c.submitOwned(r.context, r.intent.prompt, nil, MessageOptions{Correlation: r.intent.correlation}, h, r.event)
 	}
 	// The final guard samples only SDK-owned channels under controller/clock
 	// locks. Reconcile its generic cancellation after returning without a task,

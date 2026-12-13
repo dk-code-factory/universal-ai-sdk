@@ -19,6 +19,25 @@ func newOwnershipRegressionFixture(t *testing.T, prebound bool, aliases []string
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	f := &assignedFixture{input: make(chan AssignedWork, 8), control: make(chan CollaborationControl, 8), sessions: make(chan collaborationToolSession, 16), cancel: cancel}
+	t.Cleanup(func() {
+		cancel()
+		done := make(chan struct{})
+		go func() {
+			if f.h != nil {
+				_ = f.h.Close()
+			}
+			if f.team != nil {
+				_ = f.team.Close()
+			}
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			t.Error("ownership regression cleanup timed out")
+		}
+		runtime.KeepAlive(f.agents)
+	})
 	legacy := make(chan Work, 8)
 	o := CollaborationOptions{Work: legacy, AssignedWork: &AssignedWorkOptions{Work: f.input, StatusPolicy: acceptWorkPolicy}, Control: f.control, WorkTimeout: 8 * time.Second, EventCapacity: 1024, Peers: &PeerOptions{}, Coordinator: &CoordinatorOptions{ValidateGrants: func(context.Context, CoordinatorRequest, CoordinatorDecision) error { return nil }}}
 	ownershipOptions(&o)
@@ -53,17 +72,6 @@ func newOwnershipRegressionFixture(t *testing.T, prebound bool, aliases []string
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		cancel()
-		done := make(chan struct{})
-		go func() { _ = f.h.Close(); _ = f.team.Close(); close(done) }()
-		select {
-		case <-done:
-		case <-time.After(3 * time.Second):
-			t.Error("ownership regression cleanup timed out")
-		}
-		runtime.KeepAlive(f.agents)
-	})
 	for _, alias := range aliases {
 		name := "same"
 		if prebound {
@@ -507,5 +515,262 @@ func TestWorkOwnershipChangedStampCannotRelinquishForeignTicket(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func ownershipSubmittingFixture(t *testing.T, prebound, features bool) (*assignedFixture, *collaborationIntentRequest, collaborationToolSession) {
+	t.Helper()
+	clock := manualClockForTest(t, manualClockTestTime)
+	f, _ := newOwnershipRegressionFixture(t, prebound, []string{"a", "b"}, CollaborationOperation{}, func(o *CollaborationOptions) {
+		if features {
+			o.Limits = &CollaborationLimits{Clock: clock, MaxNativeAttempts: 4}
+			o.WorkLiveness = &WorkLivenessOptions{Clock: clock, InactivityInterval: time.Hour}
+		}
+	})
+	admitOwnershipWork(t, f, ownershipWork("occupier", "a"))
+	first := collabReceive(t, f.sessions)
+	admitOwnershipWork(t, f, ownershipWork("submitting", "a"))
+	var request *collaborationIntentRequest
+	collabEventually(t, func() bool {
+		f.h.mu.Lock()
+		defer f.h.mu.Unlock()
+		w := f.h.byID["submitting"]
+		request = w.assigned.assignments[0].initial
+		return request != nil && w.delivery.Announcements[0].State == "ready"
+	})
+	return f, request, first
+}
+
+func TestWorkOwnershipClaimedSubmissionBeforeQueuedIdentity(t *testing.T) {
+	for _, prebound := range []bool{false, true} {
+		for _, features := range []bool{false, true} {
+			t.Run(fmt.Sprintf("prebound=%t/features=%t", prebound, features), func(t *testing.T) {
+				f, request, first := ownershipSubmittingFixture(t, prebound, features)
+				queued, release := make(chan Event, 1), make(chan struct{})
+				var once sync.Once
+				unblock := func() { once.Do(func() { close(release) }) }
+				t.Cleanup(unblock)
+				// The original a request still occupies its real per-lease queue.
+				// Wrap this ready request's actual callback before dispatch can read it.
+				f.h.mu.Lock()
+				publish := request.event
+				request.event = func(e Event) {
+					if e.Type == "task.queued" {
+						queued <- e
+						<-release
+					}
+					publish(e)
+				}
+				f.h.mu.Unlock()
+				finishPeerSession(first)
+				actual := collabReceive(t, queued)
+				collabEventually(t, func() bool { return findOwnershipWork(t, f.h, "occupier").Assignments[0].Outcome != nil })
+				// work.accept has really accepted this original task. The controller
+				// mutex is now free, but its internal task.queued binding is held.
+				if actual.TaskID == "" || actual.WorkID != "submitting" || actual.AgentID != f.agents[0].Status().AgentID {
+					t.Fatal(actual)
+				}
+				details := f.agents[0].DetailedStatus()
+				if len(details.Tasks) != 1 || details.Tasks[0].TaskID != actual.TaskID || details.Queued != 1 {
+					t.Fatal("real workload acceptance missing", details)
+				}
+				f.h.mu.Lock()
+				claimed := request.guard.authorization().Load() == 1 && !request.finished && request.taskID == "" && request.intent.assignment.row.TaskID == ""
+				f.h.mu.Unlock()
+				if !claimed {
+					t.Fatal("not an unfinished claimed submission before internal identity")
+				}
+				if features {
+					row := limitStateFor(t, f.h, "submitting")
+					if row.Accepted != 0 || row.Reserved != 1 || row.InFlight != 1 || len(row.Attempts) != 1 || row.Attempts[0].TaskID != "" {
+						t.Fatal("internal queued identity or reservation changed early", row)
+					}
+				}
+				w := findOwnershipWork(t, f.h, "submitting")
+				applyOwnership(t, f.h, "claimed-before-internal-queued", ownershipChange(w, "reassign", "b"))
+				snapshot := f.h.Snapshot()
+				w = findOwnershipWork(t, f.h, w.WorkID)
+				if len(snapshot.WorkOwnership.Fences) != 1 || !w.Assignments[0].ContinuationBlocked || len(w.History) != 1 || w.History[0].TaskID != "" {
+					t.Fatal("claimed submission lost its uncertainty fence", snapshot.WorkOwnership, w)
+				}
+				fence := snapshot.WorkOwnership.Fences[0]
+				if fence.PhysicalSettled || fence.Reconciled || len(fence.TaskIDs) != 0 || fence.Epoch != 1 || fence.AgentID != actual.AgentID {
+					t.Fatal(fence)
+				}
+				assertNoOwnershipSession(t, f)
+				if len(f.team.Ledger().Entries()) != 1 {
+					t.Fatal("unpublished accepted task invented settlement", f.team.Ledger().Entries())
+				}
+				// Exact host disposition does not release the actual submitting owner.
+				tx := WorkTransaction{ID: "host-disposition-before-publication", Revision: snapshot.WorkOwnership.Revision, Reconciliations: []WorkReconciliation{{WorkID: w.WorkID, FenceID: fence.ID, Revision: w.Revision, FenceRevision: fence.Revision, Outcome: "abandoned", Reason: "host retired the old native conversation"}}}
+				if _, err := f.h.ApplyWorkTransaction(context.Background(), tx); err != nil {
+					t.Fatal(err)
+				}
+				w = findOwnershipWork(t, f.h, w.WorkID)
+				tx = WorkTransaction{ID: "continue-before-real-publication", Revision: f.h.Snapshot().WorkOwnership.Revision, Ownership: []WorkOwnershipChange{ownershipChange(w, "continue", "b")}}
+				if _, err := f.h.ApplyWorkTransaction(context.Background(), tx); !errors.Is(err, ErrWorkUnresolved) {
+					t.Fatal("host disposition invented physical settlement", err)
+				}
+				unblock() // Forward the one real event, unchanged, to its original owner.
+				old := collabReceive(t, f.sessions)
+				if old.request.TaskID != actual.TaskID || old.request.Participant != "a" || old.request.WorkID != w.WorkID {
+					t.Fatal(old.request)
+				}
+				snapshot = f.h.Snapshot()
+				fence = snapshot.WorkOwnership.Fences[0]
+				if fence.PhysicalSettled || len(fence.TaskIDs) != 1 || fence.TaskIDs[0] != actual.TaskID {
+					t.Fatal("real identity was not added to original fence", fence)
+				}
+				if features {
+					row := limitStateFor(t, f.h, w.WorkID)
+					if row.Accepted != 1 || row.Reserved != 0 || row.InFlight != 1 || row.Attempts[0].TaskID != actual.TaskID || row.Attempts[0].Epoch != 1 {
+						t.Fatal(row)
+					}
+				}
+				finishPeerSession(old)
+				collabEventually(t, func() bool { return f.h.Snapshot().WorkOwnership.Fences[0].PhysicalSettled })
+				w = findOwnershipWork(t, f.h, w.WorkID)
+				if w.History[0].TaskID != actual.TaskID || w.History[0].Outcome == nil || w.History[0].Outcome.Result.TaskID != actual.TaskID {
+					t.Fatal(w)
+				}
+				entries := f.team.Ledger().Entries()
+				if len(entries) != 2 || entries[1].TaskID != actual.TaskID || !reflect.DeepEqual(entries[1], w.History[0].Outcome.Result.Cost) {
+					t.Fatal("old actual Wait/accounting owner changed", entries, w.History)
+				}
+				assertNoOwnershipSession(t, f)
+				applyOwnership(t, f.h, "fresh-explicit-after-real-settlement", ownershipChange(w, "continue", "b"))
+				next := collabReceive(t, f.sessions)
+				if next.request.Participant != "b" || next.request.TaskID == actual.TaskID || next.request.WorkID != w.WorkID {
+					t.Fatal(next.request)
+				}
+				finishPeerSession(next)
+				collabEventually(t, func() bool { return findOwnershipWork(t, f.h, w.WorkID).Assignments[0].Outcome != nil })
+				for _, id := range []string{w.WorkID, "occupier"} {
+					f.control <- CollaborationControl{CancelWorkID: id}
+				}
+				for i := 0; i < 2; i++ {
+					if out := collabReceive(t, f.h.AssignedOutcomes()); !out.Work.Settled {
+						t.Fatal(out)
+					}
+				}
+				if entries = f.team.Ledger().Entries(); len(entries) != 3 || entries[2].TaskID != next.request.TaskID {
+					t.Fatal("continuation replayed or lost actual accounting", entries)
+				}
+				if features {
+					row := limitStateFor(t, f.h, w.WorkID)
+					if row.Accepted != 2 || row.Reserved != 0 || row.InFlight != 0 || row.Attempts[0].TaskID != actual.TaskID || row.Attempts[1].TaskID != next.request.TaskID || row.Attempts[1].Epoch != 2 {
+						t.Fatal(row)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestWorkOwnershipClaimedSubmissionDefinitiveQueueRejection(t *testing.T) {
+	for _, prebound := range []bool{false, true} {
+		for _, features := range []bool{false, true} {
+			t.Run(fmt.Sprintf("prebound=%t/features=%t", prebound, features), func(t *testing.T) {
+				f, request, first := ownershipSubmittingFixture(t, prebound, features)
+				// Hold one real controller-accepted filler before its publication ends.
+				// Even if dequeued, it cannot acquire execution/clear Queued until then.
+				f.team.work.mu.Lock()
+				f.team.work.queueCapacity = 1
+				f.team.work.mu.Unlock()
+				queued, release := make(chan Event, 1), make(chan struct{})
+				var once sync.Once
+				unblock := func() { once.Do(func() { close(release) }) }
+				ctx, cancel := context.WithCancel(f.h.context)
+				t.Cleanup(func() { cancel(); unblock() })
+				type submission struct {
+					task *TaskHandle
+					err  error
+				}
+				submitted := make(chan submission, 1)
+				go func() {
+					task, err := f.agents[0].c.submitOwned(ctx, "real queued capacity filler", nil, MessageOptions{Correlation: Correlation{CollaborationID: f.h.id, WorkID: "capacity-filler", Participant: "a"}}, f.h, func(e Event) {
+						if e.Type == "task.queued" {
+							queued <- e
+							<-release
+						}
+					})
+					submitted <- submission{task, err}
+				}()
+				fillerEvent := collabReceive(t, queued)
+				if fillerEvent.TaskID == "" {
+					t.Fatal(fillerEvent)
+				}
+				finishPeerSession(first)
+				collabEventually(t, func() bool {
+					f.h.mu.Lock()
+					defer f.h.mu.Unlock()
+					return request.finished && request.intent.assignment.row.Outcome != nil
+				})
+				f.h.mu.Lock()
+				rejected := request.guard.authorization().Load() == 1 && request.taskID == "" && errors.Is(request.err, ErrQueueFull)
+				f.h.mu.Unlock()
+				w := findOwnershipWork(t, f.h, "submitting")
+				if !rejected || w.Assignments[0].TaskID != "" || w.Assignments[0].Outcome.Result.TaskID != "" || !errors.Is(w.Assignments[0].Outcome.Err, ErrQueueFull) {
+					t.Fatal("permit became invented acceptance", w)
+				}
+				if features {
+					row := limitStateFor(t, f.h, w.WorkID)
+					if row.Accepted != 0 || row.Reserved != 0 || row.InFlight != 0 || len(row.Attempts) != 1 || row.Attempts[0].State != "rejected" || row.Attempts[0].TaskID != "" {
+						t.Fatal("definitive rejection did not refund only unaccepted attempt", row)
+					}
+				}
+				if len(f.team.Ledger().Entries()) != 1 || f.team.Ledger().Entries()[0].TaskID != first.request.TaskID {
+					t.Fatal("rejection or held filler invented accounting", f.team.Ledger().Entries())
+				}
+				assertNoOwnershipSession(t, f)
+				unblock()
+				filler := collabReceive(t, submitted)
+				if filler.err != nil || filler.task == nil {
+					t.Fatal(filler)
+				}
+				actualFiller := collabReceive(t, f.sessions)
+				if actualFiller.request.TaskID != fillerEvent.TaskID || actualFiller.request.WorkID != "capacity-filler" {
+					t.Fatal(actualFiller.request)
+				}
+				finishPeerSession(actualFiller)
+				wait, stop := context.WithTimeout(context.Background(), 3*time.Second)
+				defer stop()
+				result, err := filler.task.Wait(wait)
+				if err != nil || result.TaskID != fillerEvent.TaskID || len(f.team.Ledger().Entries()) != 2 {
+					t.Fatal(result, err, f.team.Ledger().Entries())
+				}
+				// This real rejection has already returned: claimed is not accepted,
+				// and a finished no-task owner needs no uncertain-execution fence.
+				applyOwnership(t, f.h, "reassign-after-definitive-rejection", ownershipChange(w, "reassign", "b"))
+				w = findOwnershipWork(t, f.h, w.WorkID)
+				if len(f.h.Snapshot().WorkOwnership.Fences) != 0 || w.Assignments[0].ContinuationBlocked || w.History[0].TaskID != "" || !errors.Is(w.History[0].Outcome.Err, ErrQueueFull) {
+					t.Fatal(w)
+				}
+				next := collabReceive(t, f.sessions)
+				if next.request.Participant != "b" || next.request.WorkID != w.WorkID || next.request.TaskID == fillerEvent.TaskID || next.request.TaskID == first.request.TaskID {
+					t.Fatal(next.request)
+				}
+				finishPeerSession(next)
+				collabEventually(t, func() bool { return findOwnershipWork(t, f.h, w.WorkID).Assignments[0].Outcome != nil })
+				for _, id := range []string{w.WorkID, "occupier"} {
+					f.control <- CollaborationControl{CancelWorkID: id}
+				}
+				for i := 0; i < 2; i++ {
+					if out := collabReceive(t, f.h.AssignedOutcomes()); !out.Work.Settled {
+						t.Fatal(out)
+					}
+				}
+				entries := f.team.Ledger().Entries()
+				if len(entries) != 3 || entries[2].TaskID != next.request.TaskID || entries[2].Participant != "b" || entries[2].WorkID != w.WorkID {
+					t.Fatal(entries)
+				}
+				if features {
+					row := limitStateFor(t, f.h, w.WorkID)
+					if row.Accepted != 1 || row.Reserved != 0 || row.InFlight != 0 || len(row.Attempts) != 2 || row.Attempts[1].TaskID != next.request.TaskID || row.Attempts[1].Epoch != 2 {
+						t.Fatal(row)
+					}
+				}
+			})
+		}
 	}
 }
