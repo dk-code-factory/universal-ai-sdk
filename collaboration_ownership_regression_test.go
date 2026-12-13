@@ -851,6 +851,15 @@ func TestWorkOwnershipRetainedCallbackReturnInvalidatesUnrelatedValidator(t *tes
 						f.h.coordinatorDecision(oldDecision)
 						waitOwnershipSignal(t, oldEntered)
 						finishPeerSession(old)
+						// Observe actual Wait and assignment outcome before capturing
+						// the retirement revision; the C3 callback remains held.
+						collabEventually(t, func() bool {
+							f.h.mu.Lock()
+							defer f.h.mu.Unlock()
+							work := f.h.byID["retired"]
+							a := work.assigned.assignments[0]
+							return work.nativeActive == 0 && a.initial.finished && a.row.Outcome != nil && work.callbacks == 0 && work.assigned.workers == 0
+						})
 					} else {
 						finishPeerSession(old)
 						collabEventually(t, func() bool { return findOwnershipWork(t, f.h, "retired").Assignments[0].Outcome != nil })
