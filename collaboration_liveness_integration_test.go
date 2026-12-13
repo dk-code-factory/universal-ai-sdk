@@ -214,7 +214,7 @@ func TestWorkLivenessRunningPingResetRetainsPhysicalAndAccounting(t *testing.T) 
 	f.h.mu.Lock()
 	initial := f.h.byID["work"].assigned.assignments[0].initial
 	f.h.mu.Unlock()
-	<-initial.done
+	collabDone(t, initial.done)
 	livenessAwait(t, f.h, func(s CollaborationSnapshot) bool { return s.AssignedWork[0].Assignments[0].Outcome != nil })
 	livenessTick(f.h, clock, 100*time.Millisecond)
 	ping := collabReceive(t, f.sessions)
