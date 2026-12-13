@@ -277,7 +277,7 @@ func (h *Collaboration) advanceLimitsLocked() {
 		if w.assigned != nil {
 			for _, rec := range w.assigned.reports {
 				if rec.policyCancel != nil && !now.Before(rec.policyDeadline) {
-					rec.policyCancel()
+					rec.policyCancel(context.DeadlineExceeded)
 				}
 			}
 		}
@@ -358,10 +358,19 @@ func (h *Collaboration) deadlineTimerChannelLocked() <-chan time.Time {
 	}
 	if h.limitTimer == nil || !h.limitTimerDeadline.Equal(next) {
 		h.stopLimitTimerLocked()
-		h.limitTimer = h.limitClock.NewTimer(next.Sub(h.limitClock.Now()))
+		h.limitTimer = h.newDeadlineTimer(h.limitClock, next)
 		h.limitTimerDeadline = next
 	}
 	return h.limitTimer.C()
+}
+
+// newDeadlineTimer keeps opted-in manual registration in the same clock mutex
+// as Advance. Legacy injected clocks retain their existing relative-timer API.
+func (h *Collaboration) newDeadlineTimer(clock CollaborationClock, deadline time.Time) CollaborationTimer {
+	if h.limitManual != nil {
+		return h.limitManual.newTimerAt(deadline)
+	}
+	return clock.NewTimer(deadline.Sub(clock.Now()))
 }
 
 // A new root is bounded once in the same SDK domain; repairs preserve it exactly.

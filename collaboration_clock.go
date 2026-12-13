@@ -114,6 +114,25 @@ func (c *ManualCollaborationClock) NewTimer(d time.Duration) CollaborationTimer 
 	return timer
 }
 
+// newTimerAt registers an existing absolute deadline atomically against Advance.
+// Unlike Now followed by NewTimer, advancing between observation and registration
+// cannot move the deadline. Due timers publish once after releasing clock.mu.
+func (state *manualCollaborationClockState) newTimerAt(at time.Time) CollaborationTimer {
+	state.mu.Lock()
+	timer := &manualCollaborationTimer{clock: state, at: at, channel: make(chan time.Time, 1)}
+	now := state.now
+	due := !now.Before(at)
+	if !due {
+		timer.active = true
+		state.timers[timer] = struct{}{}
+	}
+	state.mu.Unlock()
+	if due {
+		deliverManualCollaborationClockSignals([]manualCollaborationClockSignal{{timer: timer, at: now}})
+	}
+	return timer
+}
+
 func (t *manualCollaborationTimer) C() <-chan time.Time { return t.channel }
 
 // Stop removes an active timer without closing or draining its channel. A timer

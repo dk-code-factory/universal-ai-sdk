@@ -146,7 +146,7 @@ type assignedWorkRecord struct {
 }
 type workReportRecord struct {
 	policyContext  context.Context
-	policyCancel   context.CancelFunc
+	policyCancel   context.CancelCauseFunc
 	policyDeadline time.Time
 
 	report             WorkReport
@@ -654,7 +654,8 @@ func (h *Collaboration) admitWorkReportLocked(w *collaborationWork, report WorkR
 		if w.limitDeadline.Before(rec.policyDeadline) {
 			rec.policyDeadline = w.limitDeadline
 		}
-		rec.policyContext, rec.policyCancel = context.WithCancel(r.context)
+		rec.policyContext, rec.policyCancel = context.WithCancelCause(r.context)
+		h.signal()
 	}
 	snapshot := h.assignedSnapshotLocked(w)
 	r.workers++
@@ -671,24 +672,35 @@ func (h *Collaboration) publishWorkStatusLocked(result WorkStatusResult) {
 }
 func (h *Collaboration) evaluateWorkReport(w *collaborationWork, rec *workReportRecord, snapshot AssignedWorkSnapshot) {
 	r := w.assigned
-	ctx, cancel := context.WithTimeout(r.context, h.assigned.options.PolicyTimeout)
+	var ctx context.Context
+	var cancel context.CancelFunc
 	if rec.policyContext != nil {
-		cancel()
 		ctx = rec.policyContext
-		cancel = rec.policyCancel
+		cancel = func() { rec.policyCancel(context.Canceled) }
+	} else {
+		ctx, cancel = context.WithTimeout(r.context, h.assigned.options.PolicyTimeout)
 	}
 	decision, err := h.assigned.options.StatusPolicy(ctx, rec.report, copyAssignedWork(snapshot))
 	callbackErr := ctx.Err()
 	policyDeadline, _ := ctx.Deadline()
 	if rec.policyContext != nil {
 		policyDeadline = rec.policyDeadline
+		// The first context cause distinguishes deadline expiry from earlier
+		// parent cancellation. Classify arbitrary callback errors outside locks,
+		// preserving their original wrapped evidence alongside the timeout.
+		if context.Cause(ctx) == context.DeadlineExceeded {
+			callbackErr = context.DeadlineExceeded
+			if errors.Is(err, context.Canceled) {
+				err = errors.Join(err, context.DeadlineExceeded)
+			}
+		}
 	}
 	cancel()
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if err == nil {
 		err = callbackErr
-		if !h.policyNow().Before(policyDeadline) {
+		if err == nil && !h.policyNow().Before(policyDeadline) {
 			err = context.DeadlineExceeded
 		}
 	}

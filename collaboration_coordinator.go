@@ -661,7 +661,7 @@ func (h *Collaboration) coordinatorArmLocked(r *coordinatorRecord, deadline time
 	h.coordinatorEndRequestLocked(r)
 	r.deadline = deadline
 	r.done = make(chan struct{})
-	timer := h.coordinator.options.Clock.NewTimer(deadline.Sub(h.coordinator.options.Clock.Now()))
+	timer := h.newDeadlineTimer(h.coordinator.options.Clock, deadline)
 	r.timer = timer
 	done := r.done
 	go func() {

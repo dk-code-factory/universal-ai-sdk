@@ -494,8 +494,7 @@ func (h *Collaboration) supervisorRun(s *collaborationSupervisor, r *supervisorR
 		r.record.State = "queued"
 		ctx, cancel := context.WithCancelCause(r.source.route.context)
 		stopSupervisor := context.AfterFunc(s.context, func() { cancel(context.Cause(s.context)) })
-		duration := r.deadline.Sub(h.coordinator.options.Clock.Now())
-		timer := h.coordinator.options.Clock.NewTimer(duration)
+		timer := h.newDeadlineTimer(h.coordinator.options.Clock, r.deadline)
 		h.mu.Unlock()
 		turnDone := make(chan struct{})
 		go func() {
