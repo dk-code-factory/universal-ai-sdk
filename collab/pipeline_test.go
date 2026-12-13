@@ -2,6 +2,7 @@ package collab_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"runtime"
 	"testing"
@@ -161,22 +162,103 @@ func TestPipelinePublicPersistentRunAndBothOrders(t *testing.T) {
 		}
 	}
 }
+
+// checkPipelineConstructor owns unexpected successful results before checking
+// assertions, so a regressed guard cannot strand a live common engine.
+func checkPipelineConstructor(t *testing.T, build func(context.Context) (*collab.Pipeline, error), want error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	var p *collab.Pipeline
+	t.Cleanup(func() {
+		cancel()
+		if p == nil {
+			return
+		}
+		joined := make(chan error, 1)
+		go func() { joined <- p.Close() }()
+		select {
+		case err := <-joined:
+			if err != nil {
+				t.Error("constructor cleanup", err)
+			}
+		case <-time.After(time.Second):
+			t.Error("constructor cleanup deadline")
+		}
+	})
+	var err error
+	p, err = build(ctx)
+	if want == nil {
+		if err != nil || p == nil {
+			t.Fatalf("otherwise-valid constructor: pipeline=%v error=%v", p, err)
+		}
+	} else if p != nil || !errors.Is(err, want) {
+		t.Fatalf("constructor: pipeline=%v error=%v; want nil pipeline and %v", p, err, want)
+	}
+}
+
 func TestPipelinePublicConstructionGuards(t *testing.T) {
 	g := publicPipelineGraph(t)
-	for _, o := range []collab.PipelineOptions{{Graph: g, Collaboration: agents.CollaborationOptions{Room: &agents.CollaborationRoomOptions{}}}, {Graph: g, Collaboration: agents.CollaborationOptions{Connection: &agents.CollaborationConnectionOptions{}}}, {Graph: g, Collaboration: agents.CollaborationOptions{Work: make(chan agents.Work)}}} {
-		if p, err := collab.NewPipeline(context.Background(), o); err == nil {
-			if p != nil {
-				_ = p.Close()
-			}
-			t.Fatal("conflicting profile/input accepted")
+	valid := func() collab.PipelineOptions {
+		return collab.PipelineOptions{
+			Graph: g, StatusPolicy: publicPipelinePolicy,
+			Collaboration: agents.CollaborationOptions{Coordinator: &agents.CoordinatorOptions{Decisions: make(chan agents.CoordinatorDecision)}},
 		}
 	}
-	for _, count := range []int{-1, 0} {
-		if p, err := collab.RunPipeline(context.Background(), collab.RunPipelineOptions{PipelineOptions: collab.PipelineOptions{Graph: g}, MaxAdmittedWork: count, MaxElapsed: time.Second}); err == nil {
-			if p != nil {
-				_ = p.Close()
-			}
-			t.Fatal("invalid run bound accepted")
-		}
+	// Positive controls establish that neither graph, policy nor other options
+	// independently reject the inputs used to isolate each guard below.
+	t.Run("valid-persistent", func(t *testing.T) {
+		checkPipelineConstructor(t, func(ctx context.Context) (*collab.Pipeline, error) { return collab.NewPipeline(ctx, valid()) }, nil)
+	})
+	t.Run("valid-run", func(t *testing.T) {
+		checkPipelineConstructor(t, func(ctx context.Context) (*collab.Pipeline, error) {
+			return collab.RunPipeline(ctx, collab.RunPipelineOptions{PipelineOptions: valid(), MaxAdmittedWork: 1, MaxElapsed: time.Second})
+		}, nil)
+	})
+	for _, tc := range []struct {
+		name     string
+		conflict func(*agents.CollaborationOptions)
+	}{
+		{"room", func(o *agents.CollaborationOptions) { o.Room = &agents.CollaborationRoomOptions{} }},
+		{"connection", func(o *agents.CollaborationOptions) { o.Connection = &agents.CollaborationConnectionOptions{} }},
+		{"work", func(o *agents.CollaborationOptions) { o.Work = make(chan agents.Work) }},
+		{"control", func(o *agents.CollaborationOptions) { o.Control = make(chan agents.CollaborationControl) }},
+		{"assigned-work", func(o *agents.CollaborationOptions) {
+			o.AssignedWork = &agents.AssignedWorkOptions{Work: make(chan agents.AssignedWork)}
+		}},
+	} {
+		t.Run("conflict/"+tc.name, func(t *testing.T) {
+			o := valid()
+			tc.conflict(&o.Collaboration)
+			checkPipelineConstructor(t, func(ctx context.Context) (*collab.Pipeline, error) { return collab.NewPipeline(ctx, o) }, agents.ErrPipeline)
+		})
+	}
+	for _, tc := range []struct {
+		name    string
+		count   int
+		elapsed time.Duration
+	}{
+		{"negative-count", -1, time.Second}, {"zero-count", 0, time.Second},
+		{"negative-elapsed", 1, -time.Nanosecond}, {"zero-elapsed", 1, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkPipelineConstructor(t, func(ctx context.Context) (*collab.Pipeline, error) {
+				return collab.RunPipeline(ctx, collab.RunPipelineOptions{PipelineOptions: valid(), MaxAdmittedWork: tc.count, MaxElapsed: tc.elapsed})
+			}, agents.ErrPipeline)
+		})
+	}
+}
+
+func TestPipelinePublicMandatoryCompanionPolicy(t *testing.T) {
+	g := publicPipelineGraph(t)
+	for _, bounded := range []bool{false, true} {
+		t.Run(fmt.Sprint("bounded=", bounded), func(t *testing.T) {
+			checkPipelineConstructor(t, func(ctx context.Context) (*collab.Pipeline, error) {
+				o := collab.PipelineOptions{Graph: g, Collaboration: agents.CollaborationOptions{Coordinator: &agents.CoordinatorOptions{Decisions: make(chan agents.CoordinatorDecision)}}}
+				if bounded {
+					return collab.RunPipeline(ctx, collab.RunPipelineOptions{PipelineOptions: o, MaxAdmittedWork: 1, MaxElapsed: time.Second})
+				}
+				return collab.NewPipeline(ctx, o)
+			}, agents.ErrWorkStatusPolicy)
+		})
 	}
 }
