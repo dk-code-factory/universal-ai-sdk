@@ -140,6 +140,13 @@ func main(){
  if s:=delivery.Snapshot().Delivery;!s.Configured||s.Mode!=agents.WorkDeliveryFIFO||s.MaxActive!=1||s.Pending!=0||s.Active!=0{panic("delivery recovery unavailable")}
  _=agents.WorkDeliveryOptions{Mode:agents.WorkDeliveryOverlap,MaxActive:2,MaxIntents:8,MaxIntentBytes:4096}
  _=agents.WorkDeliveryRecord{WorkID:"work",AdmissionSequence:1,Announcements:[]agents.WorkAnnouncement{{Content:"goal",Accepted:true,TaskID:"task"}}}
+ livenessCtx,livenessCancel:=context.WithCancel(context.Background())
+ liveness,err:=agents.NewCollaboration(livenessCtx,agents.CollaborationOptions{WorkLiveness:&agents.WorkLivenessOptions{InactivityInterval:time.Second,ResponseTimeout:time.Second,HandlerTimeout:time.Second,MaxPings:2,MaxEscalations:2,MaxHistory:8,MaxRecords:8,ReceiptCapacity:8,EscalationCapacity:8,MaxWorkers:1,Handler:func(ctx context.Context,e agents.WorkEscalation)error{return ctx.Err()}}})
+ if err!=nil{panic(err)};defer closeWithin(livenessCancel,func()error{err:=liveness.Close();if errors.Is(err,context.Canceled){return nil};return err})
+ if liveness.WorkPingReceipts()==nil||liveness.WorkEscalations()==nil||!liveness.Snapshot().Delivery.Configured{panic("liveness ports unavailable")}
+ _=agents.WorkPingReceipt{Correlation:correlation,Accepted:true,TaskID:"ping",Generation:1,Physical:true}
+ _=agents.WorkLivenessState{Correlation:correlation,Armed:true,LastReportID:"report",Pings:[]agents.WorkPingReceipt{}}
+ _=agents.WorkLivenessOptions{Disabled:true}
  assignedCtx,assignedCancel:=context.WithCancel(context.Background())
  assignedInput:=make(chan agents.AssignedWork,1)
  assigned,err:=agents.NewCollaboration(assignedCtx,agents.CollaborationOptions{AssignedWork:&agents.AssignedWorkOptions{Work:assignedInput,StatusPolicy:func(ctx context.Context,r agents.WorkReport,s agents.AssignedWorkSnapshot)(agents.WorkStatusDecision,error){return agents.WorkStatusDecision{Revision:s.Revision},ctx.Err()}}})

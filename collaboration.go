@@ -64,9 +64,11 @@ type CollaborationOptions struct {
 	Participants *ParticipantOptions
 	// AssignedWork enables explicit multi-assignee work with mandatory host policy.
 	AssignedWork *AssignedWorkOptions
-	// Delivery enables activation policy and fair native delivery. Nil preserves
-	// immediate controller queuing; a nonnil zero value selects bounded overlap.
+	// Delivery enables activation policy and fair native delivery. With work
+	// liveness disabled, nil preserves immediate controller queuing; a nonnil zero value selects bounded overlap.
 	Delivery *WorkDeliveryOptions
+	// WorkLiveness enables bounded explicit-update monitoring and fair overlap delivery.
+	WorkLiveness *WorkLivenessOptions
 }
 
 // WorkAdmission is the separate admission receipt. Rejected proposals have Err
@@ -121,6 +123,7 @@ type CollaborationSnapshot struct {
 	ParticipantPolicy *ParticipantPolicySnapshot
 	AssignedWork      []AssignedWorkSnapshot
 	Delivery          WorkDeliverySnapshot
+	WorkLiveness      []WorkLivenessState `json:",omitempty"`
 	Supervisor        *SupervisorSnapshot
 }
 
@@ -182,6 +185,7 @@ type Collaboration struct {
 	coordinator        *collaborationCoordinator
 	supervisor         *collaborationSupervisor
 	assigned           *collaborationAssigned
+	liveness           *collaborationLiveness
 	wake               chan struct{}
 	admissions         chan WorkAdmission
 	outcomes           chan WorkOutcome
@@ -220,7 +224,7 @@ func NewCollaboration(ctx context.Context, options CollaborationOptions) (*Colla
 	if options.WorkTimeout == 0 {
 		options.WorkTimeout = 5 * time.Minute
 	}
-	deliveryConfigured := options.Delivery != nil
+	deliveryConfigured := options.Delivery != nil || (options.WorkLiveness != nil && !options.WorkLiveness.Disabled)
 	if err := normalizeWorkDelivery(&options); err != nil {
 		return nil, err
 	}
@@ -240,6 +244,10 @@ func NewCollaboration(ctx context.Context, options CollaborationOptions) (*Colla
 		return nil, err
 	}
 	h := &Collaboration{deliveryConfigured: deliveryConfigured, assigned: assigned, coordinator: coordinator, peers: peers, context: ctx, id: newID(), options: options, accepting: true, leases: make(map[string]*collaborationLease), byID: make(map[string]*collaborationWork), intentQueues: make(map[*collaborationLease]*collaborationIntentQueue), wake: make(chan struct{}, 1), admissions: make(chan WorkAdmission, options.AdmissionCapacity), outcomes: make(chan WorkOutcome, options.OutcomeCapacity), events: make(chan Event, options.EventCapacity), done: make(chan struct{})}
+	h.liveness, err = newCollaborationLiveness(h, options.WorkLiveness)
+	if err != nil {
+		return nil, err
+	}
 	go h.loop(ctx)
 	return h, nil
 }
@@ -355,6 +363,7 @@ func (h *Collaboration) releaseLocked(participant string) {
 	if lease == nil {
 		return
 	}
+	h.liveness.retireLeaseLocked(lease)
 	c := lease.agent.c
 	c.mu.Lock()
 	if c.lease == h {
@@ -406,6 +415,7 @@ func (h *Collaboration) signal() {
 func (h *Collaboration) stopLocked(err error) {
 	h.supervisorStopLocked()
 	h.stopping = true
+	h.liveness.stopLocked("closed")
 	h.peerStopLocked()
 	h.participantStopLocked()
 	for _, lease := range h.leases {
@@ -467,12 +477,13 @@ func (h *Collaboration) loop(ctx context.Context) {
 				h.assignedSettleLocked(w)
 			}
 		}
+		h.advanceLivenessLocked()
 		h.advanceDeliveryLocked()
 		if !h.accepting {
 			work = nil
 			assignedWork = nil
 		}
-		if !h.accepting && h.active == 0 && h.nativeActive == 0 && !h.supervisorBusyLocked() && (h.peers == nil || h.peers.pending == 0) && (h.coordinator == nil || h.coordinator.workers == 0) {
+		if !h.accepting && h.active == 0 && h.nativeActive == 0 && !h.supervisorBusyLocked() && (h.liveness == nil || h.liveness.workers == 0) && (h.peers == nil || h.peers.pending == 0) && (h.coordinator == nil || h.coordinator.workers == 0) {
 			for alias := range h.leases {
 				h.releaseLocked(alias)
 			}
@@ -497,12 +508,22 @@ func (h *Collaboration) loop(ctx context.Context) {
 			if h.supervisor != nil {
 				close(h.supervisor.results)
 			}
+			if h.liveness != nil {
+				h.liveness.stopTimerLocked()
+				close(h.liveness.receipts)
+				close(h.liveness.escalations)
+			}
 			close(h.done)
 			h.mu.Unlock()
 			return
 		}
+		timerChannel := h.liveness.timerChannelLocked()
 		h.mu.Unlock()
 		select {
+		case <-timerChannel:
+			h.mu.Lock()
+			h.liveness.timerFiredLocked()
+			h.mu.Unlock()
 		case <-ctx.Done():
 			h.mu.Lock()
 			h.stopLocked(ctx.Err())
@@ -633,12 +654,20 @@ func (h *Collaboration) admit(proposal Work) {
 			deadline, _ := workCtx.Deadline()
 			w.routeContext, w.routeCancel = context.WithDeadline(parent, deadline)
 		}
-		h.work = append(h.work, w)
-		h.byID[proposal.ID] = w
-		h.active++
-		receipt.Admitted = true
-		receipt.AgentID = lease.agent.c.id
-		h.admitDeliveryLocked(w)
+		if err := h.liveness.reserveLocked(w); err != nil {
+			cancel()
+			if w.routeCancel != nil {
+				w.routeCancel()
+			}
+			receipt.Err = err
+		} else {
+			h.work = append(h.work, w)
+			h.byID[proposal.ID] = w
+			h.active++
+			receipt.Admitted = true
+			receipt.AgentID = lease.agent.c.id
+			h.admitDeliveryLocked(w)
+		}
 	}
 	select {
 	case h.admissions <- receipt:
@@ -678,6 +707,7 @@ func (h *Collaboration) execute(ctx context.Context, w *collaborationWork, lease
 	w.row.State = terminal.State
 	stored := copyWorkOutcome(terminal)
 	w.row.Outcome = &stored
+	h.liveness.retireWorkLocked(w, "terminal")
 	w.cancel()
 	if w.routeCancel != nil && w.peerActive == 0 {
 		w.routeCancel()
@@ -697,7 +727,7 @@ func copyWorkOutcome(o WorkOutcome) WorkOutcome {
 func (h *Collaboration) Snapshot() CollaborationSnapshot {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	snapshot := CollaborationSnapshot{ID: h.id, Closed: !h.accepting, Done: h.finished, Err: h.err, Peers: h.peerSnapshotLocked(), Coordinator: h.coordinatorSnapshotLocked(), ParticipantPolicy: h.participantPolicySnapshotLocked(), Delivery: h.deliverySnapshotLocked(), Supervisor: h.supervisorSnapshotLocked()}
+	snapshot := CollaborationSnapshot{ID: h.id, Closed: !h.accepting, Done: h.finished, Err: h.err, Peers: h.peerSnapshotLocked(), Coordinator: h.coordinatorSnapshotLocked(), ParticipantPolicy: h.participantPolicySnapshotLocked(), Delivery: h.deliverySnapshotLocked(), WorkLiveness: h.liveness.snapshotLocked(), Supervisor: h.supervisorSnapshotLocked()}
 	for alias, lease := range h.leases {
 		snapshot.Participants = append(snapshot.Participants, CollaborationParticipant{Participant: alias, AgentID: lease.agent.c.id})
 	}

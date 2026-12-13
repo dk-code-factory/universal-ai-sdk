@@ -316,6 +316,8 @@ func (c *controller) submitOptions(ctx context.Context, prompt string, blocks []
 }
 
 func (c *controller) submitOwned(ctx context.Context, prompt string, blocks []ContentBlock, options MessageOptions, owner *Collaboration, event func(Event)) (*TaskHandle, error) {
+	// Resolve the private value outside SDK locks: caller contexts may implement Value.
+	guard, _ := ctx.Value(nativeIntentGuardKey{}).(*nativeIntentGuard)
 	c.mu.Lock()
 	var ownershipErr error
 	if c.closed {
@@ -360,6 +362,14 @@ func (c *controller) submitOwned(ctx context.Context, prompt string, blocks []Co
 	if c.lease != owner {
 		c.mu.Unlock()
 		return nil, ErrAgentLeased
+	}
+	// A dispatch permit is authorization only. Real acceptance and accounting
+	// remain owned by work.accept; no SDK/host callback or h.mu is acquired here.
+	if guard != nil {
+		if err := guard.claim(); err != nil {
+			c.mu.Unlock()
+			return nil, err
+		}
 	}
 	id := newID()
 	if err := c.team.work.accept(c.work, id, options.Correlation); err != nil {

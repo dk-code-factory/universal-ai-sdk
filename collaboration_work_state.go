@@ -249,6 +249,7 @@ func (h *Collaboration) assignedCancelLocked(w *collaborationWork, err error) {
 	if r == nil || r.row.Settled {
 		return
 	}
+	h.liveness.retireWorkLocked(w, "cancelled")
 	r.row.CancellationRequested = true
 	if !r.row.Status.terminal() {
 		r.row.Status = WorkCancelled
@@ -270,6 +271,7 @@ func (h *Collaboration) assignedCancelLocked(w *collaborationWork, err error) {
 func (h *Collaboration) assignedTerminalLocked(w *collaborationWork, status WorkStatus) {
 	r := w.assigned
 	r.row.Status = status
+	h.liveness.retireWorkLocked(w, "terminal")
 	if status == WorkCancelled {
 		r.row.CancellationRequested = true
 		r.row.Err = context.Canceled
@@ -286,7 +288,7 @@ func (h *Collaboration) assignedTerminalLocked(w *collaborationWork, status Work
 }
 func (h *Collaboration) assignedSettleLocked(w *collaborationWork) {
 	r := w.assigned
-	if r == nil || r.row.Settled || !r.row.Status.terminal() || r.workers != 0 || w.nativeActive != 0 || w.peerActive != 0 || w.supervisorActive != 0 {
+	if r == nil || r.row.Settled || !r.row.Status.terminal() || r.workers != 0 || h.liveness.workWorkersLocked(w) != 0 || w.nativeActive != 0 || w.peerActive != 0 || w.supervisorActive != 0 {
 		return
 	}
 	for _, a := range r.assignments {
@@ -347,20 +349,26 @@ func (h *Collaboration) admitAssigned(input AssignedWork) {
 			lease := h.leases[v.Participant]
 			r.assignments = append(r.assignments, &assignedAssignment{row: WorkAssignmentSnapshot{WorkAssignment: v, AssignmentID: newID(), AgentID: lease.agent.c.id, Epoch: 1}, lease: lease, ready: make(chan struct{})})
 		}
-		h.work = append(h.work, w)
-		h.byID[input.ID] = w
-		h.active++
-		receipt.Admitted = true
-		h.admitDeliveryLocked(w)
-		go func() {
-			<-ctx.Done()
-			h.mu.Lock()
-			if !r.row.Status.terminal() {
-				h.assignedCancelLocked(w, ctx.Err())
-			}
-			h.signal()
-			h.mu.Unlock()
-		}()
+		if err := h.liveness.reserveLocked(w); err != nil {
+			cancelExecution()
+			cancel()
+			receipt.Err = err
+		} else {
+			h.work = append(h.work, w)
+			h.byID[input.ID] = w
+			h.active++
+			receipt.Admitted = true
+			h.admitDeliveryLocked(w)
+			go func() {
+				<-ctx.Done()
+				h.mu.Lock()
+				if !r.row.Status.terminal() {
+					h.assignedCancelLocked(w, ctx.Err())
+				}
+				h.signal()
+				h.mu.Unlock()
+			}()
+		}
 	} else {
 		receipt.Err = err
 	}
@@ -593,6 +601,14 @@ func (h *Collaboration) admitWorkReportLocked(w *collaborationWork, report WorkR
 	rec := &workReportRecord{report: report, result: result}
 	r.reports[key] = rec
 	r.row.Reports = append(r.row.Reports, report)
+	if !report.Host && !report.Supervisor {
+		for _, a := range r.assignments {
+			if a.row.AssignmentID == report.AssignmentID {
+				h.liveness.updatedLocked(w, a, report)
+				break
+			}
+		}
+	}
 	snapshot := h.assignedSnapshotLocked(w)
 	r.workers++
 	h.assigned.workers++

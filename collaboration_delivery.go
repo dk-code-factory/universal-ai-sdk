@@ -227,6 +227,13 @@ func (h *Collaboration) activateDeliveryLocked(w *collaborationWork, token bool)
 func (h *Collaboration) enqueueNativeIntentLocked(ctx context.Context, intent collaborationNativeIntent, announcement int) *collaborationIntentRequest {
 	w := h.byID[intent.correlation.WorkID]
 	r := &collaborationIntentRequest{context: ctx, intent: intent, work: w, announcement: announcement, done: make(chan struct{})}
+	if intent.ping != nil {
+		if !h.liveness.validPingLocked(intent.ping) {
+			h.rejectNativeIntentLocked(r, ErrWorkStatusStale)
+			return r
+		}
+		r.context = context.WithValue(ctx, nativeIntentGuardKey{}, &nativeIntentGuard{liveness: intent.ping})
+	}
 	if !h.deliveryConfigured {
 		if r.intent.assignment == nil && w != nil && w.assigned != nil {
 			for _, a := range w.assigned.assignments {
@@ -237,7 +244,7 @@ func (h *Collaboration) enqueueNativeIntentLocked(ctx context.Context, intent co
 			}
 		}
 		if r.intent.assignment != nil {
-			r.context = context.WithValue(ctx, assignmentContextKey{}, r.intent.assignment)
+			r.context = context.WithValue(r.context, assignmentContextKey{}, r.intent.assignment)
 		}
 		h.intentCount++
 		h.intentBytes += len(intent.prompt)
@@ -275,7 +282,7 @@ func (h *Collaboration) enqueueNativeIntentLocked(ctx context.Context, intent co
 		}
 	}
 	if r.intent.assignment != nil {
-		r.context = context.WithValue(ctx, assignmentContextKey{}, r.intent.assignment)
+		r.context = context.WithValue(r.context, assignmentContextKey{}, r.intent.assignment)
 	}
 	q := h.intentQueues[intent.lease]
 	if q == nil {
@@ -310,6 +317,9 @@ func (h *Collaboration) bindNativeTaskLocked(r *collaborationIntentRequest, task
 }
 func (h *Collaboration) rejectNativeIntentLocked(r *collaborationIntentRequest, err error) {
 	r.err = err
+	if r.intent.ping != nil {
+		h.liveness.pingSettledLocked(r.intent.ping, Result{}, err)
+	}
 	h.bindNativeTaskLocked(r, nil)
 	if r.announcement >= 0 {
 		a := &r.work.delivery.Announcements[r.announcement]
@@ -329,6 +339,9 @@ func (h *Collaboration) dispatchNativeIntentsLocked() {
 				err := r.context.Err()
 				if err == nil {
 					err = lease.context.Err()
+				}
+				if err == nil && r.intent.ping != nil && !h.liveness.validPingLocked(r.intent.ping) {
+					err = ErrWorkStatusStale
 				}
 				if err == nil {
 					kept = append(kept, r)
@@ -383,6 +396,9 @@ func (h *Collaboration) finishNativeIntentLocked(q *collaborationIntentQueue, r 
 		q.busy = nil
 	}
 	r.result, r.err = result, err
+	if r.intent.ping != nil {
+		h.liveness.pingSettledLocked(r.intent.ping, result, err)
+	}
 	if r.announcement >= 0 {
 		a := &r.work.delivery.Announcements[r.announcement]
 		a.Err = err
@@ -409,6 +425,14 @@ func (h *Collaboration) submitNativeIntent(q *collaborationIntentQueue, r *colla
 			err = r.intent.lease.context.Err()
 		}
 	}
+	if err == nil && r.intent.ping != nil {
+		h.mu.Lock()
+		valid := h.liveness.validPingLocked(r.intent.ping)
+		h.mu.Unlock()
+		if !valid {
+			err = ErrWorkStatusStale
+		}
+	}
 	if err == nil {
 		task, err = c.submitOwned(r.context, r.intent.prompt, nil, MessageOptions{Correlation: r.intent.correlation}, h, func(e Event) {
 			if e.Type == "task.queued" {
@@ -418,6 +442,10 @@ func (h *Collaboration) submitNativeIntent(q *collaborationIntentQueue, r *colla
 					a.Accepted = true
 					a.TaskID = e.TaskID
 					a.State = "accepted"
+					h.liveness.announcedLocked(r.work, r.intent.assignment, e.TaskID)
+				}
+				if r.intent.ping != nil {
+					h.liveness.pingQueuedLocked(r.intent.ping, e.TaskID)
 				}
 				if r.intent.kind == "assignment" {
 					r.intent.assignment.row.TaskID = e.TaskID
