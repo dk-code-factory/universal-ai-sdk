@@ -47,7 +47,7 @@ func (h *Collaboration) pipelineSkipLocked(w *collaborationWork, a *assignedAssi
 	if r == nil {
 		return
 	}
-	d := PipelineDependencyInput{WorkID: w.row.WorkID, StageID: r.row.StageID, AssignmentID: a.row.AssignmentID, Epoch: a.row.Epoch, GraphRevision: 1, EvidenceID: r.row.ID, EvidenceRevision: r.row.Revision, State: state, PhysicallySettled: a.initial == nil}
+	d := PipelineDependencyInput{WorkID: w.row.WorkID, StageID: r.row.StageID, AssignmentID: a.row.AssignmentID, Epoch: a.row.Epoch, GraphRevision: 1, EvidenceID: r.row.ID, EvidenceRevision: r.row.Revision, State: state, PhysicallySettled: h.pipelineSourceSettledLocked(w, a)}
 	r.row.Dependency = &d
 	if a.pipelineCancel != nil {
 		a.pipelineCancel()
@@ -77,6 +77,11 @@ func (h *Collaboration) pipelineSkipLocked(w *collaborationWork, a *assignedAssi
 	}
 }
 func (h *Collaboration) pipelineUnsatisfiedLocked(w *collaborationWork, a *assignedAssignment, policy PipelineUnsatisfiedPolicy, err error) {
+	// An obsolete callback still records rejection and releases actual occupancy,
+	// but cannot replace an immutable disposition or cancel its successor.
+	if w.assigned.row.Status.terminal() || w.context.Err() != nil || a.retired || a.blocked || w.assigned.assignments[a.pipelineStage] != a || h.pipelineRecordLocked(w, a, "skipped") != nil {
+		return
+	}
 	switch policy {
 	case PipelineWaitDeadline: // preserve the original finite work lifetime
 	case PipelineCancelStage:
@@ -574,17 +579,7 @@ func (h *Collaboration) advancePipelineLocked() {
 			if skipped := h.pipelineRecordLocked(w, a, "skipped"); skipped != nil {
 				// The cancellation decision is immutable. Its later physical
 				// settlement is a separate certificate, never a policy replay.
-				if a.initial != nil && a.row.Outcome != nil && h.pipelineSourceSettledLocked(w, a) && h.pipelineRecordLocked(w, a, "seal") == nil {
-					h.pipelineOutputLocked(w, a)
-					if seal := h.pipelineAppendLocked(w, a, "seal", "committed"); seal != nil {
-						d := copyPipelineDependency(*skipped.row.Dependency)
-						d.PhysicallySettled = true
-						o := *a.row.Outcome
-						o.Result = copyResult(o.Result)
-						d.Outcome = &o
-						seal.row.Dependency = &d
-					}
-				}
+				h.pipelineSealSkippedLocked(w, a, skipped)
 				continue
 			}
 			if a.row.Outcome != nil {
@@ -652,6 +647,29 @@ func (h *Collaboration) advancePipelineLocked() {
 	}
 }
 
+// A cancellation decision is immutable; its physical completion is separate,
+// including callback-only slots which never acquired a native TaskID or Outcome.
+func (h *Collaboration) pipelineSealSkippedLocked(w *collaborationWork, a *assignedAssignment, skipped *pipelineEvidence) {
+	if skipped == nil {
+		return
+	}
+	if !skipped.row.Dependency.PhysicallySettled && h.pipelineSourceSettledLocked(w, a) && h.pipelineRecordLocked(w, a, "seal") == nil {
+		if a.row.Outcome != nil {
+			h.pipelineOutputLocked(w, a)
+		}
+		if seal := h.pipelineAppendLocked(w, a, "seal", "committed"); seal != nil {
+			d := copyPipelineDependency(*skipped.row.Dependency)
+			d.PhysicallySettled = true
+			if a.row.Outcome != nil {
+				o := *a.row.Outcome
+				o.Result = copyResult(o.Result)
+				d.Outcome = &o
+			}
+			seal.row.Dependency = &d
+		}
+	}
+}
+
 // Terminal recovery consumes capacity reserved during the original W1 admission.
 // An unstarted stage has a causal cancellation descriptor and no fabricated task
 // or accounting. Accepted actual tasks remain physical obligations until return.
@@ -662,6 +680,7 @@ func (h *Collaboration) pipelineTerminalLocked(w *collaborationWork) {
 	for _, a := range w.assigned.assignments {
 		if a.initial == nil {
 			h.pipelineSkipLocked(w, a, PipelineCancelled)
+			h.pipelineSealSkippedLocked(w, a, h.pipelineRecordLocked(w, a, "skipped"))
 			continue
 		}
 		if h.pipelineRecordLocked(w, a, "seal") != nil || h.pipelineRecordLocked(w, a, "terminal") != nil || !h.pipelineSourceSettledLocked(w, a) {

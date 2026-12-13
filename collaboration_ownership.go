@@ -537,7 +537,7 @@ func (h *Collaboration) prepareWorkEffectsLocked(e CoordinatorEffects) (*workEff
 		if old == nil || old.row.Epoch != c.Epoch || c.Epoch == ^uint64(0) || (w.pipeline != nil && h.pipelineRecordLocked(w, old, "seal") != nil) {
 			return nil, ErrWorkOwnership
 		}
-		if w.pipeline != nil && old.row.Epoch >= uint64(h.options.Pipeline.Graph.graph.Limits.MaxAttempts) {
+		if w.pipeline != nil && c.Kind != "continue" && old.row.Epoch >= uint64(h.options.Pipeline.Graph.graph.Limits.MaxAttempts) {
 			return nil, ErrWorkLimit
 		}
 		p := plannedOwnership{input: c, work: w, old: old, index: index}

@@ -56,7 +56,7 @@ func (h *Collaboration) pipelineAppendLocked(w *collaborationWork, a *assignedAs
 			reserved++
 		}
 	}
-	terminal := (kind == "seal" || (kind == "skipped" && a.initial == nil) || kind == "terminal") && !capacity.terminal[a.pipelineStage]
+	terminal := (kind == "seal" || (kind == "skipped" && a.initial == nil && h.pipelineSourceSettledLocked(w, a)) || kind == "terminal") && !capacity.terminal[a.pipelineStage]
 	if capacity.remaining == 0 || (!terminal && capacity.remaining <= reserved) || w.recipeRevision == ^uint64(0) {
 		h.stopLocked(ErrWorkLimit)
 		return nil
@@ -145,6 +145,11 @@ func (h *Collaboration) pipelineClaimResultLocked(r *pipelineEvidence, err error
 }
 
 func (h *Collaboration) pipelineSourceSettledLocked(w *collaborationWork, a *assignedAssignment) bool {
+	for _, claim := range h.coordinator.pipeline {
+		if claim.assignment == a && claim.pending {
+			return false
+		}
+	}
 	if a.callbacks != 0 {
 		return false
 	}

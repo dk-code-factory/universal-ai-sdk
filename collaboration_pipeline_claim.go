@@ -16,6 +16,7 @@ type pipelineClaimSlot struct {
 	lease        *collaborationLease
 	epoch, grant uint64
 	done         []<-chan struct{}
+	skipped      *pipelineEvidence // Exact physically settled source descriptor; never target authority.
 }
 type pipelineClaimScope struct {
 	graph    *CompiledPipelineGraph
@@ -32,15 +33,15 @@ func (h *Collaboration) pipelineCaptureScopeLocked(r *pipelineEvidence, deps []P
 	s.root = r.work.pipeline
 	s.status = r.work.assigned.row.Status
 	s.deadline = r.work.limitDeadline
-	add := func(a *assignedAssignment) {
+	add := func(a *assignedAssignment, skipped *pipelineEvidence) {
 		for _, slot := range s.slots {
 			if slot.assignment == a {
 				return
 			}
 		}
-		s.slots = append(s.slots, pipelineClaimSlot{assignment: a, lease: a.lease, epoch: a.row.Epoch})
+		s.slots = append(s.slots, pipelineClaimSlot{assignment: a, lease: a.lease, epoch: a.row.Epoch, skipped: skipped})
 	}
-	add(r.assignment)
+	add(r.assignment, nil)
 	for _, d := range deps {
 		index := h.pipelineStageIndex(d.StageID)
 		if index < 0 || d.WorkID != r.work.row.WorkID || d.GraphRevision != 1 {
@@ -53,10 +54,14 @@ func (h *Collaboration) pipelineCaptureScopeLocked(r *pipelineEvidence, deps []P
 		// A frozen input must name a certificate still current for this exact
 		// source slot. Capturing newly current authority never refreshes old data.
 		found := false
+		var skipped *pipelineEvidence
 		for _, kind := range []string{"acceptance", "branch", "seal", "skipped"} {
 			cert := h.pipelineRecordLocked(r.work, a, kind)
 			if cert != nil && cert.row.ID == d.EvidenceID && cert.row.Revision == d.EvidenceRevision && cert.row.State == "committed" && !cert.pending {
 				found = true
+				if kind == "skipped" && d.State == PipelineSkipped && d.PhysicallySettled && h.pipelineDependencyLocked(r.work, a) != nil {
+					skipped = cert
+				}
 			}
 		}
 		if !found {
@@ -68,7 +73,7 @@ func (h *Collaboration) pipelineCaptureScopeLocked(r *pipelineEvidence, deps []P
 				return ErrPipeline
 			}
 		}
-		add(a)
+		add(a, skipped)
 	}
 	for _, slot := range s.slots {
 		for _, kind := range []string{"output", "acceptance", "branch", "seal", "skipped", "join"} {
@@ -120,8 +125,13 @@ func (h *Collaboration) pipelineScopeAuthorityLocked(r *pipelineEvidence) (func(
 	}
 	for _, slot := range r.scope.slots {
 		a, l := slot.assignment, slot.lease
-		if l == nil || a.lease != l || a.row.Epoch != slot.epoch || a.retired || a.blocked || h.pipelineRecordLocked(r.work, a, "skipped") != nil || h.leases[a.row.Participant] != l || l.context.Err() != nil {
+		if l == nil || a.lease != l || a.row.Epoch != slot.epoch || a.retired || a.blocked || h.leases[a.row.Participant] != l || l.context.Err() != nil {
 			return unlock, ErrPipeline
+		}
+		if skipped := h.pipelineRecordLocked(r.work, a, "skipped"); skipped != nil || slot.skipped != nil {
+			if a == r.assignment || skipped != slot.skipped || h.pipelineDependencyLocked(r.work, a) == nil {
+				return unlock, ErrPipeline
+			}
 		}
 		if r.work.assigned.assignments[a.pipelineStage] != a {
 			return unlock, ErrPipeline

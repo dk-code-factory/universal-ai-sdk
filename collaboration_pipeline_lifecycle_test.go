@@ -54,7 +54,10 @@ func TestPipelineRuntimePartialUnusedCancellationHasImmutableSeal(t *testing.T) 
 }
 
 func TestPipelineRuntimeOwnershipEpochRequiresReconciliationAndFreshTransform(t *testing.T) {
-	f, input := pipelineFixture(t, pipelineLinearFixture(false), true, pipelinePolicy, ownershipOptions)
+	g := pipelineLinearFixture(false)
+	g.Limits.MaxAttempts = 2
+	g.Limits.MaxHistory = 21
+	f, input := pipelineFixture(t, g, true, pipelinePolicy, ownershipOptions)
 	pipelineSubmit(t, f, input, "fence")
 	old := collabReceive(t, f.sessions)
 	w := findOwnershipWork(t, f.h, "fence")
@@ -82,6 +85,11 @@ func TestPipelineRuntimeOwnershipEpochRequiresReconciliationAndFreshTransform(t 
 	w = findOwnershipWork(t, f.h, "fence")
 	applyOwnership(t, f.h, "continue", ownershipChange(w, "continue", "b"))
 	fresh := collabReceive(t, f.sessions)
+	current := findOwnershipWork(t, f.h, "fence")
+	revision := f.h.Snapshot().WorkOwnership.Revision
+	if result, err := f.h.ApplyWorkTransaction(context.Background(), WorkTransaction{ID: "beyond-final-epoch", Revision: revision, Ownership: []WorkOwnershipChange{ownershipChange(current, "reassign", "a")}}); !errors.Is(err, ErrWorkLimit) || result.Applied {
+		t.Fatal("new generation exceeded MaxAttempts", result, err)
+	}
 	var notice struct {
 		StageID, AssignmentID, Continuation string
 		Epoch                               uint64
@@ -95,7 +103,7 @@ func TestPipelineRuntimeOwnershipEpochRequiresReconciliationAndFreshTransform(t 
 	close(input)
 	out := collabReceive(t, f.h.AssignedOutcomes())
 	collabDone(t, f.h.Done())
-	if out.Work.Status != WorkCompleted || len(out.Work.History) != 1 || len(f.team.Ledger().Entries()) != 3 {
+	if out.Work.Status != WorkCompleted || len(out.Work.History) != 1 || len(f.team.Ledger().Entries()) != 3 || len(out.Work.Pipeline) > 21 {
 		t.Fatal(out)
 	}
 	for _, r := range out.Work.Pipeline {

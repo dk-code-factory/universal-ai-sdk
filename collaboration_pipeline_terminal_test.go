@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestPipelineRuntimeTerminalRaceRetainsActualPolicyAndReservedHistory(t *testing.T) {
@@ -36,7 +37,15 @@ func TestPipelineRuntimeTerminalRaceRetainsActualPolicyAndReservedHistory(t *tes
 	wg.Add(2)
 	go func() { defer wg.Done(); f.cancel() }()
 	go func() { defer wg.Done(); f.h.Stop() }()
-	wg.Wait()
+	joined := make(chan struct{})
+	go func() { wg.Wait(); close(joined) }()
+	select {
+	case <-joined:
+	case <-time.After(time.Second):
+		once.Do(func() { close(release) })
+		collabDone(t, joined)
+		t.Fatal("Stop waited for a policy callback before its explicit release")
+	}
 	select {
 	case <-f.h.Done():
 		t.Fatal("actual policy callback was not drained")
@@ -98,6 +107,15 @@ func TestPipelineRuntimeMalformedBranchAndJoinSelectorOnce(t *testing.T) {
 					}
 					return []string{"data", "data"}, nil
 				}}
+				if kind == "branch-duplicate" {
+					g.Stages[0].Branch.MaxSelected = 2
+					other := g.Stages[1]
+					other.ID = "other"
+					other.Dependencies = []string{"other-data"}
+					other.Input.Sources = []PipelineTransformSource{{EdgeID: "other-data", Kind: PipelineText}}
+					g.Stages = append(g.Stages, other)
+					g.Edges = append(g.Edges, PipelineEdge{ID: "other-data", From: "source", To: "other", Kind: PipelineText, Condition: PipelineEdgeSuccess})
+				}
 			} else {
 				g.Stages[0].Join.Select = func(context.Context, PipelineJoinInput) ([]string, error) {
 					calls++
@@ -129,7 +147,21 @@ func TestPipelineRuntimeMalformedBranchAndJoinSelectorOnce(t *testing.T) {
 			if out.Work.Status != WorkCancelled || calls != 1 {
 				t.Fatal(out, calls)
 			}
-			if len(f.team.Ledger().Entries()) != len(g.Stages)-1 {
+			want := 1
+			if kind == "join-unknown" || kind == "join-duplicate" {
+				want = 2
+			} else {
+				var rejected bool
+				for _, record := range out.Work.Pipeline {
+					if record.Kind == "branch" {
+						rejected = record.State == "rejected" && errors.Is(record.Err, ErrPipeline) && len(record.Selected) == 0
+					}
+				}
+				if !rejected {
+					t.Fatal("invalid branch selection was not rejected", out.Work.Pipeline)
+				}
+			}
+			if len(f.team.Ledger().Entries()) != want {
 				t.Fatal("selector created target task")
 			}
 		})
