@@ -424,6 +424,7 @@ type checkpointReference struct {
 }
 
 type checkpointStateDocument struct {
+	Identity        checkpointDocumentIdentity     `json:"identity"`
 	Schema          uint64                         `json:"schema"`
 	OriginID        string                         `json:"originId"`
 	CollaborationID string                         `json:"collaborationId"`
