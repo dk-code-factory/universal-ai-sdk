@@ -117,19 +117,18 @@ func TestCheckpointRecordCopiesDetachEveryVariant(t *testing.T) {
 	for _, kind := range checkpointRecordTestKinds {
 		t.Run(kind, func(t *testing.T) {
 			r := checkpointStateRecord{Kind: kind, ID: "original-id", Version: 7}
+			frozen := checkpointStateRecord{Kind: kind, ID: "original-id", Version: 7}
 			v := reflect.ValueOf(&r).Elem()
+			want := reflect.ValueOf(&frozen).Elem()
 			for i := 0; i < v.NumField(); i++ {
 				if strings.Split(v.Type().Field(i).Tag.Get("json"), ",")[0] == kind {
 					checkpointRecordTestFill(t, v.Field(i), false)
+					checkpointRecordTestFill(t, want.Field(i), false)
 				}
 			}
 			before, err := checkpointCopyData(r, 1<<20)
 			if err != nil || !reflect.DeepEqual(before, r) || !checkpointRecordVariantValid(before) {
 				t.Fatal("copy changed record", err)
-			}
-			frozen, err := checkpointCopyData(before, 1<<20)
-			if err != nil {
-				t.Fatal(err)
 			}
 			for i := 0; i < v.NumField(); i++ {
 				if v.Field(i).Kind() == reflect.Pointer && !v.Field(i).IsNil() {
@@ -144,14 +143,15 @@ func TestCheckpointRecordCopiesDetachEveryVariant(t *testing.T) {
 }
 
 func TestCheckpointRecordDocumentCopiesAndBounds(t *testing.T) {
-	var d checkpointStateDocument
+	var d, frozen checkpointStateDocument
 	checkpointRecordTestFill(t, reflect.ValueOf(&d).Elem(), false)
+	checkpointRecordTestFill(t, reflect.ValueOf(&frozen).Elem(), false)
 	copy, err := checkpointCopyData(d, 1<<20)
 	if err != nil || !reflect.DeepEqual(copy, d) {
 		t.Fatal("document copy", err)
 	}
 	checkpointRecordTestFill(t, reflect.ValueOf(&d).Elem(), true)
-	if copy.Features[0] != "original" || copy.Journal.Options.PolicyRequirements[0].HostID != "original" || copy.Journal.Records[0].Changes[0].After.Work.Goal.Text == d.Journal.Records[0].Changes[0].After.Work.Goal.Text {
+	if !reflect.DeepEqual(copy, frozen) || reflect.DeepEqual(copy, d) {
 		t.Fatal("document or journal retains source storage")
 	}
 	r := checkpointStateRecord{Kind: "group", Group: &checkpointGroupRecord{Participants: []string{}}}
