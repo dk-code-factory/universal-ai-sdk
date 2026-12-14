@@ -200,6 +200,9 @@ func TestCheckpointValidationMoneyEvidence(t *testing.T) {
 	checkpointCheck(t, p, false)
 	p.Physical.Accounting = "observed"
 	checkpointCheck(t, p, true)
+	p.Physical.Acceptance = "accepted"
+	checkpointCheck(t, p, false)
+	p.Physical.Acceptance = "unknown"
 	for _, n := range []*float64{nil, USD(0), USD(1<<53 - 1)} {
 		if !checkpointCounterValid(n) {
 			t.Fatal("valid counter")
@@ -389,6 +392,9 @@ func TestCheckpointValidationRecordEnums(t *testing.T) {
 	} {
 		for _, value := range append(tc.values, "invented-value") {
 			r := checkpointFixture(tc.kind)
+			if tc.kind == "physical" && tc.field == "Acceptance" && value == "accepted" {
+				r.Physical.Accepted, r.Physical.TaskID = true, "task-a"
+			}
 			v := reflect.ValueOf(&r).Elem()
 			for i := 0; i < v.NumField(); i++ {
 				if v.Field(i).Kind() == reflect.Pointer && !v.Field(i).IsNil() {
