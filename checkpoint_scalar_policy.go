@@ -99,6 +99,3 @@ func checkpointNormalizeRequirements(input []CheckpointPolicyRequirement) ([]Che
 	}
 	return copied, nil
 }
-
-// Read original owners under the common transaction lock. The temporary maps
-// below are SDK-created scalar maps with closed keys, never application state.
