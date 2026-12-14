@@ -47,8 +47,7 @@ func checkpointPrivateRegular(file *os.File) (checkpointFileIdentity, error) {
 	if !ok || !info.Mode().IsRegular() || info.Mode().Perm() != 0600 || stat.Uid != uint32(os.Geteuid()) || stat.Nlink != 1 {
 		return checkpointFileIdentity{}, checkpointFailure(errCheckpointConflict, "file_ownership_or_type", nil)
 	}
-	id, _ := checkpointIdentity(info)
-	return id, nil
+	return checkpointFileIdentity{device: uint64(stat.Dev), inode: stat.Ino}, nil
 }
 func checkpointOpenDirectory(path string) (*os.File, error) {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
@@ -202,8 +201,7 @@ func (f *checkpointLinuxFiles) readTarget(max int64) ([]byte, bool, checkpointFi
 		return nil, exists, id, err
 	}
 	b, readErr := io.ReadAll(io.LimitReader(file, max+1))
-	closeErr := file.Close()
-	if readErr != nil || closeErr != nil {
+	if closeErr := file.Close(); readErr != nil || closeErr != nil {
 		return nil, true, id, checkpointFailure(errCheckpointIO, "target_read_or_close", nil)
 	}
 	if int64(len(b)) > max {
