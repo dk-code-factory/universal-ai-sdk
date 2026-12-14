@@ -170,14 +170,18 @@ func checkpointTerminalCompatible(before, after checkpointStateRecord) bool {
 		if after.Physical == nil || !after.Physical.Returned || before.Physical.Error != after.Physical.Error || before.Physical.Settled && !after.Physical.Settled {
 			return false
 		}
-		if before.Physical.Settled {
-			a, b := *before.Physical, *after.Physical
-			if a.Retired && !b.Retired {
+		a, b := *before.Physical, *after.Physical
+		// Unknown attribution can arrive late; a known owner's evidence cannot change.
+		for _, pair := range [][2]any{{a.WorkID, b.WorkID}, {a.AssignmentID, b.AssignmentID}, {a.Participant, b.Participant}, {a.AgentID, b.AgentID}, {a.TaskID, b.TaskID}, {a.Epoch, b.Epoch}, {a.Owner, b.Owner}, {a.Kind, b.Kind}, {a.Generation, b.Generation}} {
+			if !reflect.ValueOf(pair[0]).IsZero() && pair[0] != pair[1] {
 				return false
 			}
-			a.Retired, b.Retired = false, false
-			return reflect.DeepEqual(a, b)
 		}
+		if a.Retired && !b.Retired || a.Invalidated && !b.Invalidated || a.ProtocolReleased && !b.ProtocolReleased || a.InvocationKnown && (!b.InvocationKnown || a.Invoked != b.Invoked) || a.Acceptance != "unknown" && a.Acceptance != b.Acceptance || a.Accounting != "unknown" && a.Accounting != b.Accounting && (a.Accounting != "pending" || b.Accounting != "observed") || a.Effects == "settled" && b.Effects != "settled" {
+			return false
+		}
+		a.Retired, b.Retired = false, false
+		return !a.Settled || reflect.DeepEqual(a, b)
 	}
 	if before.Replacement != nil && checkpointOneOf(before.Replacement.State, "committed", "rejected", "expired", "cancelled") {
 		if after.Replacement == nil {
@@ -204,7 +208,7 @@ func checkpointTerminalCompatible(before, after checkpointStateRecord) bool {
 		a.PhysicalSettled, b.PhysicalSettled, a.TaskIDs, b.TaskIDs = false, false, nil, nil
 		return reflect.DeepEqual(a, b)
 	}
-	immutable := before.Proposal != nil || before.Report != nil || before.Genesis != nil || before.Dependency != nil || before.Status != nil && before.Status.State != "pending" || before.Lifecycle != nil && before.Lifecycle.Done || before.Decision != nil && !checkpointOneOf(before.Decision.State, "pending", "validating", "repairing", "preparing") || before.Profile != nil && !checkpointOneOf(before.Profile.Phase, "declared", "pending") || before.Delivery != nil && before.Delivery.Settled || before.Effect != nil && before.Effect.Settled && before.Effect.State != "unresolved"
+	immutable := before.Grant != nil && !checkpointOneOf(before.Grant.State, "requested", "approved", "active") || before.Proposal != nil || before.Report != nil || before.Genesis != nil || before.Dependency != nil || before.Status != nil && before.Status.State != "pending" || before.Lifecycle != nil && before.Lifecycle.Done || before.Decision != nil && !checkpointOneOf(before.Decision.State, "pending", "validating", "repairing", "preparing") || before.Profile != nil && !checkpointOneOf(before.Profile.Phase, "declared", "pending") || before.Delivery != nil && before.Delivery.Settled || before.Effect != nil && before.Effect.Settled && before.Effect.State != "unresolved"
 	if immutable {
 		a, b := before, after
 		a.Version, b.Version = 0, 0

@@ -9,17 +9,20 @@ import (
 	"time"
 )
 
-func journalOK(t *testing.T, err error) {
+func journalFailIf(t *testing.T, failed bool, args ...any) {
 	t.Helper()
-	if err != nil {
-		t.Fatal(err)
+	if failed {
+		t.Fatal(args...)
 	}
+}
+func journalError(t *testing.T, err, want error, args ...any) {
+	t.Helper()
+	journalFailIf(t, !errors.Is(err, want), append(args, err)...)
 }
 func journalCompatible(t *testing.T, before, after checkpointStateRecord, want bool) {
 	t.Helper()
-	if got := checkpointTerminalCompatible(before, after); got != want {
-		t.Fatalf("%s terminal compatibility=%v, want %v", before.Kind, got, want)
-	}
+	got := checkpointTerminalCompatible(before, after)
+	journalFailIf(t, got != want, fmt.Sprintf("%s terminal compatibility=%v, want %v", before.Kind, got, want))
 }
 func journalFixture(t *testing.T, edit func(*checkpointJournalOptions)) *checkpointJournal {
 	t.Helper()
@@ -28,7 +31,7 @@ func journalFixture(t *testing.T, edit func(*checkpointJournalOptions)) *checkpo
 		edit(&o)
 	}
 	j, err := newCheckpointJournal("origin-a", o)
-	journalOK(t, err)
+	journalError(t, err, nil)
 	return j
 }
 func journalReserve(t *testing.T, j *checkpointJournal, accept bool) string {
@@ -38,9 +41,9 @@ func journalReserve(t *testing.T, j *checkpointJournal, accept bool) string {
 func journalReserveBudgets(t *testing.T, j *checkpointJournal, kind string, normal, terminal checkpointJournalBudget, accept bool) string {
 	t.Helper()
 	id, err := j.reserve(kind, normal, terminal)
-	journalOK(t, err)
+	journalError(t, err, nil)
 	if accept {
-		journalOK(t, j.accept(id))
+		journalError(t, j.accept(id), nil)
 	}
 	return id
 }
@@ -57,24 +60,24 @@ func journalRecord(j *checkpointJournal, id string, changes ...checkpointJournal
 func journalStage(t *testing.T, j *checkpointJournal, id string, record checkpointJournalRecord) *checkpointJournalStage {
 	t.Helper()
 	stage, err := j.stage(id, record)
-	journalOK(t, err)
+	journalError(t, err, nil)
 	return stage
 }
+
+// A nil expected category matches any failed stage.
 func journalStageError(t *testing.T, j *checkpointJournal, id string, record checkpointJournalRecord, want error, why string) {
 	t.Helper()
 	_, err := j.stage(id, record)
-	if !errors.Is(err, want) {
-		t.Fatal(why, err)
-	}
+	journalFailIf(t, err == nil || want != nil && !errors.Is(err, want), why, err)
 }
 func journalAppend(t *testing.T, j *checkpointJournal, id string, record checkpointJournalRecord) {
 	t.Helper()
-	journalOK(t, j.append(journalStage(t, j, id, record)))
+	journalError(t, j.append(journalStage(t, j, id, record)), nil)
 }
 func journalRead(t *testing.T, j *checkpointJournal) (checkpointJournalSnapshot, []checkpointStateRecord) {
 	t.Helper()
 	s, rows, err := j.read()
-	journalOK(t, err)
+	journalError(t, err, nil)
 	return s, rows
 }
 
@@ -82,19 +85,14 @@ func TestCheckpointJournalRejectedReservationsRefund(t *testing.T) {
 	j := journalFixture(t, func(o *checkpointJournalOptions) { o.MaxReservations = 1 })
 	for i := 0; i < 100; i++ {
 		id := journalReserve(t, j, false)
-		journalOK(t, j.cancel(id))
+		journalError(t, j.cancel(id), nil)
 	}
 	s, _ := journalRead(t, j)
-	if s.Used != (checkpointJournalBudget{}) || s.Reserved != (checkpointJournalBudget{}) || s.ValidationUsed != 0 || s.ValidationReserved != 0 || len(s.Reservations) != 0 {
-		t.Fatal("provisional rejection retained capacity", s)
-	}
+	journalFailIf(t, s.Used != (checkpointJournalBudget{}) || s.Reserved != (checkpointJournalBudget{}) || s.ValidationUsed != 0 || s.ValidationReserved != 0 || len(s.Reservations) != 0, "provisional rejection retained capacity", s)
 	id := journalReserve(t, j, true)
-	if err := j.cancel(id); !errors.Is(err, errCheckpointConflict) {
-		t.Fatal("accepted terminal capacity was released", err)
-	}
-	if _, err := j.reserve("work", checkpointJournalBudget{1, 1000, 1, 1}, checkpointJournalBudget{1, 1000, 1, 1}); !errors.Is(err, errCheckpointLimit) {
-		t.Fatal("reservation bound", err)
-	}
+	journalError(t, j.cancel(id), errCheckpointConflict, "accepted terminal capacity was released")
+	_, err := j.reserve("work", checkpointJournalBudget{1, 1000, 1, 1}, checkpointJournalBudget{1, 1000, 1, 1})
+	journalError(t, err, errCheckpointLimit, "reservation bound")
 }
 
 func TestCheckpointJournalTerminalCapacityAndAcceptedUsage(t *testing.T) {
@@ -102,26 +100,18 @@ func TestCheckpointJournalTerminalCapacityAndAcceptedUsage(t *testing.T) {
 	id := journalReserveBudgets(t, j, "work", checkpointJournalBudget{1, 8192, 1, 1}, checkpointJournalBudget{1, 8192, 1, 1}, false)
 	r := journalRecord(j, "admit")
 	stage := journalStage(t, j, id, r)
-	if err := j.append(stage); !errors.Is(err, errCheckpointConflict) {
-		t.Fatal("unaccepted append", err)
-	}
-	journalOK(t, j.accept(id))
-	journalOK(t, j.append(stage))
+	journalError(t, j.append(stage), errCheckpointConflict, "unaccepted append")
+	journalError(t, j.accept(id), nil)
+	journalError(t, j.append(stage), nil)
 	s, _ := journalRead(t, j)
-	if s.Used.Entries != 1 || s.Reserved.Entries != 1 || s.ValidationReserved == 0 {
-		t.Fatal("accepted usage or terminal reservation", s)
-	}
+	journalFailIf(t, s.Used.Entries != 1 || s.Reserved.Entries != 1 || s.ValidationReserved == 0, "accepted usage or terminal reservation", s)
 	r = journalRecord(j, "extra")
 	journalStageError(t, j, id, r, errCheckpointLimit, "normal append consumed terminal capacity")
 	r.ID, r.TransactionID, r.Terminal = "finish", "transaction-finish", true
 	journalAppend(t, j, id, r)
 	s, _ = journalRead(t, j)
-	if s.Used.Entries != 2 || s.Reserved != (checkpointJournalBudget{}) || s.ValidationReserved != 0 || s.Reservations[0].Consumed != s.Used {
-		t.Fatal("terminal accounting", s)
-	}
-	if err := j.accept(id); !errors.Is(err, errCheckpointConflict) {
-		t.Fatal("finished action reopened", err)
-	}
+	journalFailIf(t, s.Used.Entries != 2 || s.Reserved != (checkpointJournalBudget{}) || s.ValidationReserved != 0 || s.Reservations[0].Consumed != s.Used, "terminal accounting", s)
+	journalError(t, j.accept(id), errCheckpointConflict, "finished action reopened")
 }
 
 func TestCheckpointJournalAtomicCutsStaleStagesAndCopies(t *testing.T) {
@@ -134,29 +124,19 @@ func TestCheckpointJournalAtomicCutsStaleStagesAndCopies(t *testing.T) {
 	stale := journalStage(t, j, id, r)
 	// Mutation of caller data after staging cannot alter the accepted cut.
 	p.Participant.Participant, m.Metadata.Participant = "changed", "changed"
-	journalOK(t, j.append(stage))
-	if err := j.append(stale); !errors.Is(err, errCheckpointConflict) {
-		t.Fatal("stale stage accepted", err)
-	}
+	journalError(t, j.append(stage), nil)
+	journalError(t, j.append(stale), errCheckpointConflict, "stale stage accepted")
 	s, rows := journalRead(t, j)
-	if len(rows) != 2 || rows[0].Participant.Participant != "alice" || s.Position != (checkpointPosition{Revision: 1, JournalSequence: 1}) {
-		t.Fatal(s, rows)
-	}
+	journalFailIf(t, len(rows) != 2 || rows[0].Participant.Participant != "alice" || s.Position != (checkpointPosition{Revision: 1, JournalSequence: 1}), s, rows)
 	s.Records[0].Changes[0].After.Participant.Participant = "snapshot-change"
 	rows[0].Participant.Participant = "row-change"
 	_, actual := journalRead(t, j)
-	if actual[0].Participant.Participant != "alice" {
-		t.Fatal("returned data aliases accepted state")
-	}
+	journalFailIf(t, actual[0].Participant.Participant != "alice", "returned data aliases accepted state")
 	bad := checkpointFixture("group") // bob is absent: simultaneous cut must fail.
 	r = journalRecord(j, "bad-graph", checkpointJournalChange{After: &bad})
-	if _, err := j.stage(id, r); err == nil {
-		t.Fatal("invalid graph accepted")
-	}
+	journalStageError(t, j, id, r, nil, "invalid graph accepted")
 	after, actual := journalRead(t, j)
-	if len(actual) != 2 || after.Position != s.Position || after.Used != s.Used {
-		t.Fatal("failed stage mutated owner")
-	}
+	journalFailIf(t, len(actual) != 2 || after.Position != s.Position || after.Used != s.Used, "failed stage mutated owner")
 }
 
 func TestCheckpointJournalTerminalSemanticImmutability(t *testing.T) {
@@ -187,9 +167,7 @@ func TestCheckpointJournalTerminalSemanticImmutability(t *testing.T) {
 	}
 	a, _ := json.Marshal(w.Work.Error)
 	b, _ := json.Marshal(checkpointSafeError{Category: "external_error", Infrastructure: "closed"})
-	if len(a) != len(b) {
-		t.Fatal("error-substitution fixture must preserve encoded length")
-	}
+	journalFailIf(t, len(a) != len(b), "error-substitution fixture must preserve encoded length")
 	before, _ = checkpointCopyData(w, 8192)
 	w.Version++
 	w.Work.Publication, w.Work.Settled, w.Work.OwnerRevision = "published", true, 3
@@ -198,9 +176,7 @@ func TestCheckpointJournalTerminalSemanticImmutability(t *testing.T) {
 	r.References = []checkpointReference{{Kind: "work", ID: before.ID, Version: before.Version}}
 	journalAppend(t, j, id, r)
 	s, _ := journalRead(t, j)
-	if s.Position != (checkpointPosition{Revision: 2, JournalSequence: 3, PhysicalVersion: 1}) {
-		t.Fatal("logical and physical revisions collapsed", s.Position)
-	}
+	journalFailIf(t, s.Position != (checkpointPosition{Revision: 2, JournalSequence: 3, PhysicalVersion: 1}), "logical and physical revisions collapsed", s.Position)
 	before, _ = checkpointCopyData(w, 8192)
 	w.Version++
 	w.Work.Settled = false
@@ -208,20 +184,17 @@ func TestCheckpointJournalTerminalSemanticImmutability(t *testing.T) {
 }
 
 func TestCheckpointJournalBoundsReferencesAndOrdering(t *testing.T) {
-	if _, ok := checkpointBudgetAdd(checkpointJournalBudget{Entries: ^uint64(0)}, checkpointJournalBudget{Entries: 1}); ok {
-		t.Fatal("budget overflow")
-	}
+	_, ok := checkpointBudgetAdd(checkpointJournalBudget{Entries: ^uint64(0)}, checkpointJournalBudget{Entries: 1})
+	journalFailIf(t, ok, "budget overflow")
 	j := journalFixture(t, func(o *checkpointJournalOptions) { o.MaxValidationBytes = 1 })
-	if _, err := j.reserve("work", checkpointJournalBudget{1, 1, 1, 1}, checkpointJournalBudget{1, 1, 1, 1}); !errors.Is(err, errCheckpointLimit) {
-		t.Fatal("terminal validation was not reserved", err)
-	}
+	_, err := j.reserve("work", checkpointJournalBudget{1, 1, 1, 1}, checkpointJournalBudget{1, 1, 1, 1})
+	journalError(t, err, errCheckpointLimit, "terminal validation was not reserved")
 	j = journalFixture(t, func(o *checkpointJournalOptions) { o.MaxRecordHistory = 2 })
 	id := journalReserve(t, j, true)
 	w := checkpointFixture("work")
 	journalAppend(t, j, id, journalRecord(j, "first", checkpointJournalChange{After: &w}))
-	if _, err := j.reserve("work", checkpointJournalBudget{1, 8192, 1, 1}, checkpointJournalBudget{1, 8192, 1, 1}); !errors.Is(err, errCheckpointLimit) {
-		t.Fatal("accepted actions could compete for an existing row's final slot", err)
-	}
+	_, err = j.reserve("work", checkpointJournalBudget{1, 8192, 1, 1}, checkpointJournalBudget{1, 8192, 1, 1})
+	journalError(t, err, errCheckpointLimit, "accepted actions could compete for an existing row's final slot")
 	before, _ := checkpointCopyData(w, 8192)
 	w.Version++
 	journalStageError(t, j, id, journalRecord(j, "too-many", checkpointJournalChange{Before: &before, After: &w}), errCheckpointLimit, "normal append consumed terminal history slot")
@@ -232,9 +205,8 @@ func TestCheckpointJournalBoundsReferencesAndOrdering(t *testing.T) {
 	terminal.Terminal = true
 	journalAppend(t, j, id, terminal)
 	for _, position := range []checkpointPosition{{JournalSequence: ^uint64(0)}, {Revision: ^uint64(0)}, {PhysicalVersion: ^uint64(0)}} {
-		if _, err := checkpointJournalNext(position, "mixed"); !errors.Is(err, errCheckpointLimit) {
-			t.Fatal("position overflow", err)
-		}
+		_, err := checkpointJournalNext(position, "mixed")
+		journalError(t, err, errCheckpointLimit, "position overflow")
 	}
 }
 
@@ -253,9 +225,7 @@ func TestCheckpointJournalIndependentEntryAndCutLimits(t *testing.T) {
 		p, m, w := checkpointFixture("participant"), checkpointFixture("metadata"), checkpointFixture("work")
 		journalAppend(t, j, id, journalRecord(j, "cut", checkpointJournalChange{After: &p}, checkpointJournalChange{After: &m}, checkpointJournalChange{After: &w}))
 		s, rows := journalRead(t, j)
-		if s.Used.Entries != 1 || s.Used.History != 3 || len(rows) != 3 {
-			t.Fatal("entry and row-history accounting conflated", s.Used, len(rows))
-		}
+		journalFailIf(t, s.Used.Entries != 1 || s.Used.History != 3 || len(rows) != 3, "entry and row-history accounting conflated", s.Used, len(rows))
 	})
 }
 
@@ -281,9 +251,7 @@ func TestCheckpointJournalApprovedContentAndNestedCollections(t *testing.T) {
 			} else {
 				bad.Profile.Value.Structured = json.RawMessage(strings.Repeat("[", 65) + "0" + strings.Repeat("]", 65))
 			}
-			if _, err := j.stage(id, journalRecord(j, "outside-policy", checkpointJournalChange{After: &bad})); err == nil {
-				t.Fatal("journal scanner bypassed content policy")
-			}
+			journalStageError(t, j, id, journalRecord(j, "outside-policy", checkpointJournalChange{After: &bad}), nil, "journal scanner bypassed content policy")
 			journalAppend(t, j, id, journalRecord(j, "content", checkpointJournalChange{After: &row}))
 		})
 	}
@@ -302,7 +270,7 @@ func TestCheckpointJournalResourceDimensionsAndDuplicateTransaction(t *testing.T
 			r := journalRecord(j, "physical", checkpointJournalChange{After: &physical})
 			r.Mutation = "physical"
 			journalStageError(t, j, id, r, errCheckpointLimit, "stage exceeded reservation")
-			journalOK(t, j.cancel(id))
+			journalError(t, j.cancel(id), nil)
 		})
 	}
 	j := journalFixture(t, nil)
@@ -312,9 +280,7 @@ func TestCheckpointJournalResourceDimensionsAndDuplicateTransaction(t *testing.T
 	r = journalRecord(j, "second")
 	r.TransactionID = "transaction-first"
 	stage := journalStage(t, j, id, r)
-	if err := j.append(stage); !errors.Is(err, errCheckpointConflict) {
-		t.Fatal("transaction identity reused", err)
-	}
+	journalError(t, j.append(stage), errCheckpointConflict, "transaction identity reused")
 }
 
 func TestCheckpointJournalConcurrentSnapshots(t *testing.T) {
@@ -336,12 +302,11 @@ func TestCheckpointJournalConcurrentSnapshots(t *testing.T) {
 		done <- nil
 	}()
 	for i := 0; i < 8; i++ {
-		r := journalRecord(j, time.Duration(i+1).String())
-		journalAppend(t, j, id, r)
+		journalAppend(t, j, id, journalRecord(j, time.Duration(i+1).String()))
 	}
 	select {
 	case err := <-done:
-		journalOK(t, err)
+		journalError(t, err, nil)
 	case <-time.After(3 * time.Second):
 		t.Fatal("snapshot reader did not join")
 	}
@@ -355,8 +320,14 @@ func TestCheckpointJournalImmutableOwnerOutcomes(t *testing.T) {
 		"dependency": {func(v *checkpointStateRecord) { v.Dependency.Condition = uint64(WorkDependencyFailed) }},
 		"decision":   {func(v *checkpointStateRecord) { v.Decision.Error.Category = "external_error" }},
 		"profile":    {func(v *checkpointStateRecord) { v.Profile.Error.Category = "external_error" }},
-		"physical":   {func(v *checkpointStateRecord) { v.Physical.Error.Category = "external_error" }},
-		"money":      {func(v *checkpointStateRecord) { v.Money.AgentID = "other-agent" }},
+		"physical": {
+			func(v *checkpointStateRecord) { v.Physical.Error.Category = "external_error" },
+			func(v *checkpointStateRecord) { v.Physical.TaskID = "changed-task" },
+			func(v *checkpointStateRecord) { v.Physical.AgentID = "changed-agent" },
+			func(v *checkpointStateRecord) { v.Physical.Retired = false },
+		},
+		"grant": {func(v *checkpointStateRecord) { v.Grant.State = "active" }},
+		"money": {func(v *checkpointStateRecord) { v.Money.AgentID = "other-agent" }},
 		"replacement": {
 			func(v *checkpointStateRecord) { v.Replacement.Error.Category = "external_error" },
 			func(v *checkpointStateRecord) { v.Replacement.CandidateAgentID = "changed-agent" },
@@ -377,6 +348,10 @@ func TestCheckpointJournalImmutableOwnerOutcomes(t *testing.T) {
 				before.Decision.State = "completed"
 			case "profile":
 				before.Profile.Phase = "committed"
+			case "grant":
+				before.Grant.State = "revoked"
+			case "physical":
+				before.Physical.Accepted, before.Physical.Acceptance, before.Physical.TaskID, before.Physical.AgentID, before.Physical.Retired = true, "accepted", "task-a", "agent-a", true
 			case "replacement":
 				before.Replacement.State = "cancelled"
 			case "fence":
@@ -384,7 +359,7 @@ func TestCheckpointJournalImmutableOwnerOutcomes(t *testing.T) {
 				before.Fence.TaskIDs = []string{"existing-task"}
 			}
 			known, err := checkpointCopyData(before, 8192)
-			journalOK(t, err)
+			journalError(t, err, nil)
 			known.Version++
 			if kind == "replacement" {
 				known.Replacement.FactoryReturned, known.Replacement.CandidateAgentID = true, "late-agent"
@@ -396,7 +371,7 @@ func TestCheckpointJournalImmutableOwnerOutcomes(t *testing.T) {
 			journalCompatible(t, before, known, true)
 			for _, mutate := range mutations {
 				after, err := checkpointCopyData(known, 8192)
-				journalOK(t, err)
+				journalError(t, err, nil)
 				mutate(&after)
 				journalCompatible(t, known, after, false)
 			}
@@ -415,20 +390,16 @@ func TestCheckpointJournalCanonicalRecordRemainsReadable(t *testing.T) {
 		r := journalRecord(j, "a", checkpointJournalChange{After: &row})
 		r.TransactionID, r.Terminal = "t", true
 		row.ID = strings.Repeat("a", 257)
-		if _, err := j.stage(id, r); err == nil {
-			t.Fatal("byte scanner bypassed identifier limit")
-		}
+		journalStageError(t, j, id, r, nil, "byte scanner bypassed identifier limit")
 		row.ID = "record-a"
 		stage, err := j.stage(id, r)
 		if err == nil {
-			journalOK(t, j.append(stage))
+			journalError(t, j.append(stage), nil)
 		} else if limit == 8192 || !errors.Is(err, errCheckpointLimit) {
 			t.Fatal(err)
 		}
 		s, rows := journalRead(t, j)
-		if err == nil && (len(rows) != 1 || len(rows[0].Participant.Operations) != 100 || s.Records[0].ReservationID != id) || err != nil && (len(rows) != 0 || s.Used.Entries != 0) {
-			t.Fatal("canonical record did not round trip", limit)
-		}
+		journalFailIf(t, err == nil && (len(rows) != 1 || len(rows[0].Participant.Operations) != 100 || s.Records[0].ReservationID != id) || err != nil && (len(rows) != 0 || s.Used.Entries != 0), "canonical record did not round trip", limit)
 	}
 }
 
@@ -461,9 +432,7 @@ func TestCheckpointJournalProtectsAllTerminalRowHistory(t *testing.T) {
 		r.Terminal = true
 		journalAppend(t, j, b, r)
 		s, rows := journalRead(t, j)
-		if s.Reserved != (checkpointJournalBudget{}) || !rows[0].Work.Settled {
-			t.Fatal("accepted terminal capacity was not preserved", s.Reserved)
-		}
+		journalFailIf(t, s.Reserved != (checkpointJournalBudget{}) || !rows[0].Work.Settled, "accepted terminal capacity was not preserved", s.Reserved)
 	}
 }
 
@@ -472,7 +441,7 @@ func TestCheckpointJournalTerminalPublicationProgress(t *testing.T) {
 	before.Work.State, before.Work.TerminalID, before.Work.TerminalRevision = "completed", "terminal-a", 1
 	for _, state := range []string{"not_ready", "pending", "published", "overflow"} {
 		after, err := checkpointCopyData(before, 8192)
-		journalOK(t, err)
+		journalError(t, err, nil)
 		after.Work.Publication = state
 		journalCompatible(t, before, after, true)
 	}
@@ -490,7 +459,7 @@ func TestCheckpointJournalTransactionCommitAndAbort(t *testing.T) {
 	w := checkpointFixture("work")
 	stage := journalStage(t, j, id, journalRecord(j, "atomic", checkpointJournalChange{After: &w}))
 	tx, err := j.transaction(stage)
-	journalOK(t, err)
+	journalError(t, err, nil)
 	t.Cleanup(tx.abort)
 	if j.mu.TryLock() {
 		j.mu.Unlock()
@@ -498,11 +467,9 @@ func TestCheckpointJournalTransactionCommitAndAbort(t *testing.T) {
 	}
 	tx.abort()
 	s, rows := journalRead(t, j)
-	if len(rows) != 0 || s.Position != (checkpointPosition{}) || s.Used != (checkpointJournalBudget{}) {
-		t.Fatal("aborted transaction published partial history")
-	}
+	journalFailIf(t, len(rows) != 0 || s.Position != (checkpointPosition{}) || s.Used != (checkpointJournalBudget{}), "aborted transaction published partial history")
 	tx, err = j.transaction(stage)
-	journalOK(t, err)
+	journalError(t, err, nil)
 	t.Cleanup(tx.abort)
 	// Original-owner writes happen here after successful preflight, with no
 	// fallible journal operation between those writes and publication.
@@ -510,9 +477,7 @@ func TestCheckpointJournalTransactionCommitAndAbort(t *testing.T) {
 	tx.commit()
 	tx.commit() // A consumed transaction cannot commit its accounting twice.
 	s, rows = journalRead(t, j)
-	if len(rows) != 1 || len(s.Records) != 1 || s.Position.Revision != ownerRevision || s.Used.Entries != 1 {
-		t.Fatal("atomic transaction was not published exactly once")
-	}
+	journalFailIf(t, len(rows) != 1 || len(s.Records) != 1 || s.Position.Revision != ownerRevision || s.Used.Entries != 1, "atomic transaction was not published exactly once")
 }
 
 func TestCheckpointJournalRequestGraphFailureIsAtomic(t *testing.T) {
@@ -525,9 +490,7 @@ func TestCheckpointJournalRequestGraphFailureIsAtomic(t *testing.T) {
 	before, _ := journalRead(t, j)
 	journalStageError(t, j, id, r, errCheckpointInvalid, "self-parent request admitted")
 	after, rows := journalRead(t, j)
-	if len(rows) != 0 || after.Position != before.Position || after.Used != before.Used || after.Reserved != before.Reserved || after.ValidationUsed != before.ValidationUsed {
-		t.Fatal("invalid request graph changed journal state")
-	}
+	journalFailIf(t, len(rows) != 0 || after.Position != before.Position || after.Used != before.Used || after.Reserved != before.Reserved || after.ValidationUsed != before.ValidationUsed, "invalid request graph changed journal state")
 	child.Decision.ParentID = "root"
 	journalAppend(t, j, id, r)
 	s, rows := journalRead(t, j)
@@ -536,9 +499,7 @@ func TestCheckpointJournalRequestGraphFailureIsAtomic(t *testing.T) {
 		size, _ := checkpointGraphRecordBytes(row)
 		validation += size
 	}
-	if len(rows) != 3 || s.ValidationUsed != validation {
-		t.Fatal("valid simultaneous request cut or validation-byte accounting", len(rows), s.ValidationUsed, validation)
-	}
+	journalFailIf(t, len(rows) != 3 || s.ValidationUsed != validation, "valid simultaneous request cut or validation-byte accounting", len(rows), s.ValidationUsed, validation)
 }
 
 func TestCheckpointJournalOptionsReadIsolation(t *testing.T) {
@@ -553,9 +514,7 @@ func TestCheckpointJournalOptionsReadIsolation(t *testing.T) {
 	for i := 0; i < 2; i++ {
 		s, _ := journalRead(t, j)
 		actual, _ := json.Marshal(s.Options)
-		if len(s.Records) != i || string(actual) != string(want) {
-			t.Fatal("options changed across reads", s.Options)
-		}
+		journalFailIf(t, len(s.Records) != i || string(actual) != string(want), "options changed across reads", s.Options)
 		s.Options.PolicyRequirements[0].HostID, s.Options.Content.Policy.Categories[0] = "changed", "handoff"
 		s.Options.Content.Policy.MetadataKeys[0] = "changed"
 		if i == 0 {
@@ -563,4 +522,42 @@ func TestCheckpointJournalOptionsReadIsolation(t *testing.T) {
 			journalAppend(t, j, id, journalRecord(j, "audit"))
 		}
 	}
+}
+
+func TestCheckpointJournalTerminalGrantAndPhysicalHistory(t *testing.T) {
+	j := journalFixture(t, nil)
+	id := journalReserve(t, j, true)
+	p, w, grant, physical := checkpointFixture("participant"), checkpointFixture("work"), checkpointFixture("grant"), checkpointFixture("physical")
+	p.ID, w.ID, physical.ID = "participant-a", "work-a", "physical-a"
+	journalAppend(t, j, id, journalRecord(j, "dependencies", checkpointJournalChange{After: &p}, checkpointJournalChange{After: &w}))
+	var before [2]*checkpointStateRecord
+	for i, state := range []string{"requested", "approved", "active", "revoked"} {
+		grant.Version, physical.Version = uint64(i+1), uint64(i+1)
+		grant.Grant.State = state
+		physical.Physical.Accounting = []string{"unknown", "pending", "observed", "observed"}[i]
+		if i > 0 {
+			physical.Physical.Accepted, physical.Physical.Acceptance, physical.Physical.TaskID, physical.Physical.AgentID = true, "accepted", "task-a", "agent-a"
+		}
+		r := journalRecord(j, state, checkpointJournalChange{Before: before[0], After: &grant}, checkpointJournalChange{Before: before[1], After: &physical})
+		r.Terminal = i == 3
+		journalAppend(t, j, id, r)
+		for index, row := range []checkpointStateRecord{grant, physical} {
+			copy, err := checkpointCopyData(row, 8192)
+			journalError(t, err, nil)
+			before[index] = &copy
+		}
+	}
+	id = journalReserve(t, j, true)
+	for i, row := range []checkpointStateRecord{grant, physical} {
+		row.Version++
+		if i == 0 {
+			row.Grant.State = "active"
+		} else {
+			row.Physical.TaskID, row.Physical.AgentID = "task-b", "agent-b"
+		}
+		journalStageError(t, j, id, journalRecord(j, "rewrite-"+row.Kind, checkpointJournalChange{Before: before[i], After: &row}), errCheckpointConflict, "terminal attribution or grant outcome rewritten")
+	}
+	settled := *before[1].Physical
+	settled.Settled, settled.Retired, settled.Phase = true, true, "settled"
+	journalCompatible(t, *before[1], checkpointStateRecord{Physical: &settled}, true)
 }
