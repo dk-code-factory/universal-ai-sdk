@@ -497,6 +497,9 @@ func TestSpendingAdmissionCancelCloseAndGrantRace(t *testing.T) {
 
 	limit := budgetLimit(1, .25)
 	entered, holds := make(chan struct{}, 1), make(chan chan struct{}, 1)
+	closeRelease := make(chan struct{})
+	var closeOnce sync.Once
+	unblockClose := func() { closeOnce.Do(func() { close(closeRelease) }) }
 	team, ctx := spendingFamilyTeam(t, Options{ProviderConcurrency: map[Provider]int{Codex: 1}, SpendingLimits: &SpendingLimits{Run: &limit},
 		Agents: map[string]AgentConfig{"a": {Provider: Codex}}, Backend: backendFunc(func(ctx context.Context, r Request, _ func(Event)) (Response, error) {
 			if r.Prompt == "holder" {
@@ -510,10 +513,16 @@ func TestSpendingAdmissionCancelCloseAndGrantRace(t *testing.T) {
 				select {
 				case <-release:
 				case <-ctx.Done():
+					// Retain the provider slot until Close cancels both instances.
+					<-closeRelease
 				}
+			}
+			if r.Prompt == "waiting" || r.Prompt == "queued" {
+				t.Error("Close dispatched pending backend work", r.Prompt)
 			}
 			return budgetReported(0), ctx.Err()
 		})})
+	t.Cleanup(unblockClose)
 	a, b := workloadAgent(t, team, ctx, "a"), workloadAgent(t, team, ctx, "a")
 	defer runtime.KeepAlive(a)
 	defer runtime.KeepAlive(b)
@@ -574,6 +583,10 @@ func TestSpendingAdmissionCancelCloseAndGrantRace(t *testing.T) {
 	queued := []*TaskHandle{waiting, local}
 	done := make(chan error, 1)
 	go func() { done <- team.Close() }()
+	// Close visits controllers sequentially. Do not let the cancelled holder
+	// grant its provider slot before the waiting instance is cancelled too.
+	workloadEventually(t, ctx, func() bool { return a.Status().Closed && b.Status().Closed })
+	unblockClose()
 	if err := workloadReceive(t, ctx, done); err != nil {
 		t.Fatal(err)
 	}
