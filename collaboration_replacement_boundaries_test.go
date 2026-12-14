@@ -165,18 +165,20 @@ func TestReplacementCompleteReadsetRejectsWholeTransfer(t *testing.T) {
 func TestReplacementBoundsMaterialAndCopiedEvidence(t *testing.T) {
 	f := replacementFixture(t, false)
 	a := replacementCandidate(t, f, "a", false)
-	if err := f.h.EnableReplacements(ReplacementOptions{MaxRequests: 1, MaxArtifacts: 1, MaxBytes: 2048, Factory: func(context.Context, ReplacementPreparation) (*Agent, error) {
+	if err := f.h.EnableReplacements(ReplacementOptions{MaxRequests: 1, MaxArtifacts: 2, MaxBytes: 2048, Factory: func(context.Context, ReplacementPreparation) (*Agent, error) {
 		t.Error("unapproved factory")
 		return a, nil
 	}, Validate: func(context.Context, ReplacementCandidate) error { return nil }}); err != nil {
 		t.Fatal(err)
 	}
-	for _, mode := range []string{"duplicate", "digest", "utf8", "bytes", "nul"} {
+	for _, mode := range []string{"duplicate", "count", "digest", "utf8", "bytes", "nul"} {
 		t.Run(mode, func(t *testing.T) {
 			r := replacementRequest(t, f.h, mode)
 			switch mode {
 			case "duplicate":
 				r.Material.Artifacts = append(r.Material.Artifacts, r.Material.Artifacts[0])
+			case "count":
+				r.Material.Artifacts = append(r.Material.Artifacts, HandoffArtifact{ID: "second", Reference: "opaque:second"}, HandoffArtifact{ID: "third", Reference: "opaque:third"})
 			case "digest":
 				r.Material.Artifacts[0].Digest = "invalid"
 			case "utf8":
@@ -192,6 +194,8 @@ func TestReplacementBoundsMaterialAndCopiedEvidence(t *testing.T) {
 		})
 	}
 	req := replacementRequest(t, f.h, "valid")
+	// Two distinct artifacts pass the same limit that rejects two duplicate IDs.
+	req.Material.Artifacts = append(req.Material.Artifacts, HandoffArtifact{ID: "second", Reference: "opaque:second"})
 	record, err := f.h.RequestReplacement(context.Background(), req)
 	if err != nil {
 		t.Fatal(err)
@@ -199,7 +203,7 @@ func TestReplacementBoundsMaterialAndCopiedEvidence(t *testing.T) {
 	req.Material.Artifacts[0].Reference = "mutated caller"
 	record.Preparation.Request.Material.Artifacts[0].ID = "mutated result"
 	rows := f.h.ReplacementSnapshot()
-	if rows[0].Preparation.Request.Material.Artifacts[0].ID != "patch" || rows[0].Preparation.Request.Material.Artifacts[0].Reference != "https://invalid.test/no-fetch" {
+	if len(rows[0].Preparation.Request.Material.Artifacts) != 2 || rows[0].Preparation.Request.Material.Artifacts[0].ID != "patch" || rows[0].Preparation.Request.Material.Artifacts[0].Reference != "https://invalid.test/no-fetch" || rows[0].Preparation.Request.Material.Artifacts[1].ID != "second" {
 		t.Fatal(rows)
 	}
 	if _, err := f.h.RequestReplacement(context.Background(), replacementRequest(t, f.h, "overflow")); !errors.Is(err, ErrWorkLimit) {
@@ -283,6 +287,10 @@ func TestReplacementAllLiveThreeWorkAtomicSnapshots(t *testing.T) {
 	if len(req.Assignments) != 3 {
 		t.Fatal(req)
 	}
+	epochs := make(map[string]uint64, 3)
+	for _, assignment := range req.Assignments {
+		epochs[assignment.WorkID] = assignment.Epoch
+	}
 	rec, err := f.h.RequestReplacement(context.Background(), req)
 	if err != nil {
 		t.Fatal(err)
@@ -305,8 +313,18 @@ func TestReplacementAllLiveThreeWorkAtomicSnapshots(t *testing.T) {
 		}
 	})
 	failures := make(chan string, 1)
+	oldObserved, newObserved := make(chan struct{}), make(chan struct{})
+	counts := make(chan [2]int, 1)
 	go func() {
 		defer close(joined)
+		oldCount, newCount := 0, 0
+		defer func() { counts <- [2]int{oldCount, newCount} }()
+		fail := func(reason string) {
+			select {
+			case failures <- reason:
+			default:
+			}
+		}
 		for {
 			select {
 			case <-stop:
@@ -314,28 +332,67 @@ func TestReplacementAllLiveThreeWorkAtomicSnapshots(t *testing.T) {
 			default:
 			}
 			s := f.h.Snapshot()
-			id := ""
+			if len(s.AssignedWork) != 3 || len(s.AssignedWork[0].Assignments) != 1 {
+				fail("snapshot lost one of three live owners")
+				return
+			}
+			id := s.AssignedWork[0].Assignments[0].AgentID
+			delta, history := uint64(0), 0
+			switch id {
+			case req.AgentID:
+			case a.c.id:
+				delta, history = 1, 1
+			default:
+				fail("snapshot exposed unknown owner")
+				return
+			}
+			seen := make(map[string]bool, 3)
 			for _, w := range s.AssignedWork {
-				if id == "" {
-					id = w.Assignments[0].AgentID
-				}
-				if w.Assignments[0].AgentID != id {
-					select {
-					case failures <- "mixed old/new owners":
-					default:
-					}
+				epoch, ok := epochs[w.WorkID]
+				if !ok || seen[w.WorkID] || len(w.Assignments) != 1 || w.Assignments[0].AgentID != id || w.Assignments[0].Epoch != epoch+delta || len(w.History) != history {
+					fail("mixed or incomplete owners/epochs/history across three works")
 					return
+				}
+				seen[w.WorkID] = true
+			}
+			if delta == 0 {
+				oldCount++
+				if oldCount == 1 {
+					close(oldObserved)
+				}
+			} else {
+				newCount++
+				if newCount == 1 {
+					close(newObserved)
 				}
 			}
 		}
 	}()
+	waitObservation := func(observed <-chan struct{}, phase string) {
+		t.Helper()
+		select {
+		case <-observed:
+		case failure := <-failures:
+			t.Fatal(phase, failure)
+		case <-time.After(3 * time.Second):
+			t.Fatal("snapshot observer did not validate", phase)
+		}
+	}
+	// Readiness is an actual all-old snapshot, before the validator can commit.
+	waitObservation(oldObserved, "old owners")
 	close(release)
 	r := replacementAwait(t, f.h, "atomic", func(r ReplacementRecord) bool { return r.Applied || r.Err != nil })
 	if !r.Applied {
 		t.Fatal(r)
 	}
+	waitObservation(newObserved, "new owners")
 	once.Do(func() { close(stop) })
 	waitOwnershipSignal(t, joined)
+	observed := collabReceive(t, counts)
+	if observed[0] == 0 || observed[1] == 0 {
+		t.Fatal("missing actual old/new snapshot observations", observed)
+	}
+	t.Logf("actual atomic snapshots: old=%d new=%d", observed[0], observed[1])
 	select {
 	case e := <-failures:
 		t.Fatal(e)

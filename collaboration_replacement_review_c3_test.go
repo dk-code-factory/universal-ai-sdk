@@ -31,7 +31,7 @@ func TestReplacementEnableConcurrentWorkTransaction(t *testing.T) {
 		close(start)
 		err = h.EnableReplacements(ReplacementOptions{Factory: func(context.Context, ReplacementPreparation) (*Agent, error) { return nil, ErrReplacement }, Validate: func(context.Context, ReplacementCandidate) error { return nil }})
 		if err != nil {
-			_ = h.Close()
+			_ = collabClose(t, h)
 			t.Fatal(err)
 		}
 		select {
@@ -45,7 +45,7 @@ func TestReplacementEnableConcurrentWorkTransaction(t *testing.T) {
 		if h.Snapshot().WorkOwnership == nil {
 			t.Error("replacement ownership was not published")
 		}
-		if err := h.Close(); err != nil {
+		if err := collabClose(t, h); err != nil {
 			t.Fatal(err)
 		}
 	}
