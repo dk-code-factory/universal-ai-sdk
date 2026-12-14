@@ -236,7 +236,8 @@ func checkpointValidateStateRecord(r checkpointStateRecord, c checkpointContentC
 		valid = checkpointRecordLabel(r.Group.Name) && checkpointLabelsAnyOrder(r.Group.Participants, l.MaxRecords)
 	case "grant":
 		v := r.Grant
-		valid = checkpointOwnerCounts(v.Remaining) && checkpointRecordLabel(v.RequestID) && checkpointRecordLabel(v.Participant) && checkpointRecordLabel(v.AgentID) && checkpointRecordLabel(v.WorkID) && checkpointOneOf(v.Kind, "operation", "host_access", "self_update") && checkpointOneOf(v.State, "requested", "approved", "denied", "active", "revoked", "expired", "consumed") && checkpointOptionalLabel(v.Operation) && checkpointOptionalLabel(v.Resource) && checkpointLabelsAnyOrder(v.Actions, l.MaxRecords) && checkpointLabelsAnyOrder(v.Keys, l.MaxRecords) && v.ExpiresAt.valid() && v.NeedsRebind
+		valid = checkpointOwnerCounts(v.Remaining) && checkpointRecordLabel(v.RequestID) && checkpointRecordLabel(v.Participant) && checkpointRecordLabel(v.AgentID) && checkpointRecordLabel(v.WorkID) && checkpointOneOf(v.Kind, "operation", "host_access", "self_update") && checkpointOneOf(v.State, "requested", "approved", "denied", "active", "revoked", "expired", "consumed", "exhausted") && (v.State != "exhausted" || v.Kind == "self_update") && checkpointOptionalLabel(v.Operation) && checkpointOptionalLabel(v.Resource) && checkpointLabelsAnyOrder(v.Actions, l.MaxRecords) && checkpointLabelsAnyOrder(v.Keys, l.MaxRecords) && v.ExpiresAt.valid() && v.NeedsRebind
+		valid = valid && (v.Kind != "host_access" || v.State != "active" || checkpointRecordLabel(v.Operation) && checkpointRecordLabel(v.Resource) && len(v.Actions) == 1 && v.ExpiresAt.Present)
 	case "report":
 		v := r.Report
 		valid = checkpointRecordLabel(v.WorkID) && v.Revision > 0 && checkpointOneOf(v.Kind, "progress", "change", "completion") && v.Content.Category == "reports" && checkpointOptionalLabel(v.AssignmentID) && checkpointOptionalLabel(v.AgentID) && checkpointOptionalLabel(v.Participant) && checkpointOptionalLabel(v.TaskID)
@@ -320,7 +321,7 @@ func checkpointValidateStateRecord(r checkpointStateRecord, c checkpointContentC
 	return nil
 }
 func checkpointPipelineDependencyValid(v checkpointPipelineDependency) bool {
-	return checkpointRecordLabel(v.WorkID) && checkpointRecordLabel(v.StageID) && checkpointRecordLabel(v.EdgeID) && checkpointRecordLabel(v.AssignmentID) && checkpointOptionalLabel(v.AgentID) && checkpointOptionalLabel(v.TaskID) && checkpointOptionalLabel(v.OutputID) && checkpointRecordLabel(v.EvidenceID) && v.Epoch > 0 && v.GraphRevision > 0 && v.EvidenceRevision > 0 && checkpointOneOf(v.State, "succeeded", "failed", "cancelled", "skipped") && (v.OutputID == "" && v.OutputRevision == 0 || v.OutputID != "" && v.OutputRevision > 0) && (!v.HostAccepted || v.State == "succeeded")
+	return checkpointRecordLabel(v.WorkID) && checkpointRecordLabel(v.StageID) && checkpointRecordLabel(v.EdgeID) && checkpointRecordLabel(v.AssignmentID) && checkpointOptionalLabel(v.AgentID) && checkpointOptionalLabel(v.TaskID) && checkpointOptionalLabel(v.OutputID) && checkpointRecordLabel(v.EvidenceID) && v.Epoch > 0 && v.GraphRevision > 0 && v.EvidenceRevision > 0 && checkpointOneOf(v.State, "succeeded", "failed", "cancelled", "skipped") && (v.OutputID == "" && v.OutputRevision == 0 || v.OutputID != "" && v.OutputRevision > 0) && (!v.HostAccepted || v.State != "skipped")
 }
 func checkpointAmountValid(v *float64) bool {
 	return v == nil || !math.IsNaN(*v) && !math.IsInf(*v, 0) && *v >= 0

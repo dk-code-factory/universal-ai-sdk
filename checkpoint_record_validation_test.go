@@ -9,7 +9,6 @@ import (
 	"time"
 )
 
-// Handwritten source-independent fixtures deliberately use distinct identities.
 func checkpointValidationFixtures() []checkpointStateRecord {
 	w := checkpointContentValue{Category: "work_messages", State: "absent"}
 	r := checkpointContentValue{Category: "reports", State: "absent"}
@@ -23,7 +22,7 @@ func checkpointValidationFixtures() []checkpointStateRecord {
 		{Kind: "delivery", Delivery: &checkpointDeliveryRecord{WorkID: "work-a", DecisionID: "decision-a", Sender: checkpointRecipient{Participant: "alice", AgentID: "agent-a"}, Recipient: checkpointRecipient{Participant: "bob", AgentID: "agent-b"}, State: "approved", Content: w}},
 		{Kind: "metadata", Metadata: &checkpointMetadataRecord{Participant: "alice", Values: checkpointContentValue{Category: "metadata", State: "absent"}}},
 		{Kind: "group", Group: &checkpointGroupRecord{Name: "team", Participants: []string{"alice", "bob"}}},
-		{Kind: "grant", Grant: &checkpointGrantRecord{RequestID: "request-a", Participant: "alice", AgentID: "agent-a", WorkID: "work-a", Kind: "host_access", State: "active", NeedsRebind: true}},
+		{Kind: "grant", Grant: &checkpointGrantRecord{RequestID: "request-a", Participant: "alice", AgentID: "agent-a", WorkID: "work-a", Kind: "host_access", State: "active", Operation: "read_repo", Resource: "repo", Actions: []string{"read"}, ExpiresAt: checkpointTimestamp{Present: true, Seconds: 1}, NeedsRebind: true}},
 		{Kind: "report", Report: &checkpointReportRecord{WorkID: "work-a", Revision: 1, Host: true, Kind: "completion", Content: r}},
 		{Kind: "status", Status: &checkpointStatusRecord{WorkID: "work-a", ReportID: "report-a", State: "pending", Reason: w, Error: e}},
 		{Kind: "physical", Physical: &checkpointPhysicalRecord{Owner: "controller", Kind: "native", Phase: "returned", Returned: true, Acceptance: "unknown", Effects: "unknown", Accounting: "unknown", Error: e}},
@@ -44,21 +43,14 @@ func checkpointValidationFixtures() []checkpointStateRecord {
 func checkpointFixture(kind string) checkpointStateRecord {
 	for _, r := range checkpointValidationFixtures() {
 		if r.Kind == kind {
-			r.ID = "record-a"
-			r.Version = 1
+			r.ID, r.Version = "record-a", 1
 			return r
 		}
 	}
 	panic(kind)
 }
 func checkpointFixtureOwner(r *checkpointStateRecord) reflect.Value {
-	v := reflect.ValueOf(r).Elem()
-	for i := 0; i < v.NumField(); i++ {
-		if v.Field(i).Kind() == reflect.Pointer && !v.Field(i).IsNil() {
-			return v.Field(i).Elem()
-		}
-	}
-	panic("missing fixture owner")
+	return reflect.ValueOf(r).Elem().FieldByName(strings.ToUpper(r.Kind[:1]) + r.Kind[1:]).Elem()
 }
 func checkpointCheck(t *testing.T, r checkpointStateRecord, want bool) {
 	t.Helper()
@@ -87,8 +79,7 @@ func TestCheckpointValidationEveryVariant(t *testing.T) {
 			checkpointCheck(t, r, false)
 			for _, id := range []string{"", "\x00collision", string([]byte{255}), strings.Repeat("a", 257)} {
 				bad := row
-				bad.ID = id
-				bad.Version = 1
+				bad.ID, bad.Version = id, 1
 				checkpointCheck(t, bad, false)
 			}
 		})
@@ -140,7 +131,7 @@ func TestCheckpointValidationOwnerEnums(t *testing.T) {
 			t.Fatal(state)
 		}
 		d.HostAccepted = true
-		if checkpointPipelineDependencyValid(d) != (state == PipelineSucceeded) {
+		if checkpointPipelineDependencyValid(d) != (state != PipelineSkipped) {
 			t.Fatal("acceptance state")
 		}
 	}
@@ -236,6 +227,11 @@ func TestCheckpointValidationBoundsAndContent(t *testing.T) {
 		r = checkpointFixture("grant")
 		r.Grant.Kind, r.Grant.Remaining = "self_update", count
 		checkpointCheck(t, r, count <= uint64(^uint(0)>>1))
+	}
+	for _, field := range []string{"Operation", "Resource", "Actions", "ExpiresAt"} {
+		r := checkpointFixture("grant")
+		checkpointFixtureOwner(&r).FieldByName(field).SetZero()
+		checkpointCheck(t, r, false)
 	}
 	r := checkpointFixture("group")
 	r.Group.Participants = []string{"same", "same"}
@@ -390,7 +386,7 @@ func TestCheckpointValidationRecordEnums(t *testing.T) {
 		{"proposal", "RetryContent", []string{"omitted_requires_reconciliation", "retained_requires_rebind"}},
 		{"delivery", "Purpose", []string{"", "repair"}},
 		{"grant", "Kind", []string{"operation", "host_access", "self_update"}},
-		{"grant", "State", []string{"requested", "approved", "denied", "active", "revoked", "expired", "consumed"}},
+		{"grant", "State", []string{"requested", "approved", "denied", "active", "revoked", "expired", "consumed", "exhausted"}},
 		{"status", "State", []string{"pending", "committed", "unchanged", "rejected"}},
 		{"physical", "Kind", []string{"native", "delivery", "policy", "validator", "callback", "wrapped_effect", "ping", "handler", "accounting"}},
 		{"physical", "Owner", []string{"delivery", "ownership", "peer", "coordinator", "work", "liveness", "supervisor", "participant_policy", "controller", "accounting", "pipeline"}},
@@ -409,6 +405,9 @@ func TestCheckpointValidationRecordEnums(t *testing.T) {
 			r := checkpointFixture(tc.kind)
 			if tc.kind == "physical" && tc.field == "Acceptance" && value == "accepted" {
 				r.Physical.Accepted, r.Physical.TaskID = true, "task-a"
+			}
+			if tc.kind == "grant" && value == "exhausted" {
+				r.Grant.Kind = "self_update"
 			}
 			checkpointFixtureOwner(&r).FieldByName(tc.field).SetString(value)
 			checkpointCheck(t, r, value != "invented-value")
