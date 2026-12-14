@@ -379,12 +379,18 @@ func TestExecutionLimitsLivenessNearestTimerBothModes(t *testing.T) {
 			}
 			// Logical cancellation leaves actual native settlement with TaskHandle.Wait;
 			// finishing the backend signal does not supply synthetic task evidence.
+			// Commit cancellation before releasing the reminder, so its settlement
+			// cannot trigger another reminder while the work is still active.
+			f.control <- CollaborationControl{CancelWorkID: "nearest"}
+			livenessAwait(t, f.h, func(s CollaborationSnapshot) bool {
+				return s.AssignedWork[0].Status == WorkCancelled
+			})
 			finishPeerSession(ping)
 			unblock()
-			f.control <- CollaborationControl{CancelWorkID: "nearest"}
 			out := collabReceive(t, f.h.AssignedOutcomes())
-			if !out.Work.Settled || len(f.team.Ledger().Entries()) != 2 {
-				t.Fatal(out)
+			entries := f.team.Ledger().Entries()
+			if !out.Work.Settled || len(entries) != 2 {
+				t.Fatal(out, entries)
 			}
 		})
 	}
