@@ -219,8 +219,9 @@ func (c *checkpointCodec) payload(raw json.RawMessage) (json.RawMessage, uint64,
 	return append(json.RawMessage(nil), canonical...), records, nil
 }
 func (c *checkpointCodec) encode(h checkpointHeader, raw json.RawMessage) (*checkpointCandidate, error) {
-	// Check all caller-owned header bounds/features before copying, invoking the
-	// schema or marshaling a potentially oversized header.
+	// Precheck header counts, fixed label limits, and supported features before
+	// copying or invoking the schema. Configured lexical limits also apply to
+	// the final encoded envelope below.
 	h.Magic = "universal-ai-sdk/checkpoint"
 	h.Major = 1
 	h.Minor = 0
