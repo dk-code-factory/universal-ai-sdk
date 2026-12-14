@@ -461,3 +461,40 @@ func TestCheckpointNativeLedgerFailureKeepsActualReceipt(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestCheckpointNativeExhaustedValidationRetainsPhysicalTerminal(t *testing.T) {
+	entered, release := make(chan struct{}, 1), make(chan struct{})
+	team, h, input := nativeJournalFixture(t, false, backendFunc(func(context.Context, Request, func(Event)) (Response, error) {
+		entered <- struct{}{}
+		<-release
+		return Response{Accounting: testAccounting()}, nil
+	}), nil, true)
+	input <- Work{ID: "work", Assignee: "p", Goal: "run"}
+	collabReceive(t, h.Admissions())
+	collabReceive(t, entered)
+	team.ledger.mu.Lock()
+	var unlock sync.Once
+	defer unlock.Do(team.ledger.mu.Unlock)
+	h.journal.mu.Lock()
+	h.journal.snapshot.ValidationUsed = h.journal.snapshot.Options.MaxValidationBytes - h.journal.snapshot.ValidationReserved
+	h.journal.mu.Unlock()
+	close(release)
+	collabEventually(t, func() bool { return team.Status().Finalizing == 1 })
+	s, _, _ := runtimeJournalState(t, h)
+	if nativeLast(t, h).Phase != "invoked" || s.Reserved == (checkpointJournalBudget{}) {
+		t.Error("unsettled attempt released or fabricated history")
+	}
+	unlock.Do(team.ledger.mu.Unlock)
+	collabReceive(t, h.Outcomes())
+	close(input)
+	collabDone(t, h.Done())
+	s, _, _ = runtimeJournalState(t, h)
+	last := nativeLast(t, h)
+	if !last.Incomplete || last.Phase != "waited" || !last.Physical.Returned || !last.Physical.Settled || !last.LedgerRecorded || last.Money == nil || last.Money.TaskID != last.Physical.TaskID || s.Reserved != (checkpointJournalBudget{}) || s.ValidationReserved != 0 {
+		t.Fatal("physical terminal or capacity lost", last, s.Reserved)
+	}
+	d := nativeDocument(t, h)
+	if _, err := checkpointDecodeDocument(documentJSON(t, d), checkpointReadLimits{}); err == nil {
+		t.Fatal("incomplete history became a complete artifact")
+	}
+}

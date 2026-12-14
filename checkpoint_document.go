@@ -169,6 +169,9 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 			}
 			nativeReservations[r.ReservationID] = true
 		}
+		if r.Native != nil && r.Native.Incomplete {
+			return checkpointFailure(errCheckpointInvalid, "native_incomplete", nil)
+		}
 		if err := checkpointValidateNative(r, d.Journal.Records[:recordIndex], content, cutLimits, options.MaxRecordHistory); err != nil {
 			return err
 		}
