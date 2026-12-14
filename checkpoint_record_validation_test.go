@@ -1,0 +1,407 @@
+package agents
+
+import (
+	"encoding/json"
+	"math"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+)
+
+// Handwritten source-independent fixtures deliberately use distinct identities.
+func checkpointValidationFixtures() []checkpointStateRecord {
+	w := checkpointContentValue{Category: "work_messages", State: "absent"}
+	r := checkpointContentValue{Category: "reports", State: "absent"}
+	e := checkpointSafeError{Category: "none"}
+	return []checkpointStateRecord{
+		{Kind: "participant", Participant: &checkpointParticipantRecord{Participant: "alice", AgentID: "agent-a", Current: true}},
+		{Kind: "work", Work: &checkpointWorkRecord{WorkID: "work-a", Mode: "assigned", State: "pending", AdmissionSequence: 1, AdmissionRevision: 1, Publication: "not_ready", Goal: w, Error: e}},
+		{Kind: "assignment", Assignment: &checkpointAssignmentRecord{WorkID: "work-a", AssignmentID: "slot-a", Participant: "alice", AgentID: "agent-a", Epoch: 1, Responsibility: w, Content: w}},
+		{Kind: "proposal", Proposal: &checkpointProposalRecord{ProposalID: "proposal-a", WorkID: "work-a", Participant: "alice", AgentID: "agent-a", TaskID: "task-a", Content: w, RetryContent: "omitted_requires_reconciliation"}},
+		{Kind: "decision", Decision: &checkpointDecisionRecord{RequestID: "request-a", RootID: "root-a", WorkID: "work-a", Owner: "coordinator", Kind: "request", State: "pending", Content: w, Reason: w, Guidance: w, RetryContent: "omitted_requires_reconciliation", Error: e}},
+		{Kind: "delivery", Delivery: &checkpointDeliveryRecord{WorkID: "work-a", DecisionID: "decision-a", Sender: checkpointRecipient{Participant: "alice", AgentID: "agent-a"}, Recipient: checkpointRecipient{Participant: "bob", AgentID: "agent-b"}, State: "approved", Content: w}},
+		{Kind: "metadata", Metadata: &checkpointMetadataRecord{Participant: "alice", Values: checkpointContentValue{Category: "metadata", State: "absent"}}},
+		{Kind: "group", Group: &checkpointGroupRecord{Name: "team", Participants: []string{"alice", "bob"}}},
+		{Kind: "grant", Grant: &checkpointGrantRecord{RequestID: "request-a", Participant: "alice", AgentID: "agent-a", WorkID: "work-a", Kind: "host_access", State: "active", NeedsRebind: true}},
+		{Kind: "report", Report: &checkpointReportRecord{WorkID: "work-a", Revision: 1, Host: true, Kind: "completion", Content: r}},
+		{Kind: "status", Status: &checkpointStatusRecord{WorkID: "work-a", ReportID: "report-a", State: "pending", Reason: w, Error: e}},
+		{Kind: "physical", Physical: &checkpointPhysicalRecord{Owner: "controller", Kind: "native", Phase: "returned", Returned: true, Acceptance: "unknown", Effects: "unknown", Accounting: "unknown", Error: e}},
+		{Kind: "fence", Fence: &checkpointFenceRecord{WorkID: "work-a", AssignmentID: "slot-a", Participant: "alice", AgentID: "agent-a", Epoch: 1, Reason: w}},
+		{Kind: "effect", Effect: &checkpointEffectRecord{WorkID: "work-a", AssignmentID: "slot-a", Participant: "alice", AgentID: "agent-a", TaskID: "task-a", Epoch: 1, Operation: "write", Resource: "repo", Action: "edit", State: "started"}},
+		{Kind: "dependency", Dependency: &checkpointDependencyRecord{Dependent: "work-a", Prerequisite: "work-b", Condition: uint64(WorkDependencyCompleted)}},
+		{Kind: "timer", Timer: &checkpointTimerRecord{WorkID: "work-a", Participant: "alice", AgentID: "agent-a", Generation: 1, Error: e}},
+		{Kind: "limit", Limit: &checkpointLimitRecord{Scope: "collaboration", Kind: "native_attempts", Limit: 3, Used: 1}},
+		{Kind: "money", Money: &checkpointMoneyRecord{TaskID: "task-a", RunID: "run-a", AgentID: "agent-a", Agent: "configured-a", Provider: string(Codex), Billing: string(Subscription), Phase: "observed", Status: "completed", Coverage: "unknown", LedgerPersistence: "memory_only"}},
+		{Kind: "allowance", Allowance: &checkpointAllowanceRecord{RunID: "run-a", Scope: "run", Valuation: string(EstimatedValuation), UnknownCost: string(DenyUnknownCost), LimitUSD: 10, ReservationUSD: 1, SpentUSD: USD(0), AvailableUSD: 10}},
+		{Kind: "policy", Policy: &checkpointPolicyRecord{Kind: "status_policy", State: "required", NeedsRebind: true}},
+		{Kind: "profile", Profile: &checkpointProfileRecord{Kind: "room", Phase: "declared", Value: r, Error: e}},
+		{Kind: "lifecycle", Lifecycle: &checkpointLifecycleRecord{Intake: "open", Error: e}},
+		{Kind: "genesis", Genesis: &checkpointGenesisRecord{OriginID: "origin-a", CollaborationID: "collaboration-a", MaxPending: 1, MaxWork: 4, MaxParticipants: 2, WorkTimeoutNanoseconds: 1}},
+		{Kind: "replacement", Replacement: &checkpointReplacementRecord{RequestID: "request-a", OriginalRequestID: "original-a", Participant: "alice", SourceAgentID: "agent-a", State: "pending", Reason: w, Material: checkpointContentValue{Category: "handoff", State: "absent"}, Error: e, FactoryError: e}},
+	}
+}
+func checkpointFixture(kind string) checkpointStateRecord {
+	for _, r := range checkpointValidationFixtures() {
+		if r.Kind == kind {
+			r.ID = "record-a"
+			r.Version = 1
+			return r
+		}
+	}
+	panic(kind)
+}
+func checkpointCheck(t *testing.T, r checkpointStateRecord, want bool) {
+	t.Helper()
+	err := checkpointValidateStateRecord(r, checkpointContentConfiguration{}, checkpointReadLimits{})
+	if (err == nil) != want {
+		t.Fatalf("%s valid=%v, want=%v: %v", r.Kind, err == nil, want, err)
+	}
+}
+func TestCheckpointValidationEveryVariant(t *testing.T) {
+	rows := checkpointValidationFixtures()
+	if len(rows) != 24 {
+		t.Fatal("variant coverage")
+	}
+	for _, row := range rows {
+		t.Run(row.Kind, func(t *testing.T) {
+			r := checkpointFixture(row.Kind)
+			checkpointCheck(t, r, true)
+			// Every variant must validate owner fields, beyond its closed-union shape.
+			v := reflect.ValueOf(&r).Elem()
+			for i := 0; i < v.NumField(); i++ {
+				if v.Field(i).Kind() == reflect.Pointer && !v.Field(i).IsNil() {
+					fields := v.Field(i).Elem()
+					for j := 0; j < fields.NumField(); j++ {
+						if fields.Field(j).Kind() == reflect.String {
+							fields.Field(j).SetString("\x00bad-owner")
+							break
+						}
+					}
+				}
+			}
+			checkpointCheck(t, r, false)
+			for _, id := range []string{"", "\x00collision", string([]byte{255}), strings.Repeat("a", 257)} {
+				bad := row
+				bad.ID = id
+				bad.Version = 1
+				checkpointCheck(t, bad, false)
+			}
+		})
+	}
+}
+func TestCheckpointValidationOwnerEnums(t *testing.T) {
+	for _, status := range []WorkStatus{WorkPending, WorkInProgress, WorkCompleted, WorkFailed, WorkCancelled} {
+		r := checkpointFixture("work")
+		r.Work.State = string(status)
+		if status.terminal() {
+			r.Work.TerminalID = "terminal-a"
+			r.Work.TerminalRevision = 1
+		}
+		checkpointCheck(t, r, true)
+		s := checkpointFixture("status")
+		s.Status.Status = string(status)
+		checkpointCheck(t, s, status != WorkPending)
+	}
+	for _, mode := range []WorkDeliveryMode{WorkDeliveryFIFO, WorkDeliveryOverlap} {
+		r := checkpointFixture("genesis")
+		r.Genesis.DeliveryConfigured = true
+		r.Genesis.DeliveryMode = string(mode)
+		r.Genesis.MaxActive = 1
+		r.Genesis.MaxIntents = 1
+		r.Genesis.MaxIntentBytes = 100
+		checkpointCheck(t, r, true)
+	}
+	for _, provider := range []Provider{Claude, Codex, Antigravity} {
+		for _, billing := range []BillingMode{API, Subscription, UnknownBilling} {
+			r := checkpointFixture("money")
+			r.Money.Provider = string(provider)
+			r.Money.Billing = string(billing)
+			checkpointCheck(t, r, true)
+		}
+	}
+	for _, kind := range []CollaborationLimitKind{CollaborationNativeAttempts, CollaborationClaimRecords, CollaborationRepairAttempts, CollaborationWorkLifetime} {
+		r := checkpointFixture("limit")
+		r.Limit.Kind = string(kind)
+		checkpointCheck(t, r, true)
+	}
+	for condition := uint64(1); condition <= 7; condition++ {
+		r := checkpointFixture("dependency")
+		r.Dependency.Condition = condition
+		checkpointCheck(t, r, true)
+	}
+	for _, state := range []PipelineDependencyState{PipelineSucceeded, PipelineFailed, PipelineCancelled, PipelineSkipped} {
+		d := checkpointPipelineDependency{WorkID: "w", StageID: "s", EdgeID: "e", AssignmentID: "a", EvidenceID: "v", Epoch: 1, GraphRevision: 1, EvidenceRevision: 1, State: string(state)}
+		if !checkpointPipelineDependencyValid(d) {
+			t.Fatal(state)
+		}
+		d.HostAccepted = true
+		if checkpointPipelineDependencyValid(d) != (state == PipelineSucceeded) {
+			t.Fatal("acceptance state")
+		}
+	}
+	for _, kind := range []string{"progress", "change", "completion"} {
+		r := checkpointFixture("report")
+		r.Report.Kind = kind
+		checkpointCheck(t, r, true)
+	}
+	for _, bad := range []string{"status", "done", ""} {
+		r := checkpointFixture("report")
+		r.Report.Kind = bad
+		checkpointCheck(t, r, false)
+	}
+}
+func TestCheckpointValidationMoneyEvidence(t *testing.T) {
+	source := Spending{AgentID: "agent-a", TaskID: "task-a", RunID: "run-a", Agent: "configured-a", Provider: Claude, Billing: API, Status: "failed", KnownEstimatedUSD: 7, Models: []ModelUsage{{Model: "model-a", Input: USD(12), Output: nil}}}
+	partial, err := checkpointProjectSpending(source, "observed", "partial", "failed")
+	if err != nil || partial.EstimatedUSD != nil || partial.KnownEstimatedUSD != 7 || partial.Models[0].Output != nil {
+		t.Fatal(partial, err)
+	}
+	*source.Models[0].Input = 99
+	if *partial.Models[0].Input != 12 {
+		t.Fatal("aliased source counter")
+	}
+	for _, mutate := range []func(*checkpointMoneyRecord){
+		func(v *checkpointMoneyRecord) { v.EstimatedUSD = USD(7) },
+		func(v *checkpointMoneyRecord) { v.KnownEstimatedUSD = math.NaN() },
+		func(v *checkpointMoneyRecord) { v.ReportedUSD = USD(math.Inf(1)) },
+		func(v *checkpointMoneyRecord) { v.ChargedUSD = USD(-1) },
+		func(v *checkpointMoneyRecord) { v.Models[0].Input = USD(1.5) },
+		func(v *checkpointMoneyRecord) { v.Models[0].Output = USD(1 << 53) },
+		func(v *checkpointMoneyRecord) { v.Models = append(v.Models, v.Models[0]) },
+	} {
+		v := partial
+		v.Models = append([]checkpointModelUsage(nil), partial.Models...)
+		mutate(&v)
+		if checkpointValidateMoney(v, 10) {
+			t.Fatal("bad money accepted")
+		}
+	}
+	for _, coverage := range []string{"unknown", "no_model", "complete"} {
+		v := *checkpointFixture("money").Money
+		v.Coverage = coverage
+		if coverage != "unknown" {
+			v.EstimatedUSD = USD(0)
+		}
+		if !checkpointValidateMoney(v, 10) {
+			t.Fatal(coverage)
+		}
+		if coverage == "no_model" {
+			v.Models = []checkpointModelUsage{{Model: "m", Input: USD(1)}}
+			if checkpointValidateMoney(v, 10) {
+				t.Fatal("model usage in no-model record")
+			}
+		}
+	}
+	p := checkpointFixture("physical")
+	checkpointCheck(t, p, true) // returned with unknown accounting is legitimate
+	p.Physical.Settled = true
+	p.Physical.Phase = "settled"
+	checkpointCheck(t, p, false)
+	p.Physical.Accounting = "observed"
+	checkpointCheck(t, p, true)
+	for _, n := range []*float64{nil, USD(0), USD(1<<53 - 1)} {
+		if !checkpointCounterValid(n) {
+			t.Fatal("valid counter")
+		}
+	}
+	for _, n := range []float64{-1, math.NaN(), math.Inf(-1), .5, 1 << 53} {
+		if checkpointCounterValid(&n) {
+			t.Fatal("bad counter")
+		}
+	}
+}
+func TestCheckpointValidationBoundsAndContent(t *testing.T) {
+	for _, limits := range []checkpointReadLimits{{MaxBytes: 1}, {MaxBytes: 1024, MaxStringBytes: 2}, {MaxDepth: 1}, {MaxValues: 1, MaxRecords: 1}, {MaxBytes: -1}} {
+		if checkpointValidateStateRecord(checkpointFixture("group"), checkpointContentConfiguration{}, limits) == nil {
+			t.Fatal("bound accepted", limits)
+		}
+	}
+	r := checkpointFixture("group")
+	r.Group.Participants = []string{"same", "same"}
+	checkpointCheck(t, r, false)
+	r = checkpointFixture("limit")
+	r.Limit.Used = 4
+	checkpointCheck(t, r, false)
+	r = checkpointFixture("limit")
+	r.Limit.Reserved = math.MaxUint64
+	checkpointCheck(t, r, false)
+	r = checkpointFixture("timer")
+	r.Timer.PingsIssued = math.MaxUint64
+	checkpointCheck(t, r, false)
+	c, _ := (checkpointContentConfiguration{Policy: checkpointContentPolicy{Categories: []string{"metadata", "reports"}, MetadataKeys: []string{"allowed"}}}).normalized()
+	r = checkpointFixture("metadata")
+	r.Metadata.Values = checkpointContentValue{Category: "metadata", State: "included", Metadata: []checkpointMetadataValue{{"secret", "hidden"}}}
+	if checkpointValidateStateRecord(r, c, checkpointReadLimits{}) == nil {
+		t.Fatal("unapproved metadata")
+	}
+	r.Metadata.Values.Metadata[0].Key = "allowed"
+	if err := checkpointValidateStateRecord(r, c, checkpointReadLimits{}); err != nil {
+		t.Fatal(err)
+	}
+	r = checkpointFixture("report")
+	text := "retained"
+	r.Report.Content = checkpointContentValue{Category: "reports", State: "omitted", Text: &text}
+	checkpointCheck(t, r, false)
+	r.Report.Content.State = "included"
+	checkpointCheck(t, r, false)
+	r.Report.Content.Structured = json.RawMessage(`{"x":1,"x":2}`)
+	if checkpointValidateStateRecord(r, c, checkpointReadLimits{}) == nil {
+		t.Fatal("duplicate structured content")
+	}
+	r.Report.Content.Structured = json.RawMessage(`{"x":1}`)
+	if err := checkpointValidateStateRecord(r, c, checkpointReadLimits{}); err != nil {
+		t.Fatal(err)
+	}
+	r.Report.Content.Text = new(string)
+	*r.Report.Content.Text = string([]byte{255})
+	if checkpointValidateStateRecord(r, c, checkpointReadLimits{}) == nil {
+		t.Fatal("invalid UTF8 content")
+	}
+	r = checkpointFixture("work")
+	r.Work.Deadline = checkpointTimestamp{Present: true, Nanoseconds: 1000000000}
+	checkpointCheck(t, r, false)
+	r = checkpointFixture("policy")
+	r.Policy.Kind = "owner_configuration"
+	r.Policy.Configuration = &checkpointOwnerConfiguration{Requirements: []checkpointSemanticRequirement{{Kind: "status_policy", Identity: "known", HostID: "\x00private", Version: "v1", NeedsRebind: true}}}
+	checkpointCheck(t, r, false)
+}
+func TestCheckpointValidationOwnerProjections(t *testing.T) {
+	c, _ := (checkpointContentConfiguration{}).normalized()
+	a := WorkAssignmentSnapshot{PipelineStageID: "stage-b", Unowned: true, ContinuationBlocked: true, Retired: true, AssignmentID: "slot-a", Epoch: 3, WorkAssignment: WorkAssignment{Candidates: []string{"alice"}, Responsibility: string([]byte{255})}}
+	projected, err := checkpointProjectAssignment(c, "work-a", a, string([]byte{255}))
+	if err != nil || projected.Epoch != 3 || projected.PipelineStageID != "stage-b" || !projected.Unowned || !projected.Retired || !projected.ContinuationBlocked || projected.Content.State != "omitted" || projected.Responsibility.Text != nil {
+		t.Fatal(projected, err)
+	}
+	a.Candidates[0] = "changed"
+	if projected.Candidates[0] != "alice" {
+		t.Fatal("aliased candidates")
+	}
+	report := WorkReport{ID: "report-a", Host: true, Proposal: WorkStatusProposal{WorkID: "work-a", Revision: 8, Kind: "completion", Content: "private"}}
+	rp, err := checkpointProjectReport(c, report)
+	if err != nil || rp.Revision != 8 || !rp.Host || rp.Kind != "completion" || rp.Content.State != "omitted" {
+		t.Fatal(rp, err)
+	}
+	fence := WorkExecutionFence{Revision: 5, WorkID: "work-a", AssignmentID: "slot-a", Epoch: 3, TaskIDs: []string{"task-a"}, EffectIDs: []string{"effect-a"}, PhysicalSettled: false, Reconciled: true, Outcome: "abandoned"}
+	fp, err := checkpointProjectFence(c, fence)
+	if err != nil || fp.OwnerRevision != 5 || fp.PhysicalSettled || !fp.Reconciled || fp.Outcome != "abandoned" {
+		t.Fatal(fp, err)
+	}
+	fence.TaskIDs[0] = "changed"
+	if fp.TaskIDs[0] != "task-a" {
+		t.Fatal("aliased fence")
+	}
+	sr := WorkStatusResult{WorkID: "work-a", ReportID: "report-a", State: "committed", Decision: WorkStatusDecision{Revision: 5}, Stage: &PipelineStageDecision{StageID: "stage-b", AssignmentID: "slot-a", OutputID: "output-a", Epoch: 3, Accept: true, State: PipelineSucceeded}}
+	sp, err := checkpointProjectStatus(c, sr, checkpointSafeError{Category: "external_error"})
+	if err != nil || sp.StageID != "stage-b" || sp.Epoch != 3 || !sp.Accept || sp.Status != "" || sp.DependencyState != string(PipelineSucceeded) || sp.Error.Category != "external_error" {
+		t.Fatal(sp, err)
+	}
+	delivery := PeerDelivery{Correlation: Correlation{WorkID: "work-a", Participant: "bob"}, AgentID: "agent-b", Sender: "alice", SenderAgentID: "agent-a", SenderAssignmentID: "slot-a", SenderEpoch: 3, AssignmentID: "slot-b", Epoch: 4, Mode: "turn", Purpose: "repair", State: "dispatching"}
+	dp, err := checkpointProjectDelivery(c, delivery, "decision-a", "request-a", "physical-a", true, false)
+	if err != nil || dp.Sender.Epoch != 3 || dp.Recipient.Epoch != 4 || !dp.Claimed || dp.Settled || dp.Mode != "turn" || dp.ObligationID != "physical-a" {
+		t.Fatal(dp, err)
+	}
+	req := CoordinatorRequest{RootID: "root-a", ParentID: "parent-a", Attempt: 2, Deadline: time.Unix(12, 0), RootDeadline: time.Unix(15, 0)}
+	result := CoordinatorResult{RequestID: "request-a", State: "update", Applied: true, Decision: CoordinatorDecision{ID: "decision-a", WorkID: "work-a", Kind: "update", Revision: CoordinatorRevision{State: 9}}}
+	cp, err := checkpointProjectCoordinatorResult(c, req, result, checkpointSafeError{Category: "none"})
+	if err != nil || cp.Attempt != 2 || cp.RootID != "root-a" || cp.ParentID != "parent-a" || cp.Expected.State != 9 || cp.Deadline.Seconds != 12 || cp.RootDeadline.Seconds != 15 || !cp.Applied {
+		t.Fatal(cp, err)
+	}
+	req.Attempt = -1
+	if _, err = checkpointProjectCoordinatorResult(c, req, result, checkpointSafeError{}); err == nil {
+		t.Fatal("negative attempt")
+	}
+	ep := checkpointProjectEffect(WorkEffectRecord{WorkID: "w", AssignmentID: "a", Participant: "p", AgentID: "g", TaskID: "t", Epoch: 4, Operation: "op", Resource: "repo", Action: "edit", State: "unresolved", Settled: true})
+	if ep.Epoch != 4 || ep.Action != "edit" || ep.State != "unresolved" || !ep.Settled {
+		t.Fatal(ep)
+	}
+	gp, err := checkpointProjectGrant(HostAccessGrant{RequestID: "r", Actions: []string{"read"}, ExpiresAt: time.Unix(16, 0), State: "active"})
+	if err != nil || !gp.NeedsRebind || gp.ExpiresAt.Seconds != 16 || gp.Actions[0] != "read" {
+		t.Fatal(gp, err)
+	}
+	allowance := SpendingAllowance{SpendingLimit: SpendingLimit{LimitUSD: 10, ReservationUSD: 2, Valuation: EstimatedValuation, UnknownCost: ReserveUnknownCost}, KnownSpentUSD: 7, RetainedUSD: 2, AvailableUSD: 1, UnknownTasks: 1}
+	ap, err := checkpointProjectAllowance("original-run", "configured-a", "configured_name", allowance)
+	if err != nil || ap.RunID != "original-run" || ap.Agent != "configured-a" || ap.SpentUSD != nil || ap.KnownSpentUSD != 7 || ap.RetainedUSD != 2 {
+		t.Fatal(ap, err)
+	}
+	allowance.UnknownTasks = -1
+	if _, err = checkpointProjectAllowance("run", "", "run", allowance); err == nil {
+		t.Fatal("negative unknown tasks")
+	}
+}
+
+func TestCheckpointValidationReplacementProjection(t *testing.T) {
+	c, _ := (checkpointContentConfiguration{}).normalized()
+	row := ReplacementRecord{Preparation: ReplacementPreparation{RequestID: "request-a", Digest: "PRIVATE-DIGEST", Request: ReplacementRequest{ID: "original-a", Participant: "alice", AgentID: "old-agent", Profile: "profile-a", Reason: "reason-a", Assignments: []ReplacementAssignment{{"work-a", "slot-a", 3, 2}}, Material: HandoffMaterial{Summary: "summary", Artifacts: []HandoffArtifact{{ID: "artifact-a", Reference: "file:///does-not-exist"}}}}}, CandidateAgentID: "new-agent", DecisionID: "decision-a", State: "committed", Applied: true, FactoryReturned: true, Validated: true, Catalog: []ReplacementOperation{{Name: "op-a", Description: "SECRET-DESCRIPTION", InputSchema: map[string]any{"private": make(chan int)}}}}
+	projected, err := checkpointProjectReplacement(c, row, checkpointSafeError{Category: "none"}, checkpointSafeError{Category: "none"})
+	if err != nil || projected.Assignments[0].Epoch != 2 || projected.CandidateAgentID != "new-agent" || projected.Operations[0] != "op-a" || projected.Material.State != "omitted" {
+		t.Fatal(projected, err)
+	}
+	row.Preparation.Request.Assignments[0].Epoch = 99
+	if projected.Assignments[0].Epoch != 2 {
+		t.Fatal("aliased handoff")
+	}
+	c, _ = (checkpointContentConfiguration{Policy: checkpointContentPolicy{Categories: []string{"handoff"}}}).normalized()
+	projected, err = checkpointProjectReplacement(c, row, checkpointSafeError{Category: "none"}, checkpointSafeError{Category: "none"})
+	if err != nil || projected.Material.Text == nil || *projected.Material.Text != "summary" || !strings.Contains(string(projected.Material.Structured), "file:///does-not-exist") {
+		t.Fatal(projected, err)
+	}
+	raw, _ := json.Marshal(projected)
+	for _, excluded := range []string{"PRIVATE-DIGEST", "SECRET-DESCRIPTION", "private"} {
+		if strings.Contains(string(raw), excluded) {
+			t.Fatal("excluded native evidence retained")
+		}
+	}
+	c.Handoff.MaxBytes = 1
+	if _, err = checkpointProjectReplacement(c, row, checkpointSafeError{}, checkpointSafeError{}); err == nil {
+		t.Fatal("handoff bound")
+	}
+}
+
+func TestCheckpointValidationRecordEnums(t *testing.T) {
+	// These spellings are taken from the producing owner contracts, independently
+	// of the validator's choice of implementation and closed-union declarations.
+	for _, tc := range []struct {
+		kind, field string
+		values      []string
+	}{
+		{"lifecycle", "Intake", []string{"open", "sealed", "closed"}},
+		{"participant", "Ancestry", []string{"", "recorded", "external"}},
+		{"work", "Mode", []string{"legacy", "assigned", "pipeline"}},
+		{"work", "Publication", []string{"pending", "published", "overflow", "not_ready"}},
+		{"proposal", "RetryContent", []string{"omitted_requires_reconciliation", "retained_requires_rebind"}},
+		{"delivery", "Purpose", []string{"", "repair"}},
+		{"grant", "Kind", []string{"operation", "host_access", "self_update"}},
+		{"grant", "State", []string{"requested", "approved", "denied", "active", "revoked", "expired", "consumed"}},
+		{"status", "State", []string{"pending", "committed", "unchanged", "rejected"}},
+		{"physical", "Kind", []string{"native", "delivery", "policy", "validator", "callback", "wrapped_effect", "ping", "handler", "accounting"}},
+		{"physical", "Owner", []string{"delivery", "ownership", "peer", "coordinator", "work", "liveness", "supervisor", "participant_policy", "controller", "accounting", "pipeline"}},
+		{"physical", "Phase", []string{"reserved", "pending", "accepted", "running", "returned", "finalizing", "settled", "rejected", "invalidated"}},
+		{"physical", "Accounting", []string{"not_applicable", "unknown", "pending", "observed"}},
+		{"physical", "Effects", []string{"not_started", "unknown", "unresolved", "settled"}},
+		{"physical", "Acceptance", []string{"not_accepted", "unknown", "accepted"}},
+		{"replacement", "State", []string{"pending", "preparing", "rejected", "expired", "cancelled"}},
+		{"profile", "Kind", []string{"room", "connection", "review_revise", "pipeline_input", "pipeline_output", "pipeline_acceptance", "pipeline_branch", "pipeline_join", "pipeline_seal", "pipeline_skipped", "pipeline_dispatch"}},
+		{"profile", "Phase", []string{"declared", "pending", "committed", "rejected", "sealed", "complete", "cancelled", "failed"}},
+		{"money", "Status", []string{"pending", "completed", "failed", "cancelled", "budget_denied"}},
+		{"money", "Phase", []string{"accepted", "running", "finalizing", "observed"}},
+		{"money", "LedgerPersistence", []string{"unknown", "memory_only", "confirmed", "failed"}},
+	} {
+		for _, value := range append(tc.values, "invented-value") {
+			r := checkpointFixture(tc.kind)
+			v := reflect.ValueOf(&r).Elem()
+			for i := 0; i < v.NumField(); i++ {
+				if v.Field(i).Kind() == reflect.Pointer && !v.Field(i).IsNil() {
+					v.Field(i).Elem().FieldByName(tc.field).SetString(value)
+				}
+			}
+			checkpointCheck(t, r, value != "invented-value")
+		}
+	}
+	for _, owner := range []string{"peer", "coordinator", "ownership"} {
+		r := checkpointFixture("decision")
+		r.Decision.Owner = owner
+		r.Decision.Kind = "transaction"
+		checkpointCheck(t, r, owner == "ownership")
+	}
+}
