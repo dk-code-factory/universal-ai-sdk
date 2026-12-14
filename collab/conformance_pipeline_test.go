@@ -117,6 +117,7 @@ func conformancePipelineRun(t *testing.T, factory conformanceFactory) {
 		{"S11_partial_accounting", conformancePartial}, {"S12_terminal_races", conformanceRaces},
 		{"S13_visibility_stream", conformanceVisibility}, {"S14_liveness", conformanceLiveness},
 		{"S15_scoped_effect", conformanceScopedEffect},
+		{"S16_replacement", conformanceReplacement},
 		{"S15_W3_C4_physical", func(t *testing.T, f conformanceFactory) {
 			for _, mode := range []string{"accept", "refuse", "stale", "cancel"} {
 				t.Run(mode, func(t *testing.T) { conformanceConnectionSupervisorPolicy(t, f, mode) })

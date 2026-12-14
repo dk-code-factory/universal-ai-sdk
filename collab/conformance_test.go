@@ -30,6 +30,7 @@ func conformanceRun(t *testing.T, factories []conformanceFactory) {
 				{"S10_finite_resources", conformanceResources}, {"S11_partial_accounting", conformancePartial},
 				{"S12_terminal_races", conformanceRaces}, {"S13_visibility_stream", conformanceVisibility},
 				{"S14_liveness", conformanceLiveness}, {"S15_work_ownership", conformanceOwnership},
+				{"S16_replacement", conformanceReplacement},
 				{"S07_boundaries_authority", conformanceBoundaryAuthority},
 				{"S13_boundaries_visibility", conformanceBoundaryVisibility},
 				{"S11_boundaries_supervisor", conformanceBoundarySupervisor},

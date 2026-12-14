@@ -117,6 +117,7 @@ func (b *conformanceBackend) closeCount() int {
 }
 
 type conformanceFixture struct {
+	bridge     *agents.CollaborationBridge
 	supervisor *agents.Agent
 	ctx        context.Context
 	cancel     context.CancelFunc
@@ -270,6 +271,7 @@ func conformanceNew(t *testing.T, factory conformanceFactory, adjust conformance
 	if e != nil {
 		t.Fatal(e)
 	}
+	f.bridge = bridge
 	if factory.Prebound {
 		f.pattern, f.input, err = factory.New(ctx, settings)
 		if err != nil {

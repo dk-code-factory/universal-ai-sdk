@@ -111,6 +111,8 @@ type CoordinatorEffects struct {
 // only relevant work plus approved room metadata/groups/participants, no native
 // conversation identifiers or private Agent configuration.
 type CoordinatorRequest struct {
+	Replacement *ReplacementPreparation `json:",omitempty"`
+
 	ID, RootID, ParentID, Kind string
 	// Redacted means this view omits host-only data; host Snapshot retains originals.
 	Redacted                          bool
@@ -193,6 +195,10 @@ type coordinatorRecord struct {
 	deadline           time.Time
 }
 type collaborationCoordinator struct {
+	replacementOptions *ReplacementOptions
+	replacements       map[string]*replacementRecord
+	replacementOrder   []*replacementRecord
+
 	pipeline         []*pipelineEvidence
 	pipelineCapacity []*pipelineCapacity
 
@@ -291,6 +297,11 @@ func copyCoordinatorResult(r CoordinatorResult) CoordinatorResult {
 	return r
 }
 func copyCoordinatorRequest(r CoordinatorRequest) CoordinatorRequest {
+	if r.Replacement != nil {
+		p := copyReplacementPreparation(*r.Replacement)
+		r.Replacement = &p
+	}
+
 	r.Proposal = copyPeerProposal(r.Proposal)
 	r.Effects = copyCoordinatorEffects(r.Effects)
 	r.Participants = append([]CollaborationParticipant(nil), r.Participants...)
@@ -472,6 +483,10 @@ func (h *Collaboration) coordinatorPublishLocked(result CoordinatorResult) {
 	}
 }
 func (h *Collaboration) coordinatorClosedLocked() {
+	for _, r := range h.coordinator.replacementOrder {
+		h.replacementFinishLocked(r, "cancelled", ErrCoordinatorClosed)
+	}
+
 	h.coordinator.closed = true
 	for _, r := range h.coordinator.records {
 		if !r.route.terminal && (r.row.State == "pending" || r.row.State == "repair") {
@@ -516,6 +531,20 @@ func (h *Collaboration) coordinatorDecision(input CoordinatorDecision) {
 		return
 	}
 	d := copyCoordinatorDecision(input)
+	if pending, ok := c.inFlight[d.ID]; ok {
+		if !reflect.DeepEqual(pending, d) {
+			h.stopLocked(ErrPeerConflict)
+		}
+		h.mu.Unlock()
+		return
+	}
+	for _, replacement := range c.replacementOrder {
+		if replacement.row.Preparation.RequestID == d.RequestID {
+			h.replacementDecisionLocked(replacement, d)
+			h.mu.Unlock()
+			return
+		}
+	}
 	if old, ok := c.byDecision[d.ID]; ok {
 		if reflect.DeepEqual(old.Decision, d) {
 			h.coordinatorPublishLocked(old)
@@ -526,13 +555,6 @@ func (h *Collaboration) coordinatorDecision(input CoordinatorDecision) {
 			h.stopLocked(ErrCollaborationOverflow)
 		} else {
 			h.coordinatorRecordDecisionLocked(c.byID[d.RequestID], d, ErrPeerConflict)
-		}
-		h.mu.Unlock()
-		return
-	}
-	if pending, ok := c.inFlight[d.ID]; ok {
-		if !reflect.DeepEqual(pending, d) {
-			h.stopLocked(ErrPeerConflict)
 		}
 		h.mu.Unlock()
 		return

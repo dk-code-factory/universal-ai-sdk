@@ -723,3 +723,199 @@ func TestCanceledQuestionReplyQueuedBehindWriter(t *testing.T) {
 		})
 	}
 }
+
+// Parent cancellation publishes its error before visiting its children. Stage
+// that visit order explicitly: tools may wake a handler while the transport
+// callback's sibling context has not received cancellation yet.
+type questionCancellationParent struct {
+	context.Context
+	mu       sync.Mutex
+	done     chan struct{}
+	err      error
+	children []*questionCancellationChild
+}
+
+type questionCancellationChild struct {
+	run   func()
+	state atomic.Int32
+}
+
+func (p *questionCancellationParent) Done() <-chan struct{} { return p.done }
+func (p *questionCancellationParent) Err() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.err
+}
+func (p *questionCancellationParent) AfterFunc(f func()) func() bool {
+	child := &questionCancellationChild{run: f}
+	p.mu.Lock()
+	p.children = append(p.children, child)
+	cancelled := p.err != nil
+	p.mu.Unlock()
+	if cancelled {
+		go child.cancel()
+	}
+	return func() bool { return child.state.CompareAndSwap(0, 2) }
+}
+func (c *questionCancellationChild) cancel() {
+	if c.state.CompareAndSwap(0, 1) {
+		c.run()
+	}
+}
+func (p *questionCancellationParent) publishCancellationLocked() {
+	if p.err == nil {
+		p.err = context.Canceled
+		close(p.done)
+	}
+}
+func (p *questionCancellationParent) cancelToolsFirst() bool {
+	p.mu.Lock()
+	if len(p.children) != 2 {
+		p.mu.Unlock()
+		return false
+	}
+	p.publishCancellationLocked()
+	tools := p.children[0]
+	p.mu.Unlock()
+	tools.cancel()
+	return true
+}
+func (p *questionCancellationParent) cancelAll() {
+	p.mu.Lock()
+	p.publishCancellationLocked()
+	children := append([]*questionCancellationChild(nil), p.children...)
+	p.mu.Unlock()
+	for _, child := range children {
+		child.cancel()
+	}
+}
+
+func TestQuestionReplyParentCancellationBeforeChildPropagation(t *testing.T) {
+	t.Parallel()
+	for _, phase := range []string{"handler_cancelled", "queued_writer"} {
+		t.Run(phase, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			message := &questionCancellationParent{Context: context.Background(), done: make(chan struct{})}
+			entered, returned := make(chan struct{}), make(chan struct{})
+			tools := &toolEndpoint{config: AgentConfig{Provider: Claude, OnQuestion: func(handlerCtx context.Context, r QuestionRequest) (QuestionResponse, error) {
+				close(entered)
+				if phase == "handler_cancelled" {
+					select {
+					case <-handlerCtx.Done():
+					case <-ctx.Done():
+						return QuestionResponse{}, ctx.Err()
+					}
+				}
+				// The cancelled case deliberately returns a valid late answer.
+				return nativeQuestionAnswer(context.Background(), r)
+			}}}
+			tools.begin(message, func(Event) {}) // First shared-parent child.
+			writes := make(chan []byte, 4)
+			prepared := make(chan struct{}, 1)
+			conn := &connection{ctx: ctx, callbacks: make(map[string]context.CancelFunc), stdin: questionReplyWriter{writes}}
+			native := &nativeAgent{config: AgentConfig{Provider: Claude}, tools: tools}
+			conn.handler = func(parent context.Context, f wireFrame) (any, error) {
+				defer close(returned)
+				value, err := native.callback(parent, f)
+				if err == nil && phase == "queued_writer" {
+					return preparedQuestionReply{value: value, prepared: prepared}, nil
+				}
+				return value, err
+			}
+			conn.beginMessageCallbacks(message)
+			waitRetired := func(wait context.Context) bool {
+				ticker := time.NewTicker(time.Millisecond)
+				defer ticker.Stop()
+				for {
+					conn.mu.Lock()
+					pending := len(conn.callbacks)
+					conn.mu.Unlock()
+					if pending == 0 {
+						return true
+					}
+					select {
+					case <-ticker.C:
+					case <-wait.Done():
+						return false
+					}
+				}
+			}
+			var unlockOnce sync.Once
+			writerHeld := phase == "queued_writer"
+			if writerHeld {
+				conn.writeMu.Lock()
+			}
+			unlock := func() {
+				unlockOnce.Do(func() {
+					if writerHeld {
+						conn.writeMu.Unlock()
+					}
+				})
+			}
+			// Release every admitted child/writer, including an unexpected ancestry or
+			// an early assertion failure, before joining the actual callback goroutine.
+			defer func() {
+				message.cancelAll()
+				unlock()
+				tools.end()
+				conn.endMessageCallbacks(message)
+				cleanup, cancelCleanup := context.WithTimeout(context.Background(), 3*time.Second)
+				defer cancelCleanup()
+				if !waitRetired(cleanup) {
+					t.Error("question callback cleanup did not join")
+					return
+				}
+				t.Log("actual question callback cleanup joined")
+			}()
+			request := wireFrame{Type: "control_request", RequestID: "question-request", Request: json.RawMessage(`{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{"questions":[{"header":"Language","question":"Pick","multiSelect":false,"options":[{"label":"Go","description":"Compiled"},{"label":"Rust","description":"Safe"}]}]}}`)}
+			conn.callback(request.RequestID, request) // Second shared-parent child.
+			select {
+			case <-entered:
+			case <-ctx.Done():
+				t.Fatal("question handler did not enter", ctx.Err())
+			}
+			if writerHeld {
+				// MarshalJSON proves the early guard has passed; only the guard under
+				// writeMu can suppress this prepared reply after parent cancellation.
+				select {
+				case <-prepared:
+				case <-ctx.Done():
+					t.Fatal("question reply not prepared", ctx.Err())
+				}
+			}
+			if !message.cancelToolsFirst() {
+				t.Fatal("unexpected question cancellation ancestry")
+			}
+			select {
+			case <-returned:
+			case <-ctx.Done():
+				t.Fatal("question handler did not return", ctx.Err())
+			}
+			unlock()
+			if !waitRetired(ctx) {
+				t.Fatal("question callback did not retire", ctx.Err())
+			}
+			t.Log("shared parent cancelled; actual handler and transport callback returned before sibling cancellation propagation")
+			select {
+			case data := <-writes:
+				t.Fatalf("late question response sent before sibling cancellation propagation: %s", data)
+			default:
+			}
+			if conn.err != nil || ctx.Err() != nil {
+				t.Fatal("suppressed reply poisoned connection", conn.err, ctx.Err())
+			}
+			if err := conn.send(map[string]any{"stillHealthy": true}); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case data := <-writes:
+				if !strings.Contains(string(data), `"stillHealthy":true`) {
+					t.Fatal("ordinary control write failed", string(data))
+				}
+			case <-ctx.Done():
+				t.Fatal("ordinary control write missing", ctx.Err())
+			}
+		})
+	}
+}

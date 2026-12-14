@@ -128,6 +128,8 @@ type CollaborationParticipant struct {
 // in admission order; participants are sorted by alias. Err is the first engine
 // failure (ordinary work failures do not fail the collaboration).
 type CollaborationSnapshot struct {
+	Replacements []ReplacementRecord
+
 	Room *RoomSnapshot
 
 	WorkOwnership *WorkOwnershipSnapshot
@@ -158,6 +160,10 @@ type collaborationLease struct {
 	revision uint64
 }
 type collaborationWork struct {
+	legacyOwner    *assignedAssignment
+	legacyRetired  []*assignedAssignment
+	legacyRevision uint64
+
 	pipeline *pipelineRoot
 
 	recipeRevision uint64
@@ -194,6 +200,7 @@ type Collaboration struct {
 
 	callbackActive   int
 	callbackRevision uint64
+	replacementWrite *replacementCommitStop
 	ownership        *collaborationOwnership
 
 	limits             *collaborationLimitState
@@ -516,6 +523,18 @@ func (h *Collaboration) signal() {
 	}
 }
 func (h *Collaboration) stopLocked(err error) {
+	if pending := h.replacementWrite; pending != nil {
+		pending.requested = true
+		if pending.err == nil {
+			pending.err = err
+		}
+		return
+	}
+	if h.coordinator != nil {
+		for _, r := range h.coordinator.replacementOrder {
+			h.replacementFinishLocked(r, "cancelled", ErrClosed)
+		}
+	}
 	if h.room != nil {
 		if h.room.reason == "" || h.room.reason == "input_closed" || h.room.reason == "max_admitted_work" {
 			h.room.reason = "stopped"
@@ -608,7 +627,7 @@ func (h *Collaboration) loop(ctx context.Context) {
 			assignedWork = nil
 			pipelineWork = nil
 		}
-		if !h.accepting && h.active == 0 && h.nativeActive == 0 && h.callbackActive == 0 && !h.supervisorBusyLocked() && (h.liveness == nil || h.liveness.workers == 0) && (h.peers == nil || h.peers.pending == 0) && (h.coordinator == nil || h.coordinator.workers == 0) && (h.ownership == nil || h.ownership.workers == 0) {
+		if !h.accepting && !h.replacementBusyLocked() && h.active == 0 && h.nativeActive == 0 && h.callbackActive == 0 && !h.supervisorBusyLocked() && (h.liveness == nil || h.liveness.workers == 0) && (h.peers == nil || h.peers.pending == 0) && (h.coordinator == nil || h.coordinator.workers == 0) && (h.ownership == nil || h.ownership.workers == 0) {
 			for alias := range h.leases {
 				h.releaseLocked(alias)
 			}
@@ -810,6 +829,10 @@ func (h *Collaboration) admit(proposal Work) {
 		}
 		workCtx, cancel := h.workContext(parent, timeout)
 		w := &collaborationWork{row: CollaborationWork{Correlation: correlation, Goal: proposal.Goal, AgentID: lease.agent.c.id, State: "admitted"}, cancel: cancel, ready: make(chan struct{}), context: workCtx, lease: lease}
+		if h.ownership != nil {
+			w.legacyRevision = 1
+			w.legacyOwner = &assignedAssignment{workID: proposal.ID, lease: lease, ready: w.ready, row: WorkAssignmentSnapshot{AssignmentID: newID(), AgentID: lease.agent.c.id, Epoch: 1, WorkAssignment: WorkAssignment{Participant: proposal.Assignee}}}
+		}
 		if h.peers != nil {
 			if h.limits != nil {
 				w.routeContext, w.routeCancel = context.WithCancel(parent)
@@ -920,6 +943,11 @@ func (h *Collaboration) Snapshot() CollaborationSnapshot {
 	}
 	snapshot.Room = h.roomSnapshotLocked()
 	snapshot.WorkOwnership = h.ownershipSnapshotLocked()
+	if h.coordinator != nil {
+		for _, r := range h.coordinator.replacementOrder {
+			snapshot.Replacements = append(snapshot.Replacements, copyReplacementRecord(r.row))
+		}
+	}
 	for alias, lease := range h.leases {
 		snapshot.Participants = append(snapshot.Participants, CollaborationParticipant{Participant: alias, AgentID: lease.agent.c.id})
 	}
