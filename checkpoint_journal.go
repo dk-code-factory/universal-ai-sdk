@@ -237,7 +237,9 @@ func (j *checkpointJournal) stage(id string, record checkpointJournalRecord) (*c
 		return nil, err
 	}
 	record.Sequence, record.ReservationID = record.After.JournalSequence, id
-	l := checkpointReadLimits{MaxBytes: int64(options.MaxBytes), MaxRecords: options.MaxEntries, MaxValidationBytes: options.MaxValidationBytes}
+	// Scanner collections and strings are byte-bounded, independently of owner
+	// row history. Content policy retains its stricter depth/field/privacy limits.
+	l := checkpointReadLimits{MaxBytes: int64(options.MaxBytes), MaxStringBytes: int(options.MaxBytes), MaxDepth: 256, MaxRecords: max(options.MaxHistory, options.MaxRecordBytes), MaxValues: max(options.MaxHistory, options.MaxBytes), MaxValidationBytes: options.MaxValidationBytes}
 	x, err := checkpointBuildIdentityIndex(rows, options.Content, l)
 	if err != nil {
 		return nil, err

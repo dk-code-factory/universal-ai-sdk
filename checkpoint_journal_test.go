@@ -3,6 +3,7 @@ package agents
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 )
@@ -246,6 +247,97 @@ func TestCheckpointJournalBoundsReferencesAndOrdering(t *testing.T) {
 			t.Fatal("position overflow", err)
 		}
 	}
+}
+
+func TestCheckpointJournalIndependentEntryAndCutLimits(t *testing.T) {
+	t.Run("small byte and maximum history bounds", func(t *testing.T) {
+		j := journalFixture(t, func(o *checkpointJournalOptions) {
+			o.MaxBytes, o.MaxRecordBytes = 1024, 1024
+			o.MaxHistory = 1 << 24
+		})
+		id, err := j.reserve("audit", checkpointJournalBudget{Entries: 1, Bytes: 512}, checkpointJournalBudget{Entries: 1, Bytes: 512})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := j.accept(id); err != nil {
+			t.Fatal(err)
+		}
+		r := journalRecord(j, "small")
+		r.Mutation = "audit"
+		journalAppend(t, j, id, r)
+	})
+	t.Run("multiple rows in one entry", func(t *testing.T) {
+		j := journalFixture(t, func(o *checkpointJournalOptions) { o.MaxEntries = 2 })
+		id, err := j.reserve("cut", checkpointJournalBudget{Entries: 1, Bytes: 8192, History: 3}, checkpointJournalBudget{Entries: 1, Bytes: 8192})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := j.accept(id); err != nil {
+			t.Fatal(err)
+		}
+		p, m, w := checkpointFixture("participant"), checkpointFixture("metadata"), checkpointFixture("work")
+		journalAppend(t, j, id, journalRecord(j, "cut", checkpointJournalChange{After: &p}, checkpointJournalChange{After: &m}, checkpointJournalChange{After: &w}))
+		s, rows := journalRead(t, j)
+		if s.Used.Entries != 1 || s.Used.History != 3 || len(rows) != 3 {
+			t.Fatal("entry and row-history accounting conflated", s.Used, len(rows))
+		}
+	})
+}
+
+func TestCheckpointJournalApprovedContentAndNestedCollections(t *testing.T) {
+	for _, shape := range []string{"long text", "deep structured"} {
+		t.Run(shape, func(t *testing.T) {
+			j := journalFixture(t, func(o *checkpointJournalOptions) {
+				o.MaxBytes, o.MaxRecordBytes, o.MaxValidationBytes = 1<<20, 256<<10, 8<<20
+				o.Content.Policy.Categories = []string{"reports"}
+				o.Content.Reports = checkpointContentBounds{MaxBytes: 128 << 10, MaxDepth: 64, MaxFields: 256}
+			})
+			id, err := j.reserve("profile", checkpointJournalBudget{Entries: 1, Bytes: 256 << 10, History: 1}, checkpointJournalBudget{Entries: 1, Bytes: 256 << 10})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := j.accept(id); err != nil {
+				t.Fatal(err)
+			}
+			row, text := checkpointFixture("profile"), ""
+			row.Profile.Value.State, row.Profile.Value.Text = "included", &text
+			if shape == "long text" {
+				text = strings.Repeat("a", 70<<10)
+			} else {
+				row.Profile.Value.Structured = json.RawMessage(strings.Repeat("[", 64) + "0" + strings.Repeat("]", 64))
+			}
+			bad, _ := checkpointCopyData(row, 256<<10)
+			if shape == "long text" {
+				*bad.Profile.Value.Text = strings.Repeat("a", 129<<10)
+			} else {
+				bad.Profile.Value.Structured = json.RawMessage(strings.Repeat("[", 65) + "0" + strings.Repeat("]", 65))
+			}
+			if _, err := j.stage(id, journalRecord(j, "outside-policy", checkpointJournalChange{After: &bad})); err == nil {
+				t.Fatal("journal scanner bypassed content policy")
+			}
+			journalAppend(t, j, id, journalRecord(j, "content", checkpointJournalChange{After: &row}))
+		})
+	}
+	t.Run("one row with multiple operations", func(t *testing.T) {
+		j := journalFixture(t, func(o *checkpointJournalOptions) { o.MaxHistory, o.MaxRecordHistory = 1, 1 })
+		id, err := j.reserve("participant", checkpointJournalBudget{Entries: 1, Bytes: 8192}, checkpointJournalBudget{Entries: 1, Bytes: 8192, History: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := j.accept(id); err != nil {
+			t.Fatal(err)
+		}
+		row := checkpointFixture("participant")
+		row.Participant.Operations = []string{"read", "write"}
+		r := journalRecord(j, "terminal", checkpointJournalChange{After: &row})
+		r.Terminal = true
+		row.ID = strings.Repeat("a", 257)
+		if _, err := j.stage(id, r); err == nil {
+			t.Fatal("byte scanner bypassed identifier limit")
+		}
+		row.ID = "record-a"
+		journalAppend(t, j, id, r)
+	})
 }
 
 func TestCheckpointJournalResourceDimensionsAndDuplicateTransaction(t *testing.T) {
