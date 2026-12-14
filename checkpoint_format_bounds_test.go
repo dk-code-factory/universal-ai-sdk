@@ -118,14 +118,26 @@ func TestCheckpointRuntimeRecordLimit(t *testing.T) {
 	for _, n := range []uint64{1, 2, 3} {
 		t.Run(fmt.Sprintf("records-%d", n), func(t *testing.T) {
 			schema := checkpointTestSchema()
-			schema.canonicalize = func(json.RawMessage, checkpointReadLimits) (json.RawMessage, uint64, error) {
-				return json.RawMessage(`{}`), n, nil
+			schema.canonicalize = func(raw json.RawMessage, _ checkpointReadLimits) (json.RawMessage, uint64, error) {
+				return raw, n, nil
 			}
 			codec, err := newCheckpointCodec(schema, checkpointReadLimits{MaxRecords: 2})
 			if err != nil {
 				t.Fatal(err)
 			}
-			candidate, err := codec.encode(checkpointTestHeader("checkpoint-1", 1), []byte(`{}`))
+			var payload checkpointTestPayload
+			if err := json.Unmarshal(checkpointTestBytes(), &payload); err != nil {
+				t.Fatal(err)
+			}
+			payload.Work = nil
+			for i := uint64(0); i < n; i++ {
+				payload.Work = append(payload.Work, checkpointTestWork{ID: fmt.Sprintf("work-%d", i), Epoch: 1})
+			}
+			rawPayload, err := json.Marshal(payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			candidate, err := codec.encode(checkpointTestHeader("checkpoint-1", 1), rawPayload)
 			if n > 2 {
 				if !errors.Is(err, errCheckpointLimit) {
 					t.Fatal("schema record count exceeded bound", err)
@@ -173,5 +185,37 @@ func TestCheckpointDecodeRejectsLexicalPayloadBeforeSchema(t *testing.T) {
 		if _, err := codec.decode(bytes.NewReader(artifact)); err == nil || calls != 0 {
 			t.Fatal("invalid lexical payload reached schema", err, calls)
 		}
+	}
+}
+
+func TestCheckpointSchemaRequiresPayloadIdentityAndRevisionBinding(t *testing.T) {
+	schema := checkpointTestSchema()
+	schema.bind = nil
+	if _, err := newCheckpointCodec(schema, checkpointReadLimits{}); !errors.Is(err, errCheckpointUnsupported) {
+		t.Fatal("unbound schema installed", err)
+	}
+	codec := checkpointTestCodec(t, checkpointReadLimits{})
+	for _, tc := range []struct {
+		name string
+		edit func(*checkpointHeader)
+	}{
+		{"checkpoint", func(h *checkpointHeader) { h.CheckpointID = "other-checkpoint" }},
+		{"store", func(h *checkpointHeader) { h.StoreID = "other-store" }},
+		{"collaboration", func(h *checkpointHeader) { h.CollaborationID = "other-collaboration" }},
+		{"revision", func(h *checkpointHeader) { h.Position.Revision++ }},
+		{"sequence", func(h *checkpointHeader) { h.Position.JournalSequence++ }},
+		{"physical", func(h *checkpointHeader) { h.Position.PhysicalVersion++ }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			header := checkpointTestHeader("checkpoint-1", 1)
+			tc.edit(&header)
+			if _, err := codec.encode(header, checkpointTestBytes()); !errors.Is(err, errCheckpointInvalid) {
+				t.Fatal("encode accepted payload/header mismatch", err)
+			}
+			raw := checkpointTestAlter(t, codec, func(e *checkpointEnvelope) { tc.edit(&e.Header) }, true)
+			if _, err := codec.decode(bytes.NewReader(raw)); !errors.Is(err, errCheckpointInvalid) {
+				t.Fatal("decode accepted rehashed payload/header mismatch", err)
+			}
+		})
 	}
 }

@@ -14,8 +14,12 @@ import (
 // This schema is a narrowly typed STORAGE TEST FIXTURE, not a collaboration
 // projection. It cannot be selected from bytes or installed in production.
 type checkpointTestPayload struct {
-	Origin string               `json:"origin"`
-	Work   []checkpointTestWork `json:"work"`
+	CheckpointID    string               `json:"checkpointId"`
+	StoreID         string               `json:"storeId"`
+	CollaborationID string               `json:"collaborationId"`
+	Position        checkpointPosition   `json:"position"`
+	Origin          string               `json:"origin"`
+	Work            []checkpointTestWork `json:"work"`
 }
 type checkpointTestWork struct {
 	ID         string `json:"id"`
@@ -28,7 +32,7 @@ func checkpointTestSchema() checkpointPayloadSchema {
 		var p checkpointTestPayload
 		d := json.NewDecoder(bytes.NewReader(raw))
 		d.DisallowUnknownFields()
-		if d.Decode(&p) != nil || !checkpointLabel(p.Origin) || uint64(len(p.Work)) > l.MaxRecords {
+		if d.Decode(&p) != nil || !checkpointLabel(p.CheckpointID) || !checkpointLabel(p.StoreID) || !checkpointLabel(p.CollaborationID) || !checkpointLabel(p.Origin) || uint64(len(p.Work)) > l.MaxRecords {
 			return nil, 0, checkpointFailure(errCheckpointInvalid, "typed_fixture", nil)
 		}
 		ids, terminals := map[string]bool{}, map[string]bool{}
@@ -43,6 +47,12 @@ func checkpointTestSchema() checkpointPayloadSchema {
 		}
 		b, err := json.Marshal(p)
 		return b, uint64(len(p.Work)), err
+	}, bind: func(h checkpointHeader, raw json.RawMessage, _ checkpointReadLimits) error {
+		var p checkpointTestPayload
+		if json.Unmarshal(raw, &p) != nil || p.CheckpointID != h.CheckpointID || p.StoreID != h.StoreID || p.CollaborationID != h.CollaborationID || p.Position != h.Position {
+			return checkpointFailure(errCheckpointInvalid, "fixture_header_binding", nil)
+		}
+		return nil
 	}}
 }
 func checkpointTestCodec(t *testing.T, l checkpointReadLimits) *checkpointCodec {
@@ -57,7 +67,7 @@ func checkpointTestHeader(id string, revision uint64) checkpointHeader {
 	return checkpointHeader{CheckpointID: id, StoreID: "store-1", CollaborationID: "collaboration-1", Generation: 1, Position: checkpointPosition{Revision: revision, JournalSequence: revision, PhysicalVersion: revision}, JournalFirst: 1, RequiredFeatures: []string{"fixture_records"}}
 }
 func checkpointTestBytes() []byte {
-	return []byte(`{"origin":"origin-1","work":[{"id":"work-1","epoch":1,"terminalId":"terminal-1"}]}`)
+	return []byte(`{"checkpointId":"checkpoint-1","storeId":"store-1","collaborationId":"collaboration-1","position":{"revision":1,"journalSequence":1,"physicalVersion":1},"origin":"origin-1","work":[{"id":"work-1","epoch":1,"terminalId":"terminal-1"}]}`)
 }
 func checkpointTestCandidate(t *testing.T) *checkpointCandidate {
 	t.Helper()
@@ -147,7 +157,6 @@ func checkpointTestAlter(t *testing.T, c *checkpointCodec, edit func(*checkpoint
 	// Recompute only the checksum/size to reach semantic validation, never call a
 	// payload callback to manufacture a supposedly valid corrupt owner record.
 	for i := 0; i < 20; i++ {
-		e.Integrity = strings.Repeat("0", 64)
 		b, _ := json.Marshal(e)
 		n := uint64(len(b) + 1)
 		if n == e.Header.ArtifactBytes {
@@ -192,6 +201,12 @@ func TestCheckpointFormatRejectsIncompatibleAndCorruptData(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			raw := checkpointTestAlter(t, c, tc.edit, tc.resign)
+			if !tc.resign {
+				var tampered checkpointEnvelope
+				if json.Unmarshal(raw, &tampered) != nil || tampered.Integrity != checkpointTestCandidate(t).envelope.Integrity {
+					t.Fatal("header tamper discarded the unchanged valid checksum")
+				}
+			}
 			if _, err := c.decode(bytes.NewReader(raw)); !errors.Is(err, tc.kind) {
 				t.Fatalf("expected %v: %v", tc.kind, err)
 			}
@@ -212,12 +227,14 @@ func TestCheckpointTypedSchemaCannotBeBypassed(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := checkpointTestCodec(t, checkpointReadLimits{})
+	identityPrefix := string(checkpointTestBytes())
+	identityPrefix = identityPrefix[:strings.Index(identityPrefix, `"origin":`)]
 	for _, raw := range []string{
 		`{"origin":"origin-1","work":[],"factory":"Run()"}`,
 		`{"origin":"origin-1","work":[{"id":"w","epoch":0,"terminalId":""}]}`,
 		`{"origin":"origin-1","work":[{"id":"w","epoch":1,"terminalId":"t"},{"id":"v","epoch":1,"terminalId":"t"}]}`,
 	} {
-		if _, err := c.encode(checkpointTestHeader("id", 1), []byte(raw)); err == nil {
+		if _, err := c.encode(checkpointTestHeader("checkpoint-1", 1), []byte(identityPrefix+strings.TrimPrefix(raw, "{"))); err == nil {
 			t.Fatal("unsupported typed state accepted")
 		}
 	}
@@ -322,9 +339,12 @@ func (checkpointHostileError) Unwrap() error { panic("Unwrap inspected") }
 func TestCheckpointHeaderBindingReceivesIndependentCopiesAndSafeErrors(t *testing.T) {
 	schema := checkpointTestSchema()
 	calls := 0
-	schema.requireBinding = true
+	bind := schema.bind
 	schema.bind = func(h checkpointHeader, p json.RawMessage, l checkpointReadLimits) error {
 		calls++
+		if err := bind(h, p, l); err != nil {
+			return err
+		}
 		h.RequiredFeatures[0] = "changed-header"
 		p[0] = '!'
 		return nil
@@ -341,7 +361,7 @@ func TestCheckpointHeaderBindingReceivesIndependentCopiesAndSafeErrors(t *testin
 	if err != nil || calls != 2 {
 		t.Fatal("binder missing on encode/decode", calls, err)
 	}
-	if candidate.envelope.Header.RequiredFeatures[0] != "fixture_records" || candidate.envelope.Payload[0] != '{' || decoded.envelope.Payload[0] != '{' {
+	if candidate.envelope.Header.RequiredFeatures[0] != "fixture_records" || decoded.envelope.Header.RequiredFeatures[0] != "fixture_records" || candidate.envelope.Payload[0] != '{' || decoded.envelope.Payload[0] != '{' {
 		t.Fatal("binder mutated retained data")
 	}
 	schema.bind = func(checkpointHeader, json.RawMessage, checkpointReadLimits) error { return checkpointHostileError{} }
@@ -360,20 +380,5 @@ func TestCheckpointHeaderBindingReceivesIndependentCopiesAndSafeErrors(t *testin
 	}
 	if err.Error() == "" {
 		t.Fatal("missing safe decode binding error")
-	}
-	schema.bind = func(h checkpointHeader, _ json.RawMessage, _ checkpointReadLimits) error {
-		if h.CollaborationID != "collaboration-1" {
-			return errCheckpointInvalid
-		}
-		return nil
-	}
-	codec, _ = newCheckpointCodec(schema, checkpointReadLimits{})
-	header := checkpointTestHeader("checkpoint-1", 1)
-	header.CollaborationID = "wrong-collaboration"
-	if _, err = codec.encode(header, checkpointTestBytes()); !errors.Is(err, errCheckpointInvalid) {
-		t.Fatal("encode accepted mismatched binding", err)
-	}
-	if _, err = codec.decode(bytes.NewReader(checkpointTestAlter(t, codec, func(e *checkpointEnvelope) { e.Header.CollaborationID = "wrong-collaboration" }, true))); !errors.Is(err, errCheckpointInvalid) {
-		t.Fatal("decode accepted rehashed mismatched binding", err)
 	}
 }

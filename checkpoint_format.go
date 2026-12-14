@@ -60,13 +60,13 @@ type checkpointEnvelope struct {
 // unsupported required owner records/features, validate its causal invariants,
 // and return deterministic JSON plus its exact record count. It must never
 // execute stored content. There is no default production owner schema here.
-// The schema is installed in code, never loaded from checkpoint bytes.
+// The schema is installed in code, never loaded from checkpoint bytes. Its
+// mandatory binder must compare payload-derived identity and revision to header.
 type checkpointPayloadSchema struct {
 	profile          string
 	features         []string
 	requiredFeatures []string
 	canonicalize     func(json.RawMessage, checkpointReadLimits) (json.RawMessage, uint64, error)
-	requireBinding   bool
 	bind             func(checkpointHeader, json.RawMessage, checkpointReadLimits) error
 }
 type checkpointCodec struct {
@@ -79,7 +79,7 @@ func newCheckpointCodec(schema checkpointPayloadSchema, limits checkpointReadLim
 	if err != nil {
 		return nil, err
 	}
-	if !checkpointLabel(schema.profile) || schema.canonicalize == nil || schema.requireBinding && schema.bind == nil || len(schema.features) > l.MaxFeatures || len(schema.requiredFeatures) > l.MaxFeatures {
+	if !checkpointLabel(schema.profile) || schema.canonicalize == nil || schema.bind == nil || len(schema.features) > l.MaxFeatures || len(schema.requiredFeatures) > l.MaxFeatures {
 		return nil, checkpointFailure(errCheckpointUnsupported, "payload_schema", nil)
 	}
 	features := append([]string(nil), schema.features...)
@@ -272,10 +272,7 @@ func (c *checkpointCodec) encode(h checkpointHeader, raw json.RawMessage) (*chec
 // validator from mutating the retained header/payload or committed bytes.
 func (c *checkpointCodec) bindHeader(h checkpointHeader, payload json.RawMessage) error {
 	if c.schema.bind == nil {
-		if c.schema.requireBinding {
-			return checkpointFailure(errCheckpointUnsupported, "header_binding", nil)
-		}
-		return nil
+		return checkpointFailure(errCheckpointUnsupported, "header_binding", nil)
 	}
 	if err := c.schema.bind(copyCheckpointHeader(h), append(json.RawMessage(nil), payload...), c.limits); err != nil {
 		return checkpointBoundaryFailure(err, errCheckpointInvalid, "header_binding")
