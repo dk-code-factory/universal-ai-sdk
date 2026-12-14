@@ -277,6 +277,8 @@ func (h *Collaboration) checkpointWorkLocked(w *collaborationWork, state string,
 	if w.delivery.ActivationSequence != 0 && !terminal {
 		v.ActivationSequence = w.delivery.ActivationSequence
 	}
+	// Preserve the original work owner settlement. Independent callback physical
+	// receipts may still be pending after a fixed protocol releases its counters.
 	v.Settled = v.Settled || settled
 	if publication != "" {
 		v.Publication = publication

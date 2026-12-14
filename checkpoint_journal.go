@@ -263,6 +263,9 @@ func (j *checkpointJournal) stage(id string, record checkpointJournalRecord) (*c
 	if err := checkpointValidateNative(record, previous, options.Content, checkpointReadLimits{MaxBytes: int64(options.MaxBytes), MaxRecords: options.MaxEntries}, options.MaxRecordHistory); err != nil {
 		return nil, err
 	}
+	if err := checkpointValidateCallback(record, previous, options.Content, checkpointReadLimits{MaxBytes: int64(options.MaxBytes), MaxRecords: options.MaxEntries}, options.MaxRecordHistory); err != nil {
+		return nil, err
+	}
 	record.After, err = checkpointJournalNext(before, record.Mutation)
 	if err != nil {
 		return nil, err
@@ -299,12 +302,15 @@ func (j *checkpointJournal) stage(id string, record checkpointJournalRecord) (*c
 		return nil, checkpointFailure(errCheckpointLimit, "journal_record_bytes", nil)
 	}
 	cost := checkpointJournalBudget{Entries: 1, Bytes: uint64(len(raw)), History: uint64(len(record.Changes))}
-	if record.Native != nil {
+	if (record.Callback != nil) != (reservation.Kind == "callback") {
+		return nil, checkpointFailure(errCheckpointInvalid, "callback_reservation", nil)
+	}
+	if record.Native != nil || record.Callback != nil {
 		cost.History++
 		cost.Physical++
 	}
 	validation := cost.Bytes + x.validationBytes
-	if record.Native != nil {
+	if record.Native != nil || record.Callback != nil {
 		validation += historyBytes
 	}
 	for _, row := range result {

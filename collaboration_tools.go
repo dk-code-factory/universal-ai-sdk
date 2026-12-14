@@ -82,7 +82,10 @@ type collaborationCallback struct {
 	work       *collaborationWork
 	assignment *assignedAssignment
 	active     bool
+	counted    bool // Original scheduling ticket; observation-only tickets never alter readsets.
 	protocol   bool
+	released   bool
+	checkpoint *checkpointCallbackObserver
 }
 
 // A fixed protocol hands its actual ticket back under h.mu before comparing a
@@ -90,7 +93,7 @@ type collaborationCallback struct {
 // mutation. Exclude exactly those recorded increments for this comparison only;
 // all other admissions and every ordinary full fingerprint remain unchanged.
 func (callback *collaborationCallback) finishedProtocolLocked(h *Collaboration) bool {
-	return callback != nil && callback.h == h && callback.protocol && !callback.active
+	return callback != nil && callback.h == h && callback.protocol && callback.counted && !callback.active
 }
 
 func protocolCallbackFromContext(ctx context.Context) *collaborationCallback {
@@ -98,6 +101,13 @@ func protocolCallbackFromContext(ctx context.Context) *collaborationCallback {
 	return callback
 }
 func (callback *collaborationCallback) finishLocked(h *Collaboration) {
+	if callback != nil && callback.h == h && callback.protocol && !callback.released {
+		callback.released = true
+		callback.checkpoint.observeLocked("released", nil)
+	}
+	callback.finishSchedulingLocked(h)
+}
+func (callback *collaborationCallback) finishSchedulingLocked(h *Collaboration) {
 	if callback == nil || callback.h != h || !callback.active {
 		return
 	}
@@ -111,10 +121,11 @@ func (callback *collaborationCallback) finishLocked(h *Collaboration) {
 	}
 	callback.h.signal()
 }
-func (callback *collaborationCallback) finish() {
+func (callback *collaborationCallback) finish(cause error) {
 	if callback != nil {
 		callback.h.mu.Lock()
-		callback.finishLocked(callback.h)
+		callback.checkpoint.observeLocked("returned", cause)
+		callback.finishSchedulingLocked(callback.h)
 		callback.h.mu.Unlock()
 	}
 }
@@ -390,7 +401,7 @@ func (h *Collaboration) SetToolGrants(participant string, operations ...string) 
 	return nil
 }
 
-func (b *CollaborationToolBinding) execute(ctx context.Context, input json.RawMessage) (any, error) {
+func (b *CollaborationToolBinding) execute(ctx context.Context, input json.RawMessage) (value any, err error) {
 	if b == nil || b.controller == nil || ctx == nil {
 		return nil, ErrCollaborationTools
 	}
@@ -419,7 +430,7 @@ func (b *CollaborationToolBinding) execute(ctx context.Context, input json.RawMe
 	if !exists {
 		return nil, &toolInputError{"unknown collaboration operation"}
 	}
-	value, err := jsonschema.UnmarshalJSON(bytes.NewReader(input))
+	value, err = jsonschema.UnmarshalJSON(bytes.NewReader(input))
 	if err != nil {
 		return nil, &toolInputError{"collaboration input must be one JSON object"}
 	}
@@ -480,15 +491,25 @@ func (b *CollaborationToolBinding) execute(ctx context.Context, input json.RawMe
 		defer grantStop()
 	}
 	var callback *collaborationCallback
-	if h.ownership != nil || h.room != nil {
-		assignment := stamp.assignment
+	counted := h.ownership != nil || h.room != nil
+	assignment := stamp.assignment
+	if counted {
 		if h.callbackRevision == ^uint64(0) || (assignment != nil && assignment.effectRevision == ^uint64(0)) {
 			h.mu.Unlock()
 			cancel()
 			stop()
 			return nil, ErrWorkLimit
 		}
-		callback = &collaborationCallback{h: h, work: h.byID[stamp.correlation.WorkID], assignment: assignment, active: true, protocol: definition.definition.protocolOwned()}
+	}
+	if counted || h.journal != nil {
+		callback = &collaborationCallback{h: h, work: h.byID[stamp.correlation.WorkID], assignment: assignment, active: counted, counted: counted, protocol: definition.definition.protocolOwned()}
+		if err := callback.checkpointAdmitLocked(invocation, operation); err != nil {
+			h.mu.Unlock()
+			stop()
+			return nil, err
+		}
+	}
+	if counted {
 		h.callbackActive++
 		h.callbackRevision++
 		if callback.work != nil {
@@ -498,15 +519,32 @@ func (b *CollaborationToolBinding) execute(ctx context.Context, input json.RawMe
 			assignment.callbacks++
 			assignment.effectRevision++
 		}
-		if definition.definition.protocolOwned() {
-			callCtx = context.WithValue(callCtx, collaborationCallbackKey{}, callback)
-		}
+	}
+	if callback != nil && callback.protocol {
+		callCtx = context.WithValue(callCtx, collaborationCallbackKey{}, callback)
 	}
 	h.mu.Unlock()
-	defer callback.finish()
+	returned := false
+	defer func() {
+		cause := err
+		if !returned && cause == nil {
+			cause = errors.New("collaboration callback did not return normally")
+		}
+		callback.finish(cause)
+	}()
 	defer cancel()
 	defer stop()
-	return definition.definition.Execute(callCtx, invocation, append(json.RawMessage(nil), input...))
+	if callback != nil && callback.checkpoint != nil {
+		h.mu.Lock()
+		err = callback.checkpoint.observeLocked("invoked", nil)
+		h.mu.Unlock()
+		if err != nil {
+			return nil, err
+		}
+	}
+	value, err = definition.definition.Execute(callCtx, invocation, append(json.RawMessage(nil), input...))
+	returned = true
+	return value, err
 }
 
 // Decode the fixed bridge envelope without accepting duplicate or unknown keys.

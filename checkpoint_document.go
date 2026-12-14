@@ -170,9 +170,11 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 	// action proves only a minimum of one held slot until its terminal record.
 	allowances := map[string]uint64{}
 	nativeReservations := map[string]bool{}
+	callbackReservations := map[string]bool{}
 	for _, r := range d.Journal.Reservations {
 		allowances[r.ID] = max(uint64(1), r.Terminal.Entries)
 		nativeReservations[r.ID] = r.Kind == "native"
+		callbackReservations[r.ID] = r.Kind == "callback"
 	}
 	active := map[string]uint64{}
 	var held uint64
@@ -197,7 +199,7 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 		if !checkpointRecordLabel(r.ID) || !checkpointRecordLabel(r.TransactionID) || !checkpointRecordLabel(r.ReservationID) || !checkpointRecordLabel(r.Owner) || !checkpointRecordLabel(r.Kind) || !checkpointOptionalLabel(r.RequestID) || !checkpointOptionalLabel(r.RootID) || !checkpointOptionalLabel(r.ParentID) || !r.Error.valid() || !checkpointOneOf(r.Disposition, "applied", "rejected", "stale", "conflict", "observed") || ids[r.ID] || transactions[r.TransactionID] || finished[r.ReservationID] || r.Mutation == "audit" && len(r.Changes) != 0 {
 			return checkpointFailure(errCheckpointInvalid, "document_journal_record", nil)
 		}
-		if r.Native != nil {
+		if r.Native != nil || r.Callback != nil {
 			if err := charge(historyBytes); err != nil {
 				return err
 			}
@@ -211,6 +213,15 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 		if (r.Native != nil) != nativeReservations[r.ReservationID] {
 			return checkpointFailure(errCheckpointInvalid, "document_native_reservation", nil)
 		}
+		if (r.Callback != nil) != callbackReservations[r.ReservationID] {
+			return checkpointFailure(errCheckpointInvalid, "document_callback_reservation", nil)
+		}
+		if r.Callback != nil && r.Callback.Incomplete {
+			return checkpointFailure(errCheckpointInvalid, "callback_incomplete", nil)
+		}
+		if err := checkpointValidateCallback(r, d.Journal.Records[:recordIndex], content, cutLimits, options.MaxRecordHistory); err != nil {
+			return err
+		}
 		next, err := checkpointJournalNext(position, r.Mutation)
 		if err != nil {
 			return err
@@ -223,18 +234,23 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 			return checkpointFailure(errCheckpointLimit, "document_journal_bytes", nil)
 		}
 		cost := checkpointJournalBudget{Entries: 1, Bytes: uint64(len(raw)), History: uint64(len(r.Changes))}
-		if r.Native != nil {
+		if r.Native != nil || r.Callback != nil {
 			cost.Physical++
 			cost.History++
 			x, err := checkpointBuildIdentityIndex(rows, content, cutLimits)
 			if err != nil {
 				return err
 			}
+			if !checkpointCallbackGraph(r.Callback, x, nativeTasks) {
+				return checkpointFailure(errCheckpointInvalid, "document_callback_identity", nil)
+			}
 			if !checkpointNativeGraph(r.Native, x) {
 				return checkpointFailure(errCheckpointInvalid, "document_native_identity", nil)
 			}
-			if p := r.Native.Physical; p.TaskID != "" {
-				nativeTasks[p.TaskID] = checkpointNativeBinding(p)
+			if r.Native != nil {
+				if p := r.Native.Physical; p.TaskID != "" {
+					nativeTasks[p.TaskID] = checkpointNativeBinding(p)
+				}
 			}
 		}
 		historyBytes += cost.Bytes
