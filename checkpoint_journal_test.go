@@ -526,3 +526,31 @@ func TestCheckpointJournalTransactionCommitAndAbort(t *testing.T) {
 		t.Fatal("atomic transaction was not published exactly once")
 	}
 }
+
+func TestCheckpointJournalRequestGraphFailureIsAtomic(t *testing.T) {
+	j := journalFixture(t, nil)
+	id := journalReserve(t, j, true)
+	w, root, child := checkpointFixture("work"), checkpointFixture("decision"), checkpointFixture("decision")
+	root.ID, root.Decision.RequestID, root.Decision.RootID = "root-row", "root", "root"
+	child.ID, child.Decision.RequestID, child.Decision.RootID, child.Decision.ParentID = "child-row", "child", "root", "child"
+	r := journalRecord(j, "requests", checkpointJournalChange{After: &w}, checkpointJournalChange{After: &root}, checkpointJournalChange{After: &child})
+	before, _ := journalRead(t, j)
+	if _, err := j.stage(id, r); !errors.Is(err, errCheckpointInvalid) {
+		t.Fatal("self-parent request admitted", err)
+	}
+	after, rows := journalRead(t, j)
+	if len(rows) != 0 || after.Position != before.Position || after.Used != before.Used || after.Reserved != before.Reserved || after.ValidationUsed != before.ValidationUsed {
+		t.Fatal("invalid request graph changed journal state")
+	}
+	child.Decision.ParentID = "root"
+	journalAppend(t, j, id, r)
+	s, rows := journalRead(t, j)
+	validation := s.Used.Bytes
+	for _, row := range rows {
+		size, _ := checkpointGraphRecordBytes(row)
+		validation += size
+	}
+	if len(rows) != 3 || s.ValidationUsed != validation {
+		t.Fatal("valid simultaneous request cut or validation-byte accounting", len(rows), s.ValidationUsed, validation)
+	}
+}
