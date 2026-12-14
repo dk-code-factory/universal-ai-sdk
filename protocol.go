@@ -116,11 +116,12 @@ func (c *connection) failure() error {
 	}
 	return typed(ErrConversationLost, "native connection lost; start a new agent explicitly")
 }
-func (c *connection) send(value any) error { return c.sendContext(c.ctx, value) }
+func (c *connection) send(value any) error { return c.sendContext(c.ctx, c.ctx, value) }
 
 // Request-scoped replies can wait behind another writer. Check their context
-// under the writer lock immediately before starting the irreversible OS write.
-func (c *connection) sendContext(ctx context.Context, value any) error {
+// and captured message scope under the writer lock immediately before starting
+// the irreversible OS write. Parent cancellation can precede child propagation.
+func (c *connection) sendContext(ctx, scope context.Context, value any) error {
 	data, err := json.Marshal(value)
 	if err != nil {
 		return typed(ErrProtocolFailure, "cannot encode native protocol frame")
@@ -133,6 +134,9 @@ func (c *connection) sendContext(ctx context.Context, value any) error {
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()
+	}
+	if scope.Err() != nil {
+		return scope.Err()
 	}
 	_, err = c.stdin.Write(data)
 	if err != nil {
@@ -370,7 +374,7 @@ func (c *connection) callback(id string, f wireFrame) {
 				value, err = c.handler(ctx, f)
 			}()
 		}
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || parent.Err() != nil {
 			return
 		}
 		var reply any
@@ -390,7 +394,7 @@ func (c *connection) callback(id string, f wireFrame) {
 			}
 			reply = map[string]any{"type": "control_response", "response": response}
 		}
-		_ = c.sendContext(ctx, reply)
+		_ = c.sendContext(ctx, parent, reply)
 	}()
 }
 
