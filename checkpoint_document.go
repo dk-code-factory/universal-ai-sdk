@@ -97,19 +97,12 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 	if d.Schema != 1 || !roles && !reflect.DeepEqual(d.Features, checkpointDocumentFeatures()) {
 		return checkpointFailure(errCheckpointUnsupported, "document_schema_features", nil)
 	}
-	type roleKey struct {
-		alias, agent string
-		lease        uint64
-	}
-	roleByID := map[roleKey]string{}
 	checkRoles := func(rows []checkpointStateRecord) error {
 		for _, row := range rows {
 			if v := row.Participant; v != nil {
-				key := roleKey{v.Participant, v.AgentID, v.LeaseRevision}
-				if roles != (v.Role != "") || roleByID[key] != "" && roleByID[key] != v.Role {
+				if roles != (v.Role != "") {
 					return checkpointFailure(errCheckpointInvalid, "document_roles", nil)
 				}
-				roleByID[key] = v.Role
 			}
 		}
 		return nil

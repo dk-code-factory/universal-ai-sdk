@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"sync"
 	"sync/atomic"
@@ -454,25 +455,45 @@ func TestCheckpointReservationSourceRolesAndHistoricalReadCompatibility(t *testi
 }
 
 func TestCheckpointRoleHistoryRequiresOriginalLeaseEvidence(t *testing.T) {
-	for _, lease := range []uint64{0, 1} {
-		d := reservationDocument(t, 1, false)
-		before := *d.Journal.Records[2].Changes[0].After
-		after, v := before, *before.Participant
-		v.Role, v.LeaseRevision = "supervisor", lease
-		after.Participant, after.Version = &v, 2
-		r := d.Journal.Records[2]
-		d.Journal.Records[2].Terminal = false
-		r.ID, r.TransactionID = "role-transition", "role-transaction"
-		r.Sequence++
-		r.Before = r.After
-		r.After.Revision++
-		r.After.JournalSequence++
-		r.Changes = []checkpointJournalChange{{Before: &before, After: &after}}
-		d.Journal.Records = append(d.Journal.Records, r)
-		documentRecount(t, &d)
-		_, err := documentCodec(t, checkpointReadLimits{}).encode(documentHeader(d), documentJSON(t, d))
-		if (err == nil) != (lease == 1) {
-			t.Fatal("role changed without a new original lease, or valid new lease rejected", lease, err)
-		}
+	for _, tc := range []struct {
+		name                   string
+		retire, current, valid bool
+		lease                  uint64
+	}{
+		{"live-rewrite", false, true, false, 1},
+		{"changed-counter-rewrite", false, true, false, 2},
+		{"retirement-rewrite", false, false, false, 1},
+		{"retired-rewrite", true, false, false, 1},
+		{"independent-counter-collision", true, true, true, 1},
+		{"new-counter", true, true, true, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := reservationDocument(t, 1, false)
+			d.Journal.Records[2].Changes[0].After.Participant.LeaseRevision = 1
+			appendRow := func(role string, current bool, lease uint64) {
+				r := d.Journal.Records[len(d.Journal.Records)-1]
+				before := *r.Changes[0].After
+				after, v := before, *before.Participant
+				v.Role, v.Current, v.Retired, v.LeaseRevision = role, current, !current, lease
+				after.Participant, after.Version = &v, before.Version+1
+				d.Journal.Records[len(d.Journal.Records)-1].Terminal = false
+				r.ID, r.TransactionID = fmt.Sprint("role-", after.Version), fmt.Sprint("role-tx-", after.Version)
+				r.Sequence++
+				r.Before = r.After
+				r.After.Revision++
+				r.After.JournalSequence++
+				r.Changes = []checkpointJournalChange{{Before: &before, After: &after}}
+				d.Journal.Records = append(d.Journal.Records, r)
+			}
+			if tc.retire {
+				appendRow("participant", false, 1)
+			}
+			appendRow("supervisor", tc.current, tc.lease)
+			documentRecount(t, &d)
+			_, err := documentCodec(t, checkpointReadLimits{}).encode(documentHeader(d), documentJSON(t, d))
+			if (err == nil) != tc.valid {
+				t.Fatal("original lease role boundary", err)
+			}
+		})
 	}
 }

@@ -153,6 +153,11 @@ func checkpointTerminalCompatible(before, after checkpointStateRecord) bool {
 	if before.Kind != after.Kind || !checkpointRecordVariantValid(before) || !checkpointRecordVariantValid(after) {
 		return false
 	}
+	// Participant and supervisor lease revisions have independent namespaces.
+	// Only an explicit retired-to-current boundary can establish a new role.
+	if a, b := before.Participant, after.Participant; a != nil && b != nil && a.Role != b.Role && !(a.Retired && b.Current) {
+		return false
+	}
 	if before.Work != nil && checkpointOneOf(before.Work.State, "completed", "failed", "cancelled") {
 		a, b := *before.Work, *after.Work
 		if a.Settled && !b.Settled || b.OwnerRevision < a.OwnerRevision || checkpointOneOf(a.Publication, "published", "overflow") && a.Publication != b.Publication || a.Publication == "pending" && b.Publication == "not_ready" {
