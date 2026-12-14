@@ -18,6 +18,7 @@ type checkpointLifecycleRecord struct {
 	Error    checkpointSafeError `json:"error"`
 }
 type checkpointParticipantRecord struct {
+	Role               string   `json:"role,omitempty"`
 	Ancestry           string   `json:"ancestry"`
 	CatalogVersion     uint64   `json:"catalogVersion"`
 	Participant        string   `json:"participant"`

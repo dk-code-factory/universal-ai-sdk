@@ -50,6 +50,7 @@ func checkpointBuildIdentityIndex(rows []checkpointStateRecord, content checkpoi
 		epoch         uint64
 	}
 	seen, agents, current := map[identity]bool{}, map[string]bool{}, map[string]bool{}
+	supervisors := 0
 	var bytes uint64
 	for _, r := range rows {
 		if err := checkpointValidateStateRecord(r, content, limits); err != nil {
@@ -75,6 +76,12 @@ func checkpointBuildIdentityIndex(rows []checkpointStateRecord, content checkpoi
 		switch r.Kind {
 		case "participant":
 			v := *r.Participant
+			if v.Current && v.Role == "supervisor" {
+				supervisors++
+				if supervisors > 1 {
+					return nil, checkpointFailure(errCheckpointInvalid, "graph_supervisor_roles", nil)
+				}
+			}
 			natural.a, natural.b = v.Participant, v.AgentID
 			if agents[v.AgentID] || v.Current && current[v.Participant] {
 				return nil, checkpointFailure(errCheckpointInvalid, "graph_participant_identity", nil)

@@ -65,10 +65,11 @@ func (r CheckpointPreparationReceipt) Confirmed() bool       { return r.confirme
 // Exact retries return the same core and receipt; another request needs another
 // owner. Closing the core never frees this owner for a different source.
 type CheckpointPreparation struct {
-	mu       sync.Mutex
-	core     *Collaboration
-	receipt  CheckpointPreparationReceipt
-	bindings []CheckpointBinding
+	mu          sync.Mutex
+	core        *Collaboration
+	receipt     CheckpointPreparationReceipt
+	bindings    []CheckpointBinding
+	reservation *CheckpointReservation
 }
 
 type checkpointBindingIdentity struct{ Participant, SourceAgentID, AgentID string }

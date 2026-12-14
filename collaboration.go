@@ -198,8 +198,9 @@ type collaborationWork struct {
 type Collaboration struct {
 	journal *checkpointJournal
 
-	prepared        bool
-	stopPreparation func() bool
+	prepared          bool
+	stopPreparation   func() bool
+	cancelPreparation context.CancelFunc
 
 	room *collaborationRoom
 
@@ -595,6 +596,9 @@ func (h *Collaboration) stopLocked(err error) {
 		}
 		return
 	}
+	if h.cancelPreparation != nil {
+		h.cancelPreparation()
+	}
 	if h.coordinator != nil {
 		for _, r := range h.coordinator.replacementOrder {
 			h.replacementFinishLocked(r, "cancelled", ErrClosed)
@@ -637,7 +641,7 @@ func (h *Collaboration) stopLocked(err error) {
 		}
 	}
 	h.signal()
-	if h.prepared {
+	if h.prepared && h.callbackActive == 0 {
 		h.finishLocked()
 	}
 }
