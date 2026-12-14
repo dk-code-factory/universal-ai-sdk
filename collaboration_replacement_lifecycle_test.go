@@ -3,7 +3,9 @@ package agents
 import (
 	"context"
 	"errors"
-	"sync/atomic"
+	"runtime"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -80,22 +82,47 @@ func TestReplacementDecisionCloseWaitsActualCallbackAndClosesOnlyOutputs(t *test
 		o.Coordinator = &CoordinatorOptions{Decisions: decisions}
 	})
 	candidate := replacementCandidate(t, f, "a", false)
-	entered, release, returned := make(chan struct{}), make(chan struct{}), make(chan struct{})
-	var order atomic.Int32
-	var factoryReturnedOrder, closeReturnedOrder atomic.Int32
+	entered, release := make(chan struct{}), make(chan struct{})
+	closed, joined := make(chan error, 1), make(chan struct{})
+	var releaseOnce sync.Once
+	releaseFactory := func() { releaseOnce.Do(func() { close(release) }) }
+	closeStarted := false
 	t.Cleanup(func() {
+		f.cancel()
+		releaseFactory()
+		closeJoined := !closeStarted
+		if closeStarted {
+			select {
+			case <-joined:
+				closeJoined = true
+			case <-time.After(3 * time.Second):
+				t.Error("Close caller did not join during cleanup")
+			}
+		}
 		select {
-		case <-release:
+		case <-f.h.Done():
+		case <-time.After(3 * time.Second):
+			t.Error("actual replacement writer did not join during cleanup")
+			return
+		}
+		if !closeJoined {
+			return
+		}
+		select {
+		case <-entered:
+			rows := f.h.ReplacementSnapshot()
+			if len(rows) != 1 || !rows[0].FactoryReturned {
+				t.Error("cleanup did not observe actual factory return", rows)
+			} else {
+				t.Log("cleanup joined actual factory writer and Close caller")
+			}
 		default:
-			close(release)
 		}
 	})
 	if err := f.h.EnableReplacements(ReplacementOptions{Factory: func(ctx context.Context, _ ReplacementPreparation) (*Agent, error) {
 		close(entered)
 		<-ctx.Done()
 		<-release
-		factoryReturnedOrder.Store(order.Add(1))
-		close(returned)
 		return candidate, nil
 	}, Validate: func(context.Context, ReplacementCandidate) error {
 		t.Error("closed approval input validated candidate")
@@ -112,21 +139,51 @@ func TestReplacementDecisionCloseWaitsActualCallbackAndClosesOnlyOutputs(t *test
 	decisions <- coordinatorDecisionFor(q, "start", "replace")
 	waitOwnershipSignal(t, entered)
 	close(decisions)
-	replacementAwait(t, f.h, "close-input", func(r ReplacementRecord) bool { return r.State == "cancelled" })
-	closing, stopped := make(chan struct{}), make(chan struct{})
-	go func() {
-		close(closing)
-		_ = f.h.Close()
-		closeReturnedOrder.Store(order.Add(1))
-		close(stopped)
-	}()
-	waitOwnershipSignal(t, closing)
-	close(release)
-	waitOwnershipSignal(t, returned)
-	waitOwnershipSignal(t, stopped)
-	if factoryReturnedOrder.Load() == 0 || closeReturnedOrder.Load() <= factoryReturnedOrder.Load() {
-		t.Fatal("Close returned before actual factory callback", factoryReturnedOrder.Load(), closeReturnedOrder.Load())
+	cancelled := replacementAwait(t, f.h, "close-input", func(r ReplacementRecord) bool { return r.State == "cancelled" })
+	if cancelled.FactoryReturned || f.h.Snapshot().Closed {
+		t.Fatal("factory or collaboration stopped before Close stimulus", cancelled)
 	}
+	closeStarted = true
+	go replacementLifecycleClose(f.h, closed, joined)
+	// A started goroutine is insufficient: observe this exact Close call blocked
+	// at its Done receive after it has changed the public shutdown state.
+	replacementAwaitCloseWait(t, f.h, closed)
+	held := f.h.Snapshot()
+	if !held.Closed || held.Done || len(held.Replacements) != 1 || held.Replacements[0].FactoryReturned {
+		t.Fatal("shutdown did not retain the actual held factory", held)
+	}
+	select {
+	case <-f.h.Done():
+		t.Fatal("Done closed while actual factory remained held")
+	case err := <-closed:
+		t.Fatal("Close returned while actual factory remained held", err)
+	default:
+	}
+	// These outputs are empty until the held worker returns, so the probes do
+	// not consume output. Keep the final publications abandoned until Close joins.
+	select {
+	case _, ok := <-f.h.CoordinatorRequests():
+		t.Fatal("request output was ready before factory return", ok)
+	default:
+	}
+	select {
+	case _, ok := <-f.h.CoordinatorResults():
+		t.Fatal("result output was ready before factory return", ok)
+	default:
+	}
+	t.Log("actual Close blocked; shutdown=true factory_returned=false Done/open outputs/open")
+	releaseFactory()
+	// This SDK field is written by prepareReplacement only after Factory returns.
+	returned := replacementAwait(t, f.h, "close-input", func(r ReplacementRecord) bool { return r.FactoryReturned })
+	if returned.Applied || returned.State != "cancelled" {
+		t.Fatal(returned)
+	}
+	waitOwnershipSignal(t, f.h.Done())
+	if err := collabReceive(t, closed); err != nil {
+		t.Fatal(err)
+	}
+	waitOwnershipSignal(t, joined)
+	t.Log("actual factory_returned=true; Done/Close joined before output drains")
 	if candidate.c.closed || f.agents[0].c.closed {
 		t.Fatal("borrowed agent closed")
 	}
@@ -147,6 +204,47 @@ func TestReplacementDecisionCloseWaitsActualCallbackAndClosesOnlyOutputs(t *test
 	case f.control <- CollaborationControl{CancelWorkID: "unused"}:
 	default:
 		t.Fatal("caller control channel changed")
+	}
+}
+
+// Keep a unique frame for observing this caller, without goroutine-ID matching.
+//
+//go:noinline
+func replacementLifecycleClose(h *Collaboration, result chan<- error, joined chan<- struct{}) {
+	defer close(joined)
+	result <- h.Close()
+}
+
+func replacementAwaitCloseWait(t *testing.T, h *Collaboration, result <-chan error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	buffer := make([]byte, 64<<10)
+	for {
+		select {
+		case err := <-result:
+			t.Fatal("Close returned while actual factory remained held", err)
+		case <-h.Done():
+			t.Fatal("Done closed while actual factory remained held")
+		case <-ctx.Done():
+			t.Fatal("Close did not enter its actual Done wait", ctx.Err())
+		default:
+		}
+		n := runtime.Stack(buffer, true)
+		if n == len(buffer) {
+			if len(buffer) >= 8<<20 {
+				t.Fatal("goroutine observation exceeded local bound")
+			}
+			buffer = make([]byte, 2*len(buffer))
+			continue
+		}
+		for _, stack := range strings.Split(string(buffer[:n]), "\n\n") {
+			if strings.Contains(stack, "[chan receive") && strings.Contains(stack, ".(*Collaboration).Close(") && strings.Contains(stack, ".replacementLifecycleClose(") && h.Snapshot().Closed {
+				t.Logf("observed actual Close wait while factory held:\n%s", stack)
+				return
+			}
+		}
+		runtime.Gosched()
 	}
 }
 func TestReplacementTimeoutBeforeApprovalCreatesNoCandidate(t *testing.T) {
