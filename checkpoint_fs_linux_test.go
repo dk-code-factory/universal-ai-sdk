@@ -28,6 +28,15 @@ func checkpointFSForTest(t *testing.T) (*checkpointLinuxFiles, string) {
 	t.Cleanup(func() { _ = f.close() })
 	return f, path
 }
+func checkpointFSTemp(t *testing.T, fs checkpointFileOperations) checkpointTemporary {
+	t.Helper()
+	temp, err := fs.createTemp()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = temp.Close() })
+	return temp
+}
 func checkpointFSWrite(t *testing.T, path, value string) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(value), 0600); err != nil {
@@ -77,10 +86,7 @@ func TestCheckpointFSLocksAndIndependentTargets(t *testing.T) {
 }
 func TestCheckpointFSReservedTargetsPreserveLifetimeLock(t *testing.T) {
 	f, path := checkpointFSForTest(t)
-	temp, err := f.createTemp()
-	if err != nil {
-		t.Fatal(err)
-	}
+	temp := checkpointFSTemp(t, f)
 	defer temp.Close()
 	dir := filepath.Dir(path)
 	caller := filepath.Join(dir, ".universal-checkpoint-caller")
@@ -159,10 +165,7 @@ func TestCheckpointFSUnsafePathsPreserveCallerFiles(t *testing.T) {
 }
 func TestCheckpointFSOwnedTemporaryLifecycle(t *testing.T) {
 	f, path := checkpointFSForTest(t)
-	temp, err := f.createTemp()
-	if err != nil {
-		t.Fatal(err)
-	}
+	temp := checkpointFSTemp(t, f)
 	info, err := temp.(*checkpointLinuxTemp).Stat()
 	if err != nil || info.Mode().Perm() != 0600 || !info.Mode().IsRegular() {
 		t.Fatal("unsafe temporary mode", err)
@@ -215,10 +218,7 @@ func TestCheckpointFSOwnedTemporaryLifecycle(t *testing.T) {
 			t.Fatal("target accepted as owned temporary", err)
 		}
 	}
-	second, err := f.createTemp()
-	if err != nil {
-		t.Fatal(err)
-	}
+	second := checkpointFSTemp(t, f)
 	_ = second.Close()
 	if err = f.removeTemp(second.name()); err != nil {
 		t.Fatal(err)
@@ -226,10 +226,7 @@ func TestCheckpointFSOwnedTemporaryLifecycle(t *testing.T) {
 	if _, err = os.Lstat(filepath.Join(filepath.Dir(path), second.name())); !os.IsNotExist(err) {
 		t.Fatal("owned cleanup failed", err)
 	}
-	replacement, err := f.createTemp()
-	if err != nil {
-		t.Fatal(err)
-	}
+	replacement := checkpointFSTemp(t, f)
 	if err = checkpointWriteAll(replacement, []byte("replacement")); err != nil {
 		t.Fatal(err)
 	}
@@ -254,10 +251,7 @@ func TestCheckpointFSForeignTemporaryAndUnsafePublication(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer other.close()
-	foreign, err := other.createTemp()
-	if err != nil {
-		t.Fatal(err)
-	}
+	foreign := checkpointFSTemp(t, other)
 	defer foreign.Close()
 	if !errors.Is(f.removeTemp(foreign.name()), errCheckpointInvalid) || !errors.Is(f.rename(foreign.name()), errCheckpointInvalid) {
 		t.Fatal("another owner temporary accepted")
@@ -265,10 +259,7 @@ func TestCheckpointFSForeignTemporaryAndUnsafePublication(t *testing.T) {
 	if err = other.removeTemp(foreign.name()); err != nil {
 		t.Fatal("original owner lost cleanup authority", err)
 	}
-	temp, err := f.createTemp()
-	if err != nil {
-		t.Fatal(err)
-	}
+	temp := checkpointFSTemp(t, f)
 	defer temp.Close()
 	checkpointFSWrite(t, path+"-caller", "caller-secret")
 	if err = os.Symlink(path+"-caller", path); err != nil {
@@ -297,14 +288,11 @@ func TestCheckpointFSTemporaryProvenance(t *testing.T) {
 			f, path := checkpointFSForTest(t)
 			caller := filepath.Join(filepath.Dir(path), ".universal-checkpoint-tmp-"+strings.Repeat("0", 32))
 			checkpointFSWrite(t, caller, "caller-temp")
-			temp, err := f.createTemp()
-			if err != nil {
+			temp := checkpointFSTemp(t, f)
+			if err := temp.Close(); err != nil {
 				t.Fatal(err)
 			}
-			if err = temp.Close(); err != nil {
-				t.Fatal(err)
-			}
-			if _, err = f.temporary.anchor.Stat(); err != nil {
+			if _, err := f.temporary.anchor.Stat(); err != nil {
 				t.Fatal("temporary identity not retained after writer close", err)
 			}
 			for _, name := range []string{filepath.Base(caller), "../" + temp.name()} {
@@ -313,21 +301,21 @@ func TestCheckpointFSTemporaryProvenance(t *testing.T) {
 				}
 			}
 			owned := filepath.Join(filepath.Dir(path), temp.name())
-			if err = os.Remove(owned); err != nil {
+			if err := os.Remove(owned); err != nil {
 				t.Fatal(err)
 			}
 			switch replacement {
 			case "regular":
 				checkpointFSWrite(t, owned, "replacement")
 			case "symlink":
-				if err = os.Symlink(caller, owned); err != nil {
+				if err := os.Symlink(caller, owned); err != nil {
 					t.Fatal(err)
 				}
 			}
 			if !errors.Is(f.rename(temp.name()), errCheckpointConflict) {
 				t.Fatal("changed temporary published")
 			}
-			err = f.removeTemp(temp.name())
+			err := f.removeTemp(temp.name())
 			if replacement == "missing" {
 				if err != nil || f.temporary != nil {
 					t.Fatal("missing owned file retained capacity", err)
@@ -424,18 +412,16 @@ func TestCheckpointFSConsumesWriterLockAndClosesDescriptors(t *testing.T) {
 	for _, action := range []string{"retained", "published", "removed"} {
 		t.Run(action, func(t *testing.T) {
 			f, _ := checkpointFSForTest(t)
-			other, err := openCheckpointWriterLock(f.directory, f.target)
+			other, lockErr := openCheckpointWriterLock(f.directory, f.target)
 			if other != nil {
 				_ = other.close()
 			}
-			if !errors.Is(err, errCheckpointBusy) {
-				t.Fatal("filesystem bypassed shared writer lock", err)
+			if !errors.Is(lockErr, errCheckpointBusy) {
+				t.Fatal("filesystem bypassed shared writer lock", lockErr)
 			}
-			temp, err := f.createTemp()
-			if err != nil {
-				t.Fatal(err)
-			}
+			temp := checkpointFSTemp(t, f)
 			anchor := f.temporary.anchor
+			var err error
 			if action == "published" {
 				err = f.rename(temp.name())
 			} else if action == "removed" {
