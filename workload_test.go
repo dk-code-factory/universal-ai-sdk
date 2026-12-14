@@ -341,6 +341,7 @@ func TestAdmissionCancellationAndCloseDrainAcceptedWork(t *testing.T) {
 			return Response{Accounting: testAccounting()}, ctx.Err()
 		})})
 	a, b := workloadAgent(t, team, ctx, "a"), workloadAgent(t, team, ctx, "a")
+	defer runtime.KeepAlive([]*Agent{a, b})
 	running := workloadMessage(t, a, ctx, "running")
 	workloadReceive(t, ctx, entered)
 	cancelCtx, cancel := context.WithCancel(ctx)
@@ -358,6 +359,7 @@ func TestAdmissionCancellationAndCloseDrainAcceptedWork(t *testing.T) {
 	if b.Status().QueueStatus != (QueueStatus{}) {
 		t.Fatal("canceled admission retained capacity", b.Status())
 	}
+	runtime.GC()
 	// The provider-blocked instance gets its entire own pending capacity.
 	h1 := workloadMessage(t, b, ctx, "pending one")
 	h2 := workloadMessage(t, b, ctx, "pending two")
