@@ -3,6 +3,7 @@ package agents
 import (
 	"encoding/json"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"sync"
@@ -183,14 +184,27 @@ func checkpointTerminalCompatible(before, after checkpointStateRecord) bool {
 			return false
 		}
 		a, b := *before.Replacement, *after.Replacement
-		if a.FactoryReturned && (!b.FactoryReturned || a.FactoryError != b.FactoryError) || a.Validated && !b.Validated {
+		if a.FactoryReturned && (!b.FactoryReturned || a.FactoryError != b.FactoryError) || a.Validated && !b.Validated || a.CandidateAgentID != b.CandidateAgentID && (a.FactoryReturned || !b.FactoryReturned || a.CandidateAgentID != "") {
 			return false
 		}
 		a.FactoryReturned, b.FactoryReturned, a.Validated, b.Validated = false, false, false, false
 		a.FactoryError, b.FactoryError = checkpointSafeError{}, checkpointSafeError{}
+		a.CandidateAgentID, b.CandidateAgentID = "", ""
 		return reflect.DeepEqual(a, b)
 	}
-	immutable := before.Proposal != nil || before.Report != nil || before.Genesis != nil || before.Dependency != nil || before.Fence != nil && before.Fence.Reconciled || before.Status != nil && before.Status.State != "pending" || before.Lifecycle != nil && before.Lifecycle.Done || before.Decision != nil && !checkpointOneOf(before.Decision.State, "pending", "validating", "repairing", "preparing") || before.Profile != nil && !checkpointOneOf(before.Profile.Phase, "declared", "pending") || before.Delivery != nil && before.Delivery.Settled || before.Effect != nil && before.Effect.Settled && before.Effect.State != "unresolved"
+	if before.Fence != nil && before.Fence.Reconciled {
+		if after.Fence == nil {
+			return false
+		}
+		a, b := *before.Fence, *after.Fence
+		// The owner appends unique task IDs even after logical reconciliation.
+		if a.PhysicalSettled && !b.PhysicalSettled || len(b.TaskIDs) < len(a.TaskIDs) || !slices.Equal(a.TaskIDs, b.TaskIDs[:len(a.TaskIDs)]) {
+			return false
+		}
+		a.PhysicalSettled, b.PhysicalSettled, a.TaskIDs, b.TaskIDs = false, false, nil, nil
+		return reflect.DeepEqual(a, b)
+	}
+	immutable := before.Proposal != nil || before.Report != nil || before.Genesis != nil || before.Dependency != nil || before.Status != nil && before.Status.State != "pending" || before.Lifecycle != nil && before.Lifecycle.Done || before.Decision != nil && !checkpointOneOf(before.Decision.State, "pending", "validating", "repairing", "preparing") || before.Profile != nil && !checkpointOneOf(before.Profile.Phase, "declared", "pending") || before.Delivery != nil && before.Delivery.Settled || before.Effect != nil && before.Effect.Settled && before.Effect.State != "unresolved"
 	if immutable {
 		a, b := before, after
 		a.Version, b.Version = 0, 0
@@ -410,10 +424,10 @@ func (j *checkpointJournal) read() (checkpointJournalSnapshot, []checkpointState
 		}
 		snapshot.Records[i] = copy
 	}
-	options, err := checkpointCopyData(checkpointJournalSnapshot{Options: snapshot.Options}, snapshot.Options.MaxBytes)
+	options, err := snapshot.Options.normalized()
 	if err != nil {
 		return checkpointJournalSnapshot{}, nil, err
 	}
-	snapshot.Options = options.Options
+	snapshot.Options = options
 	return snapshot, result, nil
 }
