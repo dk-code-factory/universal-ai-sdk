@@ -41,14 +41,19 @@ func checkpointFSBytes(t *testing.T, path, value string) {
 		t.Fatal("caller file changed", err, string(b))
 	}
 }
+func checkpointFSReject(t *testing.T, path string, want error) {
+	t.Helper()
+	fs, err := openCheckpointFileOperations(path)
+	if fs != nil {
+		_ = fs.close()
+	}
+	if fs != nil || !errors.Is(err, want) {
+		t.Fatal("unexpected filesystem admission", path, err)
+	}
+}
 func TestCheckpointFSLocksAndIndependentTargets(t *testing.T) {
 	f, path := checkpointFSForTest(t)
-	if other, err := openCheckpointFileOperations(path); !errors.Is(err, errCheckpointBusy) || other != nil {
-		if other != nil {
-			_ = other.close()
-		}
-		t.Fatal("lifetime lock not exclusive", err)
-	}
+	checkpointFSReject(t, path, errCheckpointBusy)
 	other, err := openCheckpointFileOperations(path + "-é")
 	if err != nil {
 		t.Fatal("independent target blocked", err)
@@ -85,25 +90,14 @@ func TestCheckpointFSReservedTargetsPreserveLifetimeLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, leaf := range []string{checkpointLockDirectory, temp.name(), filepath.Base(caller), ".universal-checkpoint-unused", strings.ToUpper(checkpointLockDirectory), ".univerſal-checkpoint-unused", ".universal-checKpoint-unused", ".univer\u200dsal-checkpoint-unused"} {
-		other, err := openCheckpointFileOperations(filepath.Join(dir, leaf))
-		if other != nil {
-			_ = other.close()
-		}
-		if !errors.Is(err, errCheckpointInvalid) {
-			t.Fatal("reserved target accepted", leaf, err)
-		}
+		checkpointFSReject(t, filepath.Join(dir, leaf), errCheckpointInvalid)
 	}
 	after, err := os.ReadDir(dir)
 	if err != nil || len(after) != len(before) || f.checkIdentity() != nil {
 		t.Fatal("reserved target touched owner files", err)
 	}
 	checkpointFSBytes(t, caller, "caller-secret")
-	if other, err := openCheckpointFileOperations(path); other != nil || !errors.Is(err, errCheckpointBusy) {
-		if other != nil {
-			_ = other.close()
-		}
-		t.Fatal("original lifetime lock lost", err)
-	}
+	checkpointFSReject(t, path, errCheckpointBusy)
 }
 func TestCheckpointFSUnsafePathsPreserveCallerFiles(t *testing.T) {
 	for _, kind := range []string{"symlink", "hardlink", "permissions", "directory", "fifo", "ancestor", "lock", "lock_fifo", "writable_directory"} {
@@ -160,10 +154,7 @@ func TestCheckpointFSUnsafePathsPreserveCallerFiles(t *testing.T) {
 		})
 	}
 	for _, path := range []string{"", ".", "/", "../state", "a/../state", "a//state", "bad\x00name", strings.Repeat("x", 256)} {
-		fs, err := openCheckpointFileOperations(path)
-		if fs != nil || !errors.Is(err, errCheckpointInvalid) {
-			t.Fatal("unsafe spelling accepted", path, err)
-		}
+		checkpointFSReject(t, path, errCheckpointInvalid)
 	}
 }
 func TestCheckpointFSOwnedTemporaryLifecycle(t *testing.T) {
@@ -407,13 +398,18 @@ func TestCheckpointFSUnsupportedFilesystem(t *testing.T) {
 	if syscall.Statfs(dir, &stat) != nil || checkpointLocalFilesystem(uint64(stat.Type)) {
 		t.Skip("optional directory has a supported filesystem")
 	}
-	fs, err := openCheckpointFileOperations(filepath.Join(dir, "state"))
-	if fs != nil || !errors.Is(err, errCheckpointUnsupported) {
-		t.Fatal("unsupported filesystem opened", err)
-	}
+	checkpointFSReject(t, filepath.Join(dir, "state"), errCheckpointUnsupported)
 	entries, err := os.ReadDir(dir)
 	if err != nil || len(entries) != 0 {
 		t.Fatal("unsupported open touched caller paths", err)
+	}
+	file, err := os.CreateTemp(dir, "target-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	if _, err = checkpointPrivateRegular(file); !errors.Is(err, errCheckpointUnsupported) {
+		t.Fatal("regular target on unsupported filesystem accepted", err)
 	}
 }
 func TestCheckpointFSFilesystemMagicWidth(t *testing.T) {

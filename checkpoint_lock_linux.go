@@ -46,6 +46,12 @@ func checkpointLockStat(f *os.File, directory, private bool) (checkpointLockID, 
 		private && (directory && info.Mode().Perm() != 0700 || !directory && info.Mode().Perm() != 0600) {
 		return checkpointLockID{}, checkpointFailure(errCheckpointConflict, "writer_lock_ownership", nil)
 	}
+	var fs syscall.Statfs_t
+	fsErr := syscall.Fstatfs(int(f.Fd()), &fs)
+	runtime.KeepAlive(f)
+	if fsErr != nil || !checkpointLocalFilesystem(uint64(fs.Type)) {
+		return checkpointLockID{}, checkpointFailure(errCheckpointUnsupported, "file_filesystem", nil)
+	}
 	return checkpointLockID{uint64(st.Dev), st.Ino}, nil
 }
 func checkpointLockFlags(f *os.File) (uint32, error) {

@@ -39,15 +39,8 @@ func checkpointIdentity(info os.FileInfo) (checkpointFileIdentity, bool) {
 	return checkpointFileIdentity{device: uint64(stat.Dev), inode: stat.Ino}, true
 }
 func checkpointPrivateRegular(file *os.File) (checkpointFileIdentity, error) {
-	info, err := file.Stat()
-	if err != nil {
-		return checkpointFileIdentity{}, checkpointFailure(errCheckpointIO, "file_stat", nil)
-	}
-	stat, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || !info.Mode().IsRegular() || info.Mode().Perm() != 0600 || stat.Uid != uint32(os.Geteuid()) || stat.Nlink != 1 {
-		return checkpointFileIdentity{}, checkpointFailure(errCheckpointConflict, "file_ownership_or_type", nil)
-	}
-	return checkpointFileIdentity{device: uint64(stat.Dev), inode: stat.Ino}, nil
+	id, err := checkpointLockStat(file, false, true)
+	return checkpointFileIdentity{device: id.device, inode: id.inode}, err
 }
 func checkpointOpenDirectory(path string) (*os.File, error) {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
