@@ -98,6 +98,9 @@ func TestExecutionLimitsAssignmentParentErrorAfterPreflight(t *testing.T) {
 				cancel()
 			}
 			collabDone(t, parent.Done())
+			// A parent's Done can close before cancellation reaches its children.
+			// The acceptance guard observes this execution context's Done channel.
+			collabDone(t, request.context.Done())
 			if !clock.Now().Equal(manualClockTestTime) {
 				t.Fatal("manual clock advanced")
 			}
