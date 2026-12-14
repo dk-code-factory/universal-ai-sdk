@@ -14,6 +14,7 @@ import (
 // acquires a journal transaction under its original owner locks before mutation.
 // Commit performs no callbacks; stale stages fail before owner mutation.
 type checkpointJournal struct {
+	producerMu      sync.Mutex                                    // Serializes native producer staging; never encloses host callbacks.
 	history         map[checkpointReference]checkpointStateRecord // Immutable payloads bounded by cumulative Used.History.
 	mu              sync.Mutex
 	snapshot        checkpointJournalSnapshot
@@ -83,7 +84,7 @@ func (j *checkpointJournal) reserve(kind string, normal, terminal checkpointJour
 	all, ok3 := checkpointBudgetAdd(j.snapshot.Used, reserved)
 	// Every accepted action retains enough prefix-validation capacity for one
 	// maximally sized terminal record and both complete original/candidate cuts.
-	validation := 2*j.snapshot.Options.MaxBytes + j.snapshot.Options.MaxRecordBytes
+	validation := checkpointTerminalValidation(kind, j.snapshot.Options)
 	terminalHistory := j.terminalHistory + terminal.Entries
 	if !ok || !ok2 || !ok3 || !checkpointBudgetFits(all, j.snapshot.Options.capacity()) || terminalHistory < j.terminalHistory || !checkpointJournalHistoryFits(j.rows, terminalHistory, j.snapshot.Options.MaxRecordHistory) || uint64(len(j.reservations)) >= j.snapshot.Options.MaxReservations || j.next == ^uint64(0) || validation > j.snapshot.Options.MaxValidationBytes-j.snapshot.ValidationUsed-j.snapshot.ValidationReserved {
 		return "", checkpointFailure(errCheckpointLimit, "journal_capacity", nil)
@@ -240,6 +241,7 @@ func (j *checkpointJournal) stage(id string, record checkpointJournalRecord) (*c
 	j.mu.Lock()
 	reservation, exists := j.reservations[id]
 	before, options, rows, terminalHistory, history := j.snapshot.Position, j.snapshot.Options, j.rows, j.terminalHistory, j.history
+	previous, historyBytes := j.snapshot.Records, j.snapshot.Used.Bytes
 	j.mu.Unlock()
 	if !exists || reservation.Normal.Entries+reservation.Terminal.Entries == 0 || record.Before != before {
 		return nil, checkpointFailure(errCheckpointConflict, "journal_stage", nil)
@@ -252,6 +254,9 @@ func (j *checkpointJournal) stage(id string, record checkpointJournalRecord) (*c
 	record = copy
 	if !checkpointRecordLabel(record.ID) || !checkpointRecordLabel(record.TransactionID) || !checkpointRecordLabel(record.Owner) || !checkpointRecordLabel(record.Kind) || !checkpointOptionalLabel(record.RequestID) || !checkpointOptionalLabel(record.RootID) || !checkpointOptionalLabel(record.ParentID) || !record.Error.valid() || !checkpointOneOf(record.Disposition, "applied", "rejected", "stale", "conflict", "observed") || record.Mutation == "audit" && len(record.Changes) != 0 {
 		return nil, checkpointFailure(errCheckpointInvalid, "journal_record", nil)
+	}
+	if err := checkpointValidateNative(record, previous, options.Content, checkpointReadLimits{MaxBytes: int64(options.MaxBytes), MaxRecords: options.MaxEntries}, options.MaxRecordHistory); err != nil {
+		return nil, err
 	}
 	record.After, err = checkpointJournalNext(before, record.Mutation)
 	if err != nil {
@@ -289,7 +294,17 @@ func (j *checkpointJournal) stage(id string, record checkpointJournalRecord) (*c
 		return nil, checkpointFailure(errCheckpointLimit, "journal_record_bytes", nil)
 	}
 	cost := checkpointJournalBudget{Entries: 1, Bytes: uint64(len(raw)), History: uint64(len(record.Changes))}
+	if record.Native != nil {
+		if reservation.Kind != "native" {
+			return nil, checkpointFailure(errCheckpointInvalid, "native_reservation", nil)
+		}
+		cost.History++
+		cost.Physical++
+	}
 	validation := cost.Bytes + x.validationBytes
+	if record.Native != nil {
+		validation += historyBytes
+	}
 	for _, row := range result {
 		size, _ := checkpointGraphRecordBytes(row)
 		validation += size // Each cut has already passed MaxBytes.

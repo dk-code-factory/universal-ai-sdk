@@ -68,6 +68,7 @@ type WorkDeliverySnapshot struct {
 }
 
 type collaborationIntentRequest struct {
+	checkpoint *checkpointNativeObserver
 	// Initialized before dispatch; owns internal binding before host event delivery.
 	event func(Event)
 
@@ -302,6 +303,11 @@ func (h *Collaboration) enqueueNativeIntentLocked(ctx context.Context, intent co
 		if w != nil {
 			w.nativeActive++
 		}
+		if err := h.checkpointNativeIntentLocked(r); err != nil {
+			h.finishNativeIntentLocked(nil, r, Result{}, err, false)
+			h.stopLocked(err)
+			return r
+		}
 		go h.submitNativeIntent(nil, r)
 		return r
 	}
@@ -343,6 +349,11 @@ func (h *Collaboration) enqueueNativeIntentLocked(ctx context.Context, intent co
 		return r
 	}
 	h.composeOwnershipGuardLocked(r)
+	if err := h.checkpointNativeIntentLocked(r); err != nil {
+		h.rejectNativeIntentLocked(r, err)
+		h.stopLocked(err)
+		return r
+	}
 	q := h.intentQueues[intent.lease]
 	if q == nil {
 		q = &collaborationIntentQueue{byWork: make(map[string][]*collaborationIntentRequest)}
@@ -452,6 +463,12 @@ func (h *Collaboration) dispatchNativeIntentsLocked() {
 	}
 }
 func (h *Collaboration) finishNativeIntentLocked(q *collaborationIntentQueue, r *collaborationIntentRequest, result Result, err error, bound bool) {
+	if !bound {
+		if e := r.checkpoint.observe("waited", "", false, nil, err); e != nil {
+			err = errors.Join(err, e)
+			h.stopLocked(e)
+		}
+	}
 	if r.stageStop != nil {
 		r.stageStop()
 		r.stageCancel()
@@ -552,6 +569,9 @@ func (h *Collaboration) submitNativeIntent(q *collaborationIntentQueue, r *colla
 		}
 	}
 	if err == nil {
+		err = r.checkpoint.observe("submitting", "", false, nil, nil)
+	}
+	if err == nil {
 		task, err = c.submitOwned(r.context, r.intent.prompt, nil, MessageOptions{Correlation: r.intent.correlation}, h, r.event)
 	}
 	// The final guard samples only SDK-owned channels under controller/clock
@@ -581,7 +601,13 @@ func (h *Collaboration) submitNativeIntent(q *collaborationIntentQueue, r *colla
 		}
 		result, err = task.Wait(context.Background())
 	}
+	if observeErr := r.checkpoint.observe("waited", result.TaskID, false, nil, err); observeErr != nil {
+		err = errors.Join(err, observeErr)
+	}
 	h.mu.Lock()
+	if r.checkpoint != nil && r.checkpoint.err != nil {
+		h.stopLocked(r.checkpoint.err)
+	}
 	h.finishNativeIntentLocked(q, r, result, err, true)
 	h.mu.Unlock()
 }

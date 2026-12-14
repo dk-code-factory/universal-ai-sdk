@@ -128,7 +128,7 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 	history := map[checkpointReference]checkpointStateRecord{}
 	var position checkpointPosition
 	var used checkpointJournalBudget
-	var validation, rowsBytes uint64
+	var validation, rowsBytes, historyBytes uint64
 	ids, transactions := map[string]bool{}, map[string]bool{}
 	consumed := map[string]checkpointJournalBudget{}
 	finished := map[string]bool{}
@@ -141,6 +141,8 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 	}
 	active := map[string]uint64{}
 	var held uint64
+	nativeReservations := map[string]bool{}
+	nativeTasks := map[string]checkpointTaskBinding{}
 	cutLimits := l
 	if options.MaxBytes < uint64(cutLimits.MaxBytes) {
 		cutLimits.MaxBytes = int64(options.MaxBytes)
@@ -157,9 +159,18 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 		validation += n
 		return nil
 	}
-	for _, r := range d.Journal.Records {
+	for recordIndex, r := range d.Journal.Records {
 		if !checkpointRecordLabel(r.ID) || !checkpointRecordLabel(r.TransactionID) || !checkpointRecordLabel(r.ReservationID) || !checkpointRecordLabel(r.Owner) || !checkpointRecordLabel(r.Kind) || !checkpointOptionalLabel(r.RequestID) || !checkpointOptionalLabel(r.RootID) || !checkpointOptionalLabel(r.ParentID) || !r.Error.valid() || !checkpointOneOf(r.Disposition, "applied", "rejected", "stale", "conflict", "observed") || ids[r.ID] || transactions[r.TransactionID] || finished[r.ReservationID] || r.Mutation == "audit" && len(r.Changes) != 0 {
 			return checkpointFailure(errCheckpointInvalid, "document_journal_record", nil)
+		}
+		if r.Native != nil {
+			if err := charge(historyBytes); err != nil {
+				return err
+			}
+			nativeReservations[r.ReservationID] = true
+		}
+		if err := checkpointValidateNative(r, d.Journal.Records[:recordIndex], content, cutLimits, options.MaxRecordHistory); err != nil {
+			return err
 		}
 		next, err := checkpointJournalNext(position, r.Mutation)
 		if err != nil {
@@ -173,6 +184,21 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 			return checkpointFailure(errCheckpointLimit, "document_journal_bytes", nil)
 		}
 		cost := checkpointJournalBudget{Entries: 1, Bytes: uint64(len(raw)), History: uint64(len(r.Changes))}
+		if r.Native != nil {
+			cost.Physical++
+			cost.History++
+			x, err := checkpointBuildIdentityIndex(rows, content, cutLimits)
+			if err != nil {
+				return err
+			}
+			if !checkpointNativeGraph(r.Native, x) {
+				return checkpointFailure(errCheckpointInvalid, "document_native_identity", nil)
+			}
+			if p := r.Native.Physical; p.TaskID != "" {
+				nativeTasks[p.TaskID] = checkpointNativeBinding(p)
+			}
+		}
+		historyBytes += cost.Bytes
 		if err := charge(cost.Bytes); err != nil {
 			return err
 		}
@@ -229,6 +255,17 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 			return err
 		}
 		for _, c := range r.Changes {
+			var task string
+			var binding checkpointTaskBinding
+			if a := c.After.Assignment; a != nil {
+				task, binding = a.TaskID, checkpointTaskBinding{a.WorkID, checkpointRecipient{a.Participant, a.AgentID, a.AssignmentID, a.Epoch}}
+			}
+			if p := c.After.Physical; p != nil && p.Kind == "native" {
+				task, binding = p.TaskID, checkpointNativeBinding(*p)
+			}
+			if original, ok := nativeTasks[task]; ok && original != binding {
+				return checkpointFailure(errCheckpointInvalid, "document_native_task_binding", nil)
+			}
 			if !r.Terminal && c.After.Version >= options.MaxRecordHistory {
 				return checkpointFailure(errCheckpointLimit, "document_terminal_history", nil)
 			}
@@ -262,6 +299,9 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 	var validationReserved, finalHeld uint64
 	seen := map[string]bool{}
 	for i, r := range d.Journal.Reservations {
+		if nativeReservations[r.ID] && r.Kind != "native" {
+			return checkpointFailure(errCheckpointInvalid, "document_native_reservation", nil)
+		}
 		if !checkpointRecordLabel(r.ID) || !checkpointRecordLabel(r.Kind) || seen[r.ID] || i > 0 && d.Journal.Reservations[i-1].ID >= r.ID || r.Cancelled || r.Consumed != consumed[r.ID] || !r.Accepted && r.Consumed != (checkpointJournalBudget{}) || r.Consumed.Entries == 0 && (r.Normal.Entries == 0 || r.Normal.Bytes == 0) {
 			return checkpointFailure(errCheckpointInvalid, "document_reservation", nil)
 		}
@@ -282,7 +322,7 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 			if !r.Accepted || normalTerminal != (checkpointJournalBudget{}) || r.TerminalValidation != 0 {
 				return checkpointFailure(errCheckpointInvalid, "document_terminal_reservation", nil)
 			}
-		} else if r.Terminal.Entries == 0 || r.Terminal.Bytes == 0 || r.TerminalValidation != 2*options.MaxBytes+options.MaxRecordBytes {
+		} else if r.Terminal.Entries == 0 || r.Terminal.Bytes == 0 || r.TerminalValidation != checkpointTerminalValidation(r.Kind, options) {
 			return checkpointFailure(errCheckpointInvalid, "document_protected_terminal", nil)
 		}
 		if r.TerminalValidation > options.MaxValidationBytes-validationReserved {

@@ -87,6 +87,7 @@ func (a *agentWork) taskState(id, state string) {
 }
 
 type admissionWaiter struct {
+	checkpoint  *checkpointNativeObserver
 	ctx         context.Context
 	taskID      string
 	agent       *agentWork
@@ -142,24 +143,36 @@ func (w *workload) closeAgent(a *agentWork) {
 	w.mu.Unlock()
 }
 
-func (w *workload) accept(a *agentWork, id string, correlation Correlation) error {
+func (w *workload) accept(a *agentWork, id string, correlation Correlation, observers ...*checkpointNativeObserver) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.queueCapacity > 0 && a.status.Queued >= w.queueCapacity {
 		return ErrQueueFull
 	}
+	var observer *checkpointNativeObserver
+	if len(observers) > 0 {
+		observer = observers[0]
+	}
+	update, err := observer.prepare("accepted", id, false, nil, checkpointSafeError{Category: "none"})
+	if err != nil {
+		return err
+	}
 	a.status.Queued++
 	a.tasks[id] = TaskStatus{Correlation: correlation, TaskID: id, State: "queued"}
+	update.commit()
 	return nil
 }
 
-func (w *workload) acquire(ctx context.Context, a *agentWork, id string) (*spendingReservation, error) {
+func (w *workload) acquire(ctx context.Context, a *agentWork, id string, observers ...*checkpointNativeObserver) (*spendingReservation, error) {
 	w.mu.Lock()
 	if err := ctx.Err(); err != nil {
 		w.mu.Unlock()
 		return nil, err
 	}
 	waiter := &admissionWaiter{ctx: ctx, agent: a, taskID: id, ready: make(chan struct{})}
+	if len(observers) > 0 {
+		waiter.checkpoint = observers[0]
+	}
 	w.waiters = append(w.waiters, waiter)
 	w.grantLocked()
 	w.mu.Unlock()
@@ -220,6 +233,14 @@ func (w *workload) grantLocked() {
 			i++
 			continue
 		}
+		update, err := waiter.checkpoint.prepare("running", waiter.taskID, false, nil, checkpointSafeError{Category: "none"})
+		if err != nil {
+			w.removeLocked(i)
+			waiter.err = err
+			waiter.resolved = true
+			close(waiter.ready)
+			continue
+		}
 		w.removeLocked(i)
 		w.running++
 		w.byProvider[provider]++
@@ -228,12 +249,17 @@ func (w *workload) grantLocked() {
 		waiter.agent.taskState(waiter.taskID, "running")
 		waiter.reservation = w.spending.reserve(waiter.agent.status.Agent)
 		waiter.resolved = true
+		update.commit()
 		close(waiter.ready)
 	}
 }
 
-func (w *workload) finalize(a *agentWork, id string, admitted bool, reservation *spendingReservation, cost Spending, invoked bool) {
+func (w *workload) finalize(a *agentWork, id string, admitted bool, reservation *spendingReservation, cost Spending, invoked bool, observations ...checkpointNativeFinalization) {
 	w.mu.Lock()
+	var update *checkpointNativeUpdate
+	if len(observations) > 0 {
+		update, _ = observations[0].observer.prepare("finalizing", id, invoked, nil, observations[0].safe)
+	}
 	// Settle before releasing capacity or granting successors. Publication may
 	// block later in Ledger.Record without exposing stale available allowance.
 	reservation.settle(cost, invoked)
@@ -246,6 +272,7 @@ func (w *workload) finalize(a *agentWork, id string, admitted bool, reservation 
 	}
 	a.status.Finalizing++
 	a.taskState(id, "finalizing")
+	update.commit()
 	w.grantLocked()
 	w.mu.Unlock()
 }
