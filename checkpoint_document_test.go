@@ -490,3 +490,85 @@ func TestCheckpointDocumentJournalBoundsRemainIndependent(t *testing.T) {
 		})
 	}
 }
+
+func TestCheckpointDocumentOutstandingTerminalHistory(t *testing.T) {
+	j := journalFixture(t, func(o *checkpointJournalOptions) { o.MaxRecordHistory = 4 })
+	roots := journalReserve(t, j, true)
+	g, l := checkpointFixture("genesis"), checkpointFixture("lifecycle")
+	r := journalRecord(j, "roots", checkpointJournalChange{After: &g}, checkpointJournalChange{After: &l})
+	r.Terminal = true
+	journalAppend(t, j, roots, r)
+	// Both accepted and provisional reservations hold their complete allowance.
+	for _, accepted := range []bool{true, false} {
+		entries := uint64(1)
+		if !accepted {
+			entries = 2
+		}
+		journalReserveBudgets(t, j, "work", checkpointJournalBudget{1, 1024, 1, 0}, checkpointJournalBudget{entries, 1024, 1, 0}, accepted)
+	}
+	s, rows := journalRead(t, j)
+	d := documentFixture(t, 2)
+	d.Journal, d.Records, d.Position, d.Content = s, rows, s.Position, s.Options.Content
+	if _, err := checkpointDecodeDocument(documentJSON(t, d), checkpointReadLimits{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, limit := range []uint64{3, 2} {
+		t.Run(fmt.Sprint(limit), func(t *testing.T) {
+			d.Journal.Options.MaxRecordHistory = limit
+			if _, err := checkpointDecodeDocument(documentJSON(t, d), checkpointReadLimits{}); !errors.Is(err, errCheckpointLimit) {
+				t.Fatalf("row plus outstanding allowance accepted at limit %d: %v", limit, err)
+			}
+		})
+	}
+}
+
+func TestCheckpointDocumentHistoricalTerminalHistory(t *testing.T) {
+	d := documentFixture(t, 7)
+	d.Journal.Options.MaxRecordHistory = 4
+	before := *d.Journal.Records[1].Changes[0].After
+	after := before
+	after.Version = 2
+	lifecycle := *before.Lifecycle
+	lifecycle.Intake = "closed"
+	after.Lifecycle = &lifecycle
+	d.Lifecycle = lifecycle
+	for i := range d.Journal.Records {
+		r := &d.Journal.Records[i]
+		r.Terminal = false
+		if i < 2 {
+			r.ReservationID = "roots"
+			r.Terminal = i == 1
+			continue
+		}
+		r.ReservationID = "action-a"
+		if i == 3 || i == 6 {
+			r.ReservationID = "action-b"
+		}
+		r.Changes = nil
+		r.Terminal = i >= 5
+		if i == 4 {
+			r.Changes = []checkpointJournalChange{{Before: &before, After: &after}}
+		}
+	}
+	documentRecount(t, &d)
+	d.Journal.Reservations = nil
+	for _, id := range []string{"action-a", "action-b", "roots"} {
+		var consumed checkpointJournalBudget
+		for _, r := range d.Journal.Records {
+			if r.ReservationID == id {
+				cost := checkpointJournalBudget{Entries: 1, Bytes: uint64(len(documentJSON(t, r))), History: uint64(len(r.Changes))}
+				consumed, _ = checkpointBudgetAdd(consumed, cost)
+			}
+		}
+		d.Journal.Reservations = append(d.Journal.Reservations, checkpointJournalReservationRecord{ID: id, Kind: "work", Accepted: true, Consumed: consumed})
+	}
+	if _, err := checkpointDecodeDocument(documentJSON(t, d), checkpointReadLimits{}); err != nil {
+		t.Fatal(err)
+	}
+	// Both actions were observed before the update and finish after it. Even
+	// their minimum one-slot allowances cannot coexist with version 2 at L=3.
+	d.Journal.Options.MaxRecordHistory = 3
+	if _, err := checkpointDecodeDocument(documentJSON(t, d), checkpointReadLimits{}); !errors.Is(err, errCheckpointLimit) {
+		t.Fatal("historical terminal allowances ignored", err)
+	}
+}

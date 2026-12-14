@@ -131,6 +131,15 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 	ids, transactions := map[string]bool{}, map[string]bool{}
 	consumed := map[string]checkpointJournalBudget{}
 	finished := map[string]bool{}
+	// Open reservations retain their exact terminal allowance. Closed snapshots
+	// omit released allowances and admission times; each observed unfinished
+	// action proves only a minimum of one held slot until its terminal record.
+	allowances := map[string]uint64{}
+	for _, r := range d.Journal.Reservations {
+		allowances[r.ID] = max(uint64(1), r.Terminal.Entries)
+	}
+	active := map[string]uint64{}
+	var held uint64
 	cutLimits := l
 	if options.MaxBytes < uint64(cutLimits.MaxBytes) {
 		cutLimits.MaxBytes = int64(options.MaxBytes)
@@ -182,9 +191,27 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 				}
 			}
 		}
+		if _, exists := active[r.ReservationID]; !exists {
+			allowance := max(uint64(1), allowances[r.ReservationID])
+			if allowance > options.MaxRecordHistory-held {
+				return checkpointFailure(errCheckpointLimit, "document_terminal_history", nil)
+			}
+			active[r.ReservationID] = allowance
+			held += allowance
+		}
+		if !checkpointJournalHistoryFits(rows, held, options.MaxRecordHistory) {
+			return checkpointFailure(errCheckpointLimit, "document_terminal_history", nil)
+		}
+		if r.Terminal {
+			held -= active[r.ReservationID]
+			delete(active, r.ReservationID)
+		}
 		result, err := checkpointJournalApply(rows, r.Changes, options.MaxRecordHistory)
 		if err != nil {
 			return err
+		}
+		if !checkpointJournalHistoryFits(result, held, options.MaxRecordHistory) {
+			return checkpointFailure(errCheckpointLimit, "document_terminal_history", nil)
 		}
 		var resultBytes uint64
 		for _, row := range result {
@@ -224,13 +251,17 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 		return checkpointFailure(errCheckpointInvalid, "document_usage_or_position", nil)
 	}
 	var reserved checkpointJournalBudget
-	var validationReserved uint64
+	var validationReserved, finalHeld uint64
 	seen := map[string]bool{}
 	for i, r := range d.Journal.Reservations {
 		if !checkpointRecordLabel(r.ID) || !checkpointRecordLabel(r.Kind) || seen[r.ID] || i > 0 && d.Journal.Reservations[i-1].ID >= r.ID || r.Cancelled || r.Consumed != consumed[r.ID] || !r.Accepted && r.Consumed != (checkpointJournalBudget{}) {
 			return checkpointFailure(errCheckpointInvalid, "document_reservation", nil)
 		}
 		seen[r.ID] = true
+		if r.Terminal.Entries > options.MaxRecordHistory-finalHeld {
+			return checkpointFailure(errCheckpointLimit, "document_terminal_history", nil)
+		}
+		finalHeld += r.Terminal.Entries
 		normalTerminal, ok := checkpointBudgetAdd(r.Normal, r.Terminal)
 		if !ok {
 			return checkpointFailure(errCheckpointLimit, "document_reservation_budget", nil)
@@ -255,6 +286,9 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 		if !seen[id] {
 			return checkpointFailure(errCheckpointInvalid, "document_missing_reservation", nil)
 		}
+	}
+	if !checkpointJournalHistoryFits(rows, finalHeld, options.MaxRecordHistory) {
+		return checkpointFailure(errCheckpointLimit, "document_terminal_history", nil)
 	}
 	all, ok := checkpointBudgetAdd(used, reserved)
 	if !ok || !checkpointBudgetFits(all, options.capacity()) || reserved != d.Journal.Reserved || validationReserved != d.Journal.ValidationReserved || validationReserved > options.MaxValidationBytes-validation {
