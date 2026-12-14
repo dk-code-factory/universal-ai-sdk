@@ -3,9 +3,11 @@ package agents
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -183,5 +185,75 @@ func TestCheckpointAPIInputBoundsAndSafeFailures(t *testing.T) {
 	}
 	if (CheckpointDurabilityReceipt{}).Confirmed() {
 		t.Fatal("zero receipt confirmed durability")
+	}
+}
+
+func TestCheckpointAPIActualJournalContentBoundaries(t *testing.T) {
+	for _, kind := range []string{"batch", "approved", "depth", "content-off"} {
+		t.Run(kind, func(t *testing.T) {
+			o := checkpointJournalOptions{MaxEntries: 2, MaxBytes: 1 << 20, MaxHistory: 8, MaxPhysical: 1, MaxReservations: 1, MaxRecordBytes: 512 << 10, MaxRecordHistory: 2, MaxValidationBytes: 1 << 24}
+			if kind == "approved" {
+				o.Content.Policy.Categories = []string{"work_messages"}
+				o.Content.WorkMessages = checkpointContentBounds{MaxBytes: 128 << 10, MaxDepth: 64, MaxFields: 256}
+			}
+			if kind == "depth" {
+				o.Content.Policy.Categories = []string{"reports"}
+				o.Content.Reports = checkpointContentBounds{MaxBytes: 128 << 10, MaxDepth: 64, MaxFields: 256}
+			}
+			j, err := newCheckpointJournal("origin-a", o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			genesis, lifecycle := checkpointFixture("genesis"), checkpointFixture("lifecycle")
+			row := checkpointFixture("work")
+			secret := strings.Repeat("private-content-", 5<<10)
+			row.Work.Goal, err = checkpointProjectText(j.snapshot.Options.Content, "work_messages", secret, nil, true, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if kind == "batch" {
+				row = checkpointFixture("participant")
+			}
+			if kind == "depth" {
+				row = checkpointFixture("profile")
+				text := ""
+				row.Profile.Value = checkpointContentValue{Category: "reports", State: "included", Text: &text, Structured: json.RawMessage(strings.Repeat("[", 64) + "0" + strings.Repeat("]", 64))}
+			}
+			rows := []checkpointStateRecord{genesis, lifecycle, row}
+			id, err := j.reserve("genesis", checkpointJournalBudget{Entries: 1, Bytes: 1}, checkpointJournalBudget{Entries: 1, Bytes: o.MaxBytes - 1, History: uint64(len(rows))})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := j.accept(id); err != nil {
+				t.Fatal(err)
+			}
+			changes := make([]checkpointJournalChange, len(rows))
+			for i := range rows {
+				changes[i].After = &rows[i]
+			}
+			r := journalRecord(j, "atomic-roots", changes...)
+			r.Terminal = true
+			journalAppend(t, j, id, r)
+			snapshot, cut := journalRead(t, j)
+			d := documentFixture(t, 2)
+			d.Content, d.Journal, d.Records, d.Position = snapshot.Options.Content, snapshot, cut, snapshot.Position
+			limits := CheckpointReadLimits{MaxStringBytes: 128 << 10, MaxDepth: 256}
+			candidate, err := documentCodec(t, checkpointReadLimits(limits)).encode(documentHeader(d), documentJSON(t, d))
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := ReadCheckpoint(bytes.NewReader(candidate.bytes), limits)
+			if err != nil || !bytes.Equal(got.Bytes(), candidate.bytes) || got.Header().Records != 4 {
+				t.Fatal("public read rejected real atomic journal", err)
+			}
+			if bytes.Contains(got.Bytes(), []byte(secret)) != (kind == "approved") {
+				t.Fatal("public view changed content policy")
+			}
+			if kind == "approved" || kind == "depth" {
+				if _, err := ReadCheckpoint(bytes.NewReader(candidate.bytes), CheckpointReadLimits{}); err == nil {
+					t.Fatal("artifact raised public reader ceilings")
+				}
+			}
+		})
 	}
 }
