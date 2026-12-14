@@ -9,9 +9,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync"
 	"syscall"
 	"testing"
+	"time"
 )
 
 func checkpointLockTestDirectory(t *testing.T) (*os.File, string) {
@@ -137,34 +137,51 @@ func TestCheckpointLockConcurrentConstructors(t *testing.T) {
 		t.Run(fmt.Sprint(same), func(t *testing.T) {
 			dir, _ := checkpointLockTestDirectory(t)
 			const n = 16
-			start := make(chan struct{})
-			results := make(chan checkpointWriterLock, n)
-			errs := make(chan error, n)
-			var group sync.WaitGroup
+			start, cancel := make(chan struct{}), make(chan struct{})
+			defer close(cancel)
+			type result struct {
+				lock checkpointWriterLock
+				err  error
+			}
+			results := make(chan result)
 			for i := 0; i < n; i++ {
-				group.Add(1)
 				go func(i int) {
-					defer group.Done()
 					<-start
 					name := "state"
 					if !same {
 						name = fmt.Sprint(i)
 					}
 					l, e := openCheckpointWriterLock(dir, name)
-					results <- l
-					errs <- e
+					select {
+					case results <- result{l, e}:
+					case <-cancel:
+						if l != nil {
+							l.close()
+						}
+					}
 				}(i)
 			}
 			close(start)
-			group.Wait()
-			close(results)
-			close(errs)
+			deadline := time.NewTimer(5 * time.Second)
+			defer deadline.Stop()
 			winners := 0
-			for e := range errs {
-				if e == nil {
-					winners++
-				} else if !same || !errors.Is(e, errCheckpointBusy) {
-					t.Errorf("constructor: %v", e)
+			for i := 0; i < n; i++ {
+				select {
+				case r := <-results:
+					if r.lock != nil {
+						defer func(l checkpointWriterLock) {
+							if e := l.close(); e != nil {
+								t.Error(e)
+							}
+						}(r.lock)
+					}
+					if r.err == nil {
+						winners++
+					} else if !same || !errors.Is(r.err, errCheckpointBusy) {
+						t.Errorf("constructor: %v", r.err)
+					}
+				case <-deadline.C:
+					t.Fatal("concurrent constructors exceeded local deadline")
 				}
 			}
 			want := n
@@ -173,13 +190,6 @@ func TestCheckpointLockConcurrentConstructors(t *testing.T) {
 			}
 			if winners != want {
 				t.Errorf("winners %d, want %d", winners, want)
-			}
-			for l := range results {
-				if l != nil {
-					if e := l.close(); e != nil {
-						t.Error(e)
-					}
-				}
 			}
 		})
 	}
@@ -237,6 +247,35 @@ func TestCheckpointLockRejectsUnsafeEntries(t *testing.T) {
 				if err != nil || string(b) != "caller data" {
 					t.Fatalf("collision changed: %q %v", b, err)
 				}
+			}
+		})
+	}
+}
+func TestCheckpointLockFreshNamespaceCannotBeData(t *testing.T) {
+	for _, name := range []string{checkpointLockDirectory, ".UNIVERSAL-CHECKPOINT-LOCKS"} {
+		t.Run(name, func(t *testing.T) {
+			dir, path := checkpointLockTestDirectory(t)
+			lookup := func(d *os.File, n string, f int, m uint32) (*os.File, error) {
+				if n == name {
+					n = checkpointLockDirectory
+				}
+				return checkpointLockOpen(d, n, f, m)
+			}
+			l, err := openCheckpointWriterLockLookup(dir, name, lookup)
+			if l != nil {
+				l.close()
+				t.Fatal("fresh namespace admitted as data")
+			}
+			if !errors.Is(err, errCheckpointConflict) {
+				t.Fatal(err)
+			}
+			entries, err := os.ReadDir(filepath.Join(path, checkpointLockDirectory))
+			if err != nil || len(entries) != 0 {
+				t.Fatalf("namespace received a data lock: %v %v", entries, err)
+			}
+			ordinary := checkpointLockTestOpen(t, dir, "state")
+			if err = ordinary.check(); err != nil {
+				t.Fatal(err)
 			}
 		})
 	}

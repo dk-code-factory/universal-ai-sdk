@@ -209,6 +209,10 @@ func openCheckpointWriterLockLookup(directory *os.File, target string, lookup ch
 	if err = l.checkDirectories(); err != nil {
 		return nil, err
 	}
+	// Creating storage can turn an absent target alias into the namespace.
+	if err = l.targetSafe(); err != nil {
+		return nil, err
+	}
 	l.file, err = lookup(l.directory, target, syscall.O_CREAT|syscall.O_EXCL|syscall.O_RDWR, 0600)
 	if errors.Is(err, syscall.EEXIST) {
 		meta, id, e := l.metadata(l.directory, target, false, true)
