@@ -135,9 +135,8 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 	if options.MaxBytes < uint64(cutLimits.MaxBytes) {
 		cutLimits.MaxBytes = int64(options.MaxBytes)
 	}
-	if options.MaxEntries < cutLimits.MaxRecords {
-		cutLimits.MaxRecords = options.MaxEntries
-	}
+	// Entry capacity counts journal transactions, independently of the owner
+	// rows or nested collections in a transaction. History is reconciled below.
 	if int64(cutLimits.MaxStringBytes) > cutLimits.MaxBytes {
 		cutLimits.MaxStringBytes = int(cutLimits.MaxBytes)
 	}

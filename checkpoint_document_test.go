@@ -413,3 +413,80 @@ func TestCheckpointDocumentTerminalWorkOutcomeFrozen(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckpointDocumentJournalBoundsRemainIndependent(t *testing.T) {
+	for _, kind := range []string{"batch", "tiny", "text", "depth", "collections"} {
+		t.Run(kind, func(t *testing.T) {
+			o := checkpointJournalOptions{MaxEntries: 2, MaxBytes: 1 << 20, MaxHistory: 8, MaxPhysical: 1, MaxReservations: 1, MaxRecordBytes: 512 << 10, MaxRecordHistory: 2, MaxValidationBytes: 1 << 24}
+			limits := checkpointReadLimits{MaxStringBytes: 128 << 10, MaxDepth: 256}
+			if kind == "tiny" {
+				o.MaxBytes = 2048
+				o.MaxRecordBytes = 2048
+			}
+			if kind == "text" || kind == "depth" {
+				o.Content.Policy.Categories = []string{"work_messages"}
+				o.Content.WorkMessages = checkpointContentBounds{MaxBytes: 128 << 10, MaxDepth: 64, MaxFields: 256}
+				if kind == "depth" {
+					o.Content.Policy.Categories = []string{"reports"}
+					o.Content.Reports = o.Content.WorkMessages
+				}
+			}
+			j, err := newCheckpointJournal("origin-a", o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			genesis, lifecycle := checkpointFixture("genesis"), checkpointFixture("lifecycle")
+			rows := []checkpointStateRecord{genesis, lifecycle}
+			if kind == "batch" || kind == "collections" {
+				p := checkpointFixture("participant")
+				p.Participant.Operations = []string{"read", "write", "execute"}
+				rows = append(rows, p)
+			}
+			if kind == "text" || kind == "depth" {
+				w := checkpointFixture("work")
+				if kind == "text" {
+					text := strings.Repeat("x", 70<<10)
+					w.Work.Goal = checkpointContentValue{Category: "work_messages", State: "included", Text: &text}
+				} else {
+					w = checkpointFixture("profile")
+					text := ""
+					w.Profile.Value = checkpointContentValue{Category: "reports", State: "included", Text: &text, Structured: json.RawMessage(strings.Repeat("[", 64) + "0" + strings.Repeat("]", 64))}
+				}
+				rows = append(rows, w)
+			}
+			id, err := j.reserve("genesis", checkpointJournalBudget{Entries: 1, Bytes: 1}, checkpointJournalBudget{Entries: 1, Bytes: o.MaxBytes - 1, History: uint64(len(rows))})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := j.accept(id); err != nil {
+				t.Fatal(err)
+			}
+			changes := make([]checkpointJournalChange, len(rows))
+			for i := range rows {
+				changes[i].After = &rows[i]
+			}
+			record := journalRecord(j, "atomic-roots", changes...)
+			record.Terminal = true
+			journalAppend(t, j, id, record)
+			snapshot, cut := journalRead(t, j)
+			d := documentFixture(t, 2)
+			d.Content = snapshot.Options.Content
+			d.Journal = snapshot
+			d.Records = cut
+			d.Position = snapshot.Position
+			c := documentCodec(t, limits)
+			candidate, err := c.encode(documentHeader(d), documentJSON(t, d))
+			if err != nil {
+				t.Fatal("admitted journal rejected", err)
+			}
+			if _, err := c.decode(bytes.NewReader(candidate.bytes)); err != nil {
+				t.Fatal(err)
+			}
+			if kind == "text" || kind == "depth" {
+				if _, err := checkpointDecodeDocument(documentJSON(t, d), checkpointReadLimits{}); err == nil {
+					t.Fatal("caller lexical limit ignored")
+				}
+			}
+		})
+	}
+}
