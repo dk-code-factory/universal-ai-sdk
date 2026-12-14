@@ -49,7 +49,7 @@ func TestCheckpointFSLocksAndIndependentTargets(t *testing.T) {
 		}
 		t.Fatal("lifetime lock not exclusive", err)
 	}
-	other, err := openCheckpointFileOperations(path + "-other")
+	other, err := openCheckpointFileOperations(path + "-é")
 	if err != nil {
 		t.Fatal("independent target blocked", err)
 	}
@@ -68,6 +68,41 @@ func TestCheckpointFSLocksAndIndependentTargets(t *testing.T) {
 	}
 	if _, err = os.Stat(filepath.Join(filepath.Dir(path), f.lockName)); err != nil {
 		t.Fatal("persistent lock sidecar removed", err)
+	}
+}
+func TestCheckpointFSReservedTargetsPreserveLifetimeLock(t *testing.T) {
+	f, path := checkpointFSForTest(t)
+	temp, err := f.createTemp()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer temp.Close()
+	dir := filepath.Dir(path)
+	caller := filepath.Join(dir, ".universal-checkpoint-caller")
+	checkpointFSWrite(t, caller, "caller-secret")
+	before, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, leaf := range []string{f.lockName, temp.name(), filepath.Base(caller), ".universal-checkpoint-unused", strings.ToUpper(f.lockName), ".univerſal-checkpoint-unused", ".universal-checKpoint-unused", ".univer\u200dsal-checkpoint-unused"} {
+		other, err := openCheckpointFileOperations(filepath.Join(dir, leaf))
+		if other != nil {
+			_ = other.close()
+		}
+		if !errors.Is(err, errCheckpointInvalid) {
+			t.Fatal("reserved target accepted", leaf, err)
+		}
+	}
+	after, err := os.ReadDir(dir)
+	if err != nil || len(after) != len(before) || f.checkIdentity() != nil {
+		t.Fatal("reserved target touched owner files", err)
+	}
+	checkpointFSBytes(t, caller, "caller-secret")
+	if other, err := openCheckpointFileOperations(path); other != nil || !errors.Is(err, errCheckpointBusy) {
+		if other != nil {
+			_ = other.close()
+		}
+		t.Fatal("original lifetime lock lost", err)
 	}
 }
 func TestCheckpointFSUnsafePathsPreserveCallerFiles(t *testing.T) {
@@ -246,6 +281,9 @@ func TestCheckpointFSForeignTemporaryAndUnsafePublication(t *testing.T) {
 		t.Fatal("publication replaced an unsafe target")
 	}
 	checkpointFSBytes(t, path+"-caller", "caller-secret")
+	if err = os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
 	if err = os.Chmod(filepath.Join(filepath.Dir(path), temp.name()), 0644); err != nil {
 		t.Fatal(err)
 	}
@@ -370,5 +408,12 @@ func TestCheckpointFSUnsupportedFilesystem(t *testing.T) {
 	entries, err := os.ReadDir(dir)
 	if err != nil || len(entries) != 0 {
 		t.Fatal("unsupported open touched caller paths", err)
+	}
+}
+func TestCheckpointFSFilesystemMagicWidth(t *testing.T) {
+	var signed syscall.Statfs_t
+	signed.Type = -1859950530 // Btrfs 0x9123683e represented as signed int32
+	if !checkpointLocalFilesystem(uint64(signed.Type)) || !checkpointLocalFilesystem(0x9123683e) {
+		t.Fatal("reviewed Btrfs rejected after statfs width conversion")
 	}
 }

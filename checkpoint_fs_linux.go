@@ -122,7 +122,8 @@ func checkpointOpenRegular(dir *os.File, name string, flags int) (*os.File, bool
 	return file, true, id, nil
 }
 func checkpointLocalFilesystem(kind uint64) bool {
-	switch kind {
+	// Linux filesystem magic values are 32 bits, even when signed long is wider.
+	switch uint32(kind) {
 	case 0xef53, 0x58465342, 0x9123683e, 0x794c7630: // ext, XFS, Btrfs, overlay
 		return true
 	}
@@ -143,6 +144,19 @@ func openCheckpointFileOperations(path string) (checkpointFileOperations, error)
 	}
 	target := filepath.Base(absolute)
 	if target == string(filepath.Separator) || len(target) > 255 {
+		return nil, checkpointFailure(errCheckpointInvalid, "target_name", nil)
+	}
+	// Reserve a wider ASCII skeleton, including casefold and ignorable aliases.
+	namespace := strings.Map(func(r rune) rune {
+		if r == 'ſ' {
+			return 's'
+		}
+		if r > 127 {
+			return -1
+		}
+		return r
+	}, strings.ToLower(target))
+	if strings.HasPrefix(namespace, ".universal-checkpoint-") {
 		return nil, checkpointFailure(errCheckpointInvalid, "target_name", nil)
 	}
 	parent := filepath.Dir(absolute)
