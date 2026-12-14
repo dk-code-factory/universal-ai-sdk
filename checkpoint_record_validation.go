@@ -334,11 +334,11 @@ func checkpointValidateMoney(v checkpointMoneyRecord, max uint64) bool {
 	if v.EstimatedUSD != nil {
 		valid = valid && *v.EstimatedUSD == v.KnownEstimatedUSD
 	}
-	if (v.Coverage == "complete") != (v.EstimatedUSD != nil && v.Coverage != "no_model") {
+	if (v.Coverage == "complete") != (v.EstimatedUSD != nil && v.Coverage != "no_model") || v.Coverage == "partial" && v.KnownEstimatedUSD == 0 {
 		return false
 	}
 	if v.Coverage == "unknown" {
-		valid = valid && v.EstimatedUSD == nil
+		valid = valid && v.EstimatedUSD == nil && v.KnownEstimatedUSD == 0
 	}
 	if v.Coverage == "no_model" {
 		valid = valid && v.EstimatedUSD != nil && *v.EstimatedUSD == 0 && v.KnownEstimatedUSD == 0 && len(v.Models) == 0 && (v.ReportedUSD == nil || *v.ReportedUSD == 0)

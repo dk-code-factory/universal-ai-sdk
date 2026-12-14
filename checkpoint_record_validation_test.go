@@ -163,6 +163,8 @@ func TestCheckpointValidationMoneyEvidence(t *testing.T) {
 	}
 	for _, mutate := range []func(*checkpointMoneyRecord){
 		func(v *checkpointMoneyRecord) { v.EstimatedUSD = USD(7) },
+		func(v *checkpointMoneyRecord) { v.KnownEstimatedUSD = 0 },
+		func(v *checkpointMoneyRecord) { v.Coverage = "unknown" },
 		func(v *checkpointMoneyRecord) { v.KnownEstimatedUSD = math.NaN() },
 		func(v *checkpointMoneyRecord) { v.ReportedUSD = USD(math.Inf(1)) },
 		func(v *checkpointMoneyRecord) { v.ChargedUSD = USD(-1) },
