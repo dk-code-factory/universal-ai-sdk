@@ -2,11 +2,14 @@ package agents
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"reflect"
 	"sort"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // These run the complete retained spending-family assertions. Their added H1
@@ -35,7 +38,7 @@ func TestReplacementSpendingFamilies(t *testing.T) {
 		{"ReportedCumulativeResetRemainsUnknown", TestSpendingReportedCumulativeResetRemainsUnknown},
 		{"LargeActualSumsCannotOverflowAdmission", TestSpendingLargeActualSumsCannotOverflowAdmission},
 	} {
-		t.Run(family.name, family.run)
+		t.Run(family.name, func(t *testing.T) { replacementMoneyRunFamily(t, family.run) })
 	}
 }
 
@@ -46,17 +49,72 @@ type replacementMoneyOwner struct {
 	name              string
 	mu                sync.Mutex
 	done              bool
+	applied           bool
+	err               error
+	validationError   error
 	source, candidate *Agent
 }
 
 var replacementMoneyOwners sync.Map
 
-func replacementMoneyVariant(t *testing.T) bool {
-	return strings.HasPrefix(t.Name(), "TestReplacementSpendingFamilies/")
+type replacementMoneyCoverage struct {
+	mu     sync.Mutex
+	owners []*replacementMoneyOwner
+}
+
+var replacementMoneyFamilies sync.Map
+var errReplacementMoneyOwner = errors.New("replacement money checkpoint missing registered owner")
+
+// Register the actual family invocation, so wrapper names and nested scenarios
+// cannot silently switch off the overlay. Cleanup proves every adopted owner ran H1.
+func replacementMoneyRunFamily(t *testing.T, run func(*testing.T)) {
+	coverage := &replacementMoneyCoverage{}
+	replacementMoneyFamilies.Store(t.Name(), coverage)
+	t.Cleanup(func() {
+		replacementMoneyFamilies.Delete(t.Name())
+		coverage.mu.Lock()
+		defer coverage.mu.Unlock()
+		if t.Failed() {
+			return
+		}
+		if len(coverage.owners) == 0 {
+			t.Error("replacement family adopted no financial owner")
+			return
+		}
+		for _, owner := range coverage.owners {
+			owner.mu.Lock()
+			applied, err := owner.applied, owner.err
+			owner.mu.Unlock()
+			if !applied || err != nil {
+				t.Errorf("financial owner did not complete H1: applied=%v err=%v", applied, err)
+			}
+		}
+		t.Logf("actual H1 financial-owner checkpoints: %d", len(coverage.owners))
+	})
+	run(t)
+}
+func replacementMoneyCoverageFor(t *testing.T) *replacementMoneyCoverage {
+	for name := t.Name(); ; {
+		if entry, ok := replacementMoneyFamilies.Load(name); ok {
+			return entry.(*replacementMoneyCoverage)
+		}
+		at := strings.LastIndexByte(name, '/')
+		if at < 0 {
+			return nil
+		}
+		name = name[:at]
+	}
+}
+func replacementMoneyTrack(t *testing.T, owner *replacementMoneyOwner) {
+	if coverage := replacementMoneyCoverageFor(t); coverage != nil {
+		coverage.mu.Lock()
+		coverage.owners = append(coverage.owners, owner)
+		coverage.mu.Unlock()
+	}
 }
 func spendingFamilyTeam(t *testing.T, options Options) (*Orchestrator, context.Context) {
 	t.Helper()
-	if !replacementMoneyVariant(t) {
+	if replacementMoneyCoverageFor(t) == nil {
 		return workloadTeam(t, options)
 	}
 	h, err := NewCollaboration(context.Background(), CollaborationOptions{Peers: &PeerOptions{}, Coordinator: &CoordinatorOptions{}})
@@ -79,44 +137,56 @@ func spendingFamilyTeam(t *testing.T, options Options) (*Orchestrator, context.C
 	team, ctx := workloadTeam(t, options)
 	owner := &replacementMoneyOwner{h: h, ctx: ctx, name: names[0]}
 	replacementMoneyOwners.Store(team, owner)
+	replacementMoneyTrack(t, owner)
 	t.Cleanup(func() { _ = h.Close(); replacementMoneyOwners.Delete(team) })
 	return team, ctx
 }
 func replacementMoneyCheckpoint(t *testing.T, team *Orchestrator) {
 	t.Helper()
+	if err := replacementMoneyCheckpointResult(t, team); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Errors return to the owning test goroutine; this helper never calls FailNow.
+func replacementMoneyCheckpointResult(t *testing.T, team *Orchestrator) (err error) {
 	entry, ok := replacementMoneyOwners.Load(team)
 	if !ok {
-		return
+		if replacementMoneyCoverageFor(t) != nil {
+			return errReplacementMoneyOwner
+		}
+		return nil // Ordinary spending tests deliberately have no H1 overlay.
 	}
 	owner := entry.(*replacementMoneyOwner)
 	owner.mu.Lock()
 	defer owner.mu.Unlock()
 	if owner.done {
-		return
+		return owner.err
 	}
 	owner.done = true
+	defer func() { owner.err = err }()
 	before, err := team.SpendingEligibility(owner.name)
 	if err != nil {
-		t.Fatal(err)
+		return err
 	}
 	owner.source, err = team.Start(owner.ctx, owner.name)
 	if err != nil {
-		t.Fatal(err)
+		return err
 	}
 	owner.candidate, err = team.Start(owner.ctx, owner.name)
 	if err != nil {
-		t.Fatal(err)
+		return err
 	}
 	if owner.bridge != nil {
 		if err = owner.bridge.Bind(owner.h, "budget", owner.source); err != nil {
-			t.Fatal(err)
+			return err
 		}
 		if err = owner.bridge.Bind(owner.h, "budget", owner.candidate); err != nil {
-			t.Fatal(err)
+			return err
 		}
 	}
 	if err = owner.h.Attach("budget", owner.source); err != nil {
-		t.Fatal(err)
+		return err
 	}
 	if err = owner.h.EnableReplacements(ReplacementOptions{Factory: func(context.Context, ReplacementPreparation) (*Agent, error) { return owner.candidate, nil }, Validate: func(_ context.Context, c ReplacementCandidate) error {
 		_ = team.Status()
@@ -124,32 +194,59 @@ func replacementMoneyCheckpoint(t *testing.T, team *Orchestrator) {
 		if c.Agent != owner.candidate {
 			return ErrReplacement
 		}
-		return nil
+		return owner.validationError
 	}}); err != nil {
-		t.Fatal(err)
+		return err
 	}
 	req, err := owner.h.ReplacementView("budget")
 	if err != nil {
-		t.Fatal(err)
+		return err
 	}
-	req.ID = "money-owner"
-	req.Profile = "same-configured-name"
-	req.Reason = "retain original shared financial owner"
+	req.ID, req.Profile, req.Reason = "money-owner", "same-configured-name", "retain original shared financial owner"
 	rec, err := owner.h.RequestReplacement(context.Background(), req)
 	if err != nil {
-		t.Fatal(err)
+		return err
 	}
-	replacementApprove(t, owner.h, rec)
-	done := replacementAwait(t, owner.h, "money-owner", func(r ReplacementRecord) bool { return r.Applied || r.Err != nil })
-	if !done.Applied {
-		t.Fatal(done)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	var q CoordinatorRequest
+	select {
+	case q = <-owner.h.CoordinatorRequests():
+	case <-ctx.Done():
+		return fmt.Errorf("money owner approval: %w", ctx.Err())
 	}
-	after, err := team.SpendingEligibility(owner.name)
-	if err != nil || !reflect.DeepEqual(before, after) {
-		t.Fatal("H1 changed shared financial authority", before, after, err)
+	if q.Replacement == nil || q.Replacement.Digest != rec.Preparation.Digest {
+		return fmt.Errorf("money owner approval differs: %+v", q)
 	}
-	if len(owner.source.Results()) != 0 || len(owner.candidate.Results()) != 0 || owner.source.c.team != team || owner.candidate.c.team != team || owner.source.c.name != owner.candidate.c.name {
-		t.Fatal("replacement invented native charge or financial domain")
+	owner.h.coordinatorDecision(CoordinatorDecision{ID: "decision-" + q.Proposal.ProposalID, RequestID: q.ID, ProposalID: q.Proposal.ProposalID, Kind: "replace", Revision: q.Revision})
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
+	for {
+		for _, done := range owner.h.ReplacementSnapshot() {
+			if done.Preparation.Request.ID != req.ID || (!done.Applied && done.Err == nil) {
+				continue
+			}
+			if !done.Applied {
+				return fmt.Errorf("money owner replacement rejected: %w", done.Err)
+			}
+			after, err := team.SpendingEligibility(owner.name)
+			if err != nil {
+				return err
+			}
+			if !reflect.DeepEqual(before, after) {
+				return fmt.Errorf("H1 changed shared financial authority: before=%+v after=%+v", before, after)
+			}
+			if len(owner.source.Results()) != 0 || len(owner.candidate.Results()) != 0 || owner.source.c.team != team || owner.candidate.c.team != team || owner.source.c.name != owner.candidate.c.name {
+				return errors.New("replacement invented native charge or financial domain")
+			}
+			owner.applied = true
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("money owner replacement: %w", ctx.Err())
+		case <-ticker.C:
+		}
 	}
 }
 
@@ -164,10 +261,10 @@ func TestReplacementSupervisorSpendingFamilies(t *testing.T) {
 		{"SupervisorCancelledAfterReservation", TestCollaborationSpendingSupervisorCancelledAfterReservation},
 		{"UnlimitedQueryLifecycle", TestCollaborationSpendingUnlimitedQueryLifecycle},
 	} {
-		t.Run(family.name, family.run)
+		t.Run(family.name, func(t *testing.T) { replacementMoneyRunFamily(t, family.run) })
 	}
 }
-func replacementAdoptMoneyDomain(t *testing.T, team *Orchestrator, ctx context.Context, name string, bridge *CollaborationBridge) {
+func replacementAdoptMoneyDomain(t *testing.T, team *Orchestrator, ctx context.Context, name string, bridge *CollaborationBridge) *replacementMoneyOwner {
 	t.Helper()
 	h, err := NewCollaboration(context.Background(), CollaborationOptions{Peers: &PeerOptions{}, Coordinator: &CoordinatorOptions{}})
 	if err != nil {
@@ -175,12 +272,14 @@ func replacementAdoptMoneyDomain(t *testing.T, team *Orchestrator, ctx context.C
 	}
 	owner := &replacementMoneyOwner{h: h, ctx: ctx, name: name, bridge: bridge}
 	replacementMoneyOwners.Store(team, owner)
+	replacementMoneyTrack(t, owner)
 	t.Cleanup(func() { _ = h.Close(); replacementMoneyOwners.Delete(team) })
+	return owner
 }
 func spendingSupervisorFixture(t *testing.T, concurrency int, options SupervisorOptions, adjust func(*CollaborationOptions), extras ...func(*supervisorFixture, *Options, *SupervisorOptions)) *supervisorFixture {
 	t.Helper()
 	f := newSupervisorFixture(t, concurrency, options, adjust, extras...)
-	if strings.HasPrefix(t.Name(), "TestReplacementSupervisorSpendingFamilies/") {
+	if replacementMoneyCoverageFor(t) != nil {
 		bridge := &CollaborationBridge{catalog: f.supervisor.c.collaborationTools.catalog}
 		replacementAdoptMoneyDomain(t, f.team, f.supervisor.c.ctx, "supervisor", bridge)
 	}
@@ -189,7 +288,7 @@ func spendingSupervisorFixture(t *testing.T, concurrency int, options Supervisor
 func spendingExecutionFixture(t *testing.T, backend Backend, adjust func(*CollaborationOptions, *Options), prebound bool) *executionLimitFixture {
 	t.Helper()
 	f := newExecutionLimitFixture(t, backend, adjust, prebound)
-	if strings.HasPrefix(t.Name(), "TestReplacementSupervisorSpendingFamilies/") {
+	if replacementMoneyCoverageFor(t) != nil {
 		replacementAdoptMoneyDomain(t, f.team, f.agent.c.ctx, "worker", f.bridge)
 	}
 	return f

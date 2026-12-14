@@ -339,6 +339,7 @@ func TestSpendingCancellationBeforeAndAfterModelWork(t *testing.T) {
 	if s := budgetRead(t, team, "a"); !s.Eligible || s.Run.UnknownTasks != 0 || s.Run.KnownSpentUSD != 0 || s.Run.ReservedUSD != 0 || calls.Load() != 0 {
 		t.Fatal("no-call cancellation leaked or invented spending", s)
 	}
+	replacementMoneyCheckpoint(t, team)
 	if _, err := team.Run(ctx, "a", "survivor"); err != nil {
 		t.Fatal(err)
 	}

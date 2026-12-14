@@ -989,7 +989,9 @@ func (h *Collaboration) ApplyWorkTransaction(ctx context.Context, input WorkTran
 	if err := ctx.Err(); err != nil {
 		return WorkTransactionResult{}, err
 	}
+	h.mu.Lock()
 	s := h.ownership
+	h.mu.Unlock()
 	if s == nil {
 		return WorkTransactionResult{}, ErrUnsupportedFeature
 	}

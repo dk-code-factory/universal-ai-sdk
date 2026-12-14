@@ -372,11 +372,21 @@ func TestCollaborationSpendingSupervisorLedgerRecoveryAndFailure(t *testing.T) {
 
 func TestCollaborationSpendingSupervisorCancelledAfterReservation(t *testing.T) {
 	t.Parallel()
+	if err := spendingSupervisorCancelledAfterReservation(t, func(f *supervisorFixture) error { return replacementMoneyCheckpointResult(t, f.team) }); err != nil {
+		t.Fatal(err)
+	}
+}
 
+func spendingSupervisorCancelledAfterReservation(t *testing.T, checkpoint func(*supervisorFixture) error) error {
+	t.Helper()
+	checkpointReleased := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseCheckpoint := func() { releaseOnce.Do(func() { close(checkpointReleased) }) }
 	type observed struct {
-		event Event
-		query CollaborationEligibility
-		err   error
+		event       Event
+		query       CollaborationEligibility
+		err         error
+		taskContext context.Context
 	}
 	started := make(chan observed, 1)
 	closed := make(chan error, 1)
@@ -389,23 +399,24 @@ func TestCollaborationSpendingSupervisorCancelledAfterReservation(t *testing.T) 
 		o.OnEvent = func(e Event) {
 			if e.Participant == "coordinator" && e.Type == "task.started" {
 				query, err := f.h.SpendingEligibility(CollaborationEligibilityRequest{Participant: "coordinator", Role: "supervisor", WorkID: e.WorkID})
-				started <- observed{event: e, query: query, err: err}
-				// Public Agent.Close cancels the actual running task. Wait for that
-				// task context before returning to the invocation recheck; cancellation
-				// of an outer observer alone would not establish this ordering.
-				replacementMoneyCheckpoint(t, f.team)
 				c := f.supervisor.c
 				c.mu.Lock()
 				taskContext := c.running.ctx
 				c.mu.Unlock()
-				go func() { closed <- f.supervisor.Close() }()
+				started <- observed{event: e, query: query, err: err, taskContext: taskContext}
+				// Keep the exact accepted/reserved pre-native boundary while
+				// the owning test goroutine runs the checkpoint. Never FailNow
+				// on this controller goroutine: it must publish task completion.
 				select {
-				case <-taskContext.Done():
+				case <-checkpointReleased:
+				case <-f.supervisor.c.ctx.Done():
 				case <-time.After(3 * time.Second):
+					f.cancel()
 				}
 			}
 		}
 	})
+	t.Cleanup(func() { f.cancel(); releaseCheckpoint() })
 	source := f.start(t, "before-native")
 	peerPropose(t, source, "root", "b")
 	finishPeerSession(source)
@@ -413,6 +424,16 @@ func TestCollaborationSpendingSupervisorCancelledAfterReservation(t *testing.T) 
 	if before.err != nil || before.query.AgentID != f.supervisor.Status().AgentID || before.query.Spending.NamedAgent.ReservedUSD != 1 || before.query.Spending.NamedAgent.KnownSpentUSD != 0 || before.query.NativeAttempts == nil || before.query.NativeAttempts.Accepted != 2 {
 		t.Fatal("started callback lacked accepted identity/reservation", before)
 	}
+	// Error propagation does not abandon the physical producer. Complete the
+	// real cancellation, callback release, outcome and ledger before returning it.
+	checkpointErr := checkpoint(f)
+	go func() { closed <- f.supervisor.Close() }()
+	select {
+	case <-before.taskContext.Done():
+	case <-time.After(3 * time.Second):
+		t.Fatal("supervisor Close did not cancel accepted task")
+	}
+	releaseCheckpoint()
 	out := collabReceive(t, f.h.SupervisorResults())
 	if len(out.Turns) != 1 || !errors.Is(out.Turns[0].Outcome.Err, context.Canceled) || out.Turns[0].Outcome.Result.TaskID != before.event.TaskID {
 		t.Fatal(out)
@@ -449,6 +470,7 @@ func TestCollaborationSpendingSupervisorCancelledAfterReservation(t *testing.T) 
 	if _, err := f.h.SpendingEligibility(CollaborationEligibilityRequest{Participant: "coordinator", Role: "supervisor"}); !errors.Is(err, ErrClosed) {
 		t.Fatal("closed query did not terminate", err)
 	}
+	return checkpointErr
 }
 
 func TestCollaborationSpendingUnlimitedQueryLifecycle(t *testing.T) {
