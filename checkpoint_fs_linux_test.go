@@ -87,7 +87,6 @@ func TestCheckpointFSLocksAndIndependentTargets(t *testing.T) {
 func TestCheckpointFSReservedTargetsPreserveLifetimeLock(t *testing.T) {
 	f, path := checkpointFSForTest(t)
 	temp := checkpointFSTemp(t, f)
-	defer temp.Close()
 	dir := filepath.Dir(path)
 	caller := filepath.Join(dir, ".universal-checkpoint-caller")
 	checkpointFSWrite(t, caller, "caller-secret")
@@ -252,7 +251,6 @@ func TestCheckpointFSForeignTemporaryAndUnsafePublication(t *testing.T) {
 	}
 	defer other.close()
 	foreign := checkpointFSTemp(t, other)
-	defer foreign.Close()
 	if !errors.Is(f.removeTemp(foreign.name()), errCheckpointInvalid) || !errors.Is(f.rename(foreign.name()), errCheckpointInvalid) {
 		t.Fatal("another owner temporary accepted")
 	}
@@ -260,7 +258,6 @@ func TestCheckpointFSForeignTemporaryAndUnsafePublication(t *testing.T) {
 		t.Fatal("original owner lost cleanup authority", err)
 	}
 	temp := checkpointFSTemp(t, f)
-	defer temp.Close()
 	checkpointFSWrite(t, path+"-caller", "caller-secret")
 	if err = os.Symlink(path+"-caller", path); err != nil {
 		t.Fatal(err)

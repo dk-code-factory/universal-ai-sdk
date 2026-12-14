@@ -195,7 +195,11 @@ func conformanceSupervisor(t *testing.T, factory conformanceFactory) {
 					conformanceNative(t, f, turn)
 					remaining--
 				}
-				conformanceNativeSettled(t, f, "suggestion", "a")
+				settled := conformanceAliases(factory, "a")
+				if remaining > 0 {
+					settled = settled[:1]
+				}
+				conformanceNativeSettled(t, f, "suggestion", settled...)
 			} else {
 				initial := conformanceTurns(t, f, "suggestion", conformanceAliases(factory, "a")...)
 				source = initial["a"]
