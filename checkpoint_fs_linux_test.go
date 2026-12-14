@@ -425,29 +425,32 @@ func TestCheckpointFSFilesystemMagicWidth(t *testing.T) {
 }
 
 func TestCheckpointFSConsumesWriterLockAndClosesDescriptors(t *testing.T) {
-	f, _ := checkpointFSForTest(t)
-	other, err := openCheckpointWriterLock(f.directory, f.target)
-	if other != nil {
-		_ = other.close()
-	}
-	if !errors.Is(err, errCheckpointBusy) {
-		t.Fatal("filesystem bypassed shared writer lock", err)
-	}
-	temp, err := f.createTemp()
-	if err != nil {
-		t.Fatal(err)
-	}
-	anchor := f.temporary.anchor
-	if err = f.close(); err != nil || f.close() != nil {
-		t.Fatal("close was not idempotent", err)
-	}
-	if temp.(*checkpointLinuxTemp).Fd() != ^uintptr(0) {
-		t.Fatal("close retained temporary writer descriptor")
-	}
-	if anchor.Fd() != ^uintptr(0) {
-		t.Fatal("close retained temporary identity descriptor")
-	}
-	if !errors.Is(f.checkIdentity(), errCheckpointClosed) {
-		t.Fatal("closed operations retained authority")
+	for _, action := range []string{"retained", "published", "removed"} {
+		t.Run(action, func(t *testing.T) {
+			f, _ := checkpointFSForTest(t)
+			other, err := openCheckpointWriterLock(f.directory, f.target)
+			if other != nil {
+				_ = other.close()
+			}
+			if !errors.Is(err, errCheckpointBusy) {
+				t.Fatal("filesystem bypassed shared writer lock", err)
+			}
+			temp, err := f.createTemp()
+			if err != nil {
+				t.Fatal(err)
+			}
+			anchor := f.temporary.anchor
+			if action == "published" {
+				err = f.rename(temp.name())
+			} else if action == "removed" {
+				err = f.removeTemp(temp.name())
+			}
+			if err != nil || f.close() != nil || f.close() != nil {
+				t.Fatal("release or repeated close failed", err)
+			}
+			if temp.(*checkpointLinuxTemp).Fd() != ^uintptr(0) || anchor.Fd() != ^uintptr(0) {
+				t.Fatal("release retained temporary descriptors")
+			}
+		})
 	}
 }

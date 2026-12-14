@@ -64,14 +64,20 @@ func checkpointLockFlags(f *os.File) (uint32, error) {
 	}
 	return flags, nil
 }
+func checkpointLocalFilesystem(kind uint64) bool {
+	// Linux filesystem magic values are 32 bits, even when signed long is wider.
+	switch uint32(kind) {
+	case 0xef53, 0x58465342, 0x9123683e, 0x794c7630: // ext, XFS, Btrfs, overlay
+		return true
+	}
+	return false
+}
 func checkpointLockPolicy(parent, directory *os.File, flags func(*os.File) (uint32, error)) error {
 	var a, b syscall.Statfs_t
 	if syscall.Fstatfs(int(parent.Fd()), &a) != nil || syscall.Fstatfs(int(directory.Fd()), &b) != nil {
 		return checkpointFailure(errCheckpointUnsupported, "writer_lock_filesystem", nil)
 	}
-	switch uint32(a.Type) {
-	case 0xef53, 0x58465342, 0x9123683e, 0x794c7630: // ext, XFS, Btrfs, overlay
-	default:
+	if !checkpointLocalFilesystem(uint64(a.Type)) {
 		return checkpointFailure(errCheckpointUnsupported, "writer_lock_filesystem", nil)
 	}
 	p, e := flags(parent)

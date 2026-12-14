@@ -124,14 +124,6 @@ func checkpointOpenRegular(dir *os.File, name string, flags int) (*os.File, bool
 	}
 	return file, true, id, nil
 }
-func checkpointLocalFilesystem(kind uint64) bool {
-	// Linux filesystem magic values are 32 bits, even when signed long is wider.
-	switch uint32(kind) {
-	case 0xef53, 0x58465342, 0x9123683e, 0x794c7630: // ext, XFS, Btrfs, overlay
-		return true
-	}
-	return false
-}
 func openCheckpointFileOperations(path string) (checkpointFileOperations, error) {
 	if path == "" || filepath.Clean(path) != path || strings.ContainsRune(path, 0) {
 		return nil, checkpointFailure(errCheckpointInvalid, "target_path", nil)
@@ -180,10 +172,6 @@ func openCheckpointFileOperations(path string) (checkpointFileOperations, error)
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	if !ok || stat.Uid != uint32(os.Geteuid()) || info.Mode().Perm()&0022 != 0 {
 		return nil, checkpointFailure(errCheckpointConflict, "directory_ownership_or_permissions", nil)
-	}
-	var fs syscall.Statfs_t
-	if syscall.Fstatfs(int(dir.Fd()), &fs) != nil || !checkpointLocalFilesystem(uint64(fs.Type)) {
-		return nil, checkpointFailure(errCheckpointUnsupported, "filesystem", nil)
 	}
 	if err = dir.Sync(); err != nil {
 		return nil, checkpointFailure(errCheckpointUnsupported, "directory_sync", nil)
@@ -303,11 +291,20 @@ func (f *checkpointLinuxFiles) ownedTemp(name string) (bool, error) {
 	}
 	return exists, err
 }
-func (f *checkpointLinuxFiles) releaseTemp() {
-	if f.temporary != nil && f.temporary.anchor != nil {
-		_ = f.temporary.anchor.Close()
+func (f *checkpointLinuxFiles) releaseTemp() error {
+	if f.temporary == nil {
+		return nil
+	}
+	writerErr := f.temporary.Close()
+	var anchorErr error
+	if f.temporary.anchor != nil {
+		anchorErr = f.temporary.anchor.Close()
 	}
 	f.temporary = nil
+	if writerErr != nil && !errors.Is(writerErr, os.ErrClosed) || anchorErr != nil {
+		return checkpointFailure(errCheckpointIO, "temporary_close", nil)
+	}
+	return nil
 }
 func (f *checkpointLinuxFiles) rename(name string) error {
 	if err := f.checkIdentity(); err != nil {
@@ -332,8 +329,7 @@ func (f *checkpointLinuxFiles) rename(name string) error {
 	if err = syscall.Renameat(int(f.directory.Fd()), name, int(f.directory.Fd()), f.target); err != nil {
 		return checkpointFailure(errCheckpointIO, "target_rename", nil)
 	}
-	f.releaseTemp()
-	return nil
+	return f.releaseTemp()
 }
 func (f *checkpointLinuxFiles) syncTarget(id checkpointFileIdentity) error {
 	if err := f.checkIdentity(); err != nil {
@@ -377,8 +373,7 @@ func (f *checkpointLinuxFiles) removeTemp(name string) error {
 	if exists && syscall.Unlinkat(int(f.directory.Fd()), name) != nil {
 		return checkpointFailure(errCheckpointIO, "temporary_remove", nil)
 	}
-	f.releaseTemp()
-	return nil
+	return f.releaseTemp()
 }
 func (f *checkpointLinuxFiles) checkIdentity() error {
 	if f.closed {
@@ -404,14 +399,7 @@ func (f *checkpointLinuxFiles) close() error {
 	if f.closed {
 		return f.closeErr
 	}
-	var temporaryErr error
-	if f.temporary != nil {
-		temporaryErr = f.temporary.Close()
-		if errors.Is(temporaryErr, os.ErrClosed) {
-			temporaryErr = nil
-		}
-	}
-	f.releaseTemp()
+	temporaryErr := f.releaseTemp()
 	lockErr := f.lock.close()
 	directoryErr := f.directory.Close()
 	f.closed = true
