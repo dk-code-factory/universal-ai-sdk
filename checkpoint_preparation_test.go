@@ -428,6 +428,9 @@ func TestCheckpointPreparationAcceptedAtomicJournalAndApprovedContent(t *testing
 			snapshot, cut := journalRead(t, j)
 			d := documentFixture(t, 2)
 			d.Content, d.Journal, d.Records, d.Position = snapshot.Options.Content, snapshot, cut, snapshot.Position
+			if included {
+				d.Features = checkpointRoleFeatures()
+			}
 			limits := CheckpointReadLimits{MaxStringBytes: 128 << 10, MaxDepth: 256}
 			codec := documentCodec(t, checkpointReadLimits(limits))
 			candidate, err := codec.encode(documentHeader(d), documentJSON(t, d))
@@ -463,6 +466,17 @@ func TestCheckpointPreparationAcceptedAtomicJournalAndApprovedContent(t *testing
 			assertPreparedCore(t, h)
 			if !prepared.Confirmed() || prepared.Source().Header().Records != 4 || !bytes.Equal(prepared.Source().Bytes(), candidate.bytes) {
 				t.Fatal("preparation changed actual journal source")
+			}
+			if included {
+				approve := func(context.Context, CheckpointReservationView) error { return nil }
+				reservation, err := p.ReserveCandidates(context.Background(), CheckpointReservationRequest{ID: "approved-source", Preparation: prepared, ValidateRecovery: approve, ValidateGrants: approve, ValidateProfile: approve})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer reservation.Close()
+				if err := reservation.Wait(context.Background()); err != nil {
+					t.Fatal(err)
+				}
 			}
 		})
 	}

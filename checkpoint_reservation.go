@@ -217,7 +217,7 @@ func (p *CheckpointPreparation) ReserveCandidates(ctx context.Context, req Check
 	if p.reservation != nil {
 		return bad(errCheckpointBusy, "reservation_attempt")
 	}
-	d, err := checkpointDecodeDocumentData(p.receipt.source.candidate.envelope.Payload, checkpointReadLimits{})
+	d, err := checkpointDecodeDocumentData(p.receipt.source.candidate.envelope.Payload, p.readLimits)
 	if err != nil {
 		return nil, err
 	}
