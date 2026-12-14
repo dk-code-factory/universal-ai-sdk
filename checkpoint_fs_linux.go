@@ -15,10 +15,13 @@ import (
 // SDK writers; they cannot exclude a hostile process replacing directory entries
 // between checks and syscalls. No operation claims checkpoint durability itself.
 type checkpointLinuxFiles struct {
-	directory, lock        *os.File
-	path, target, lockName string
-	directoryID, lockID    checkpointFileIdentity
-	temporary              *checkpointLinuxTemp // at most one owned, unpublished file
+	directory    *os.File
+	lock         checkpointWriterLock
+	path, target string
+	directoryID  checkpointFileIdentity
+	temporary    *checkpointLinuxTemp // at most one owned, unpublished file
+	closed       bool
+	closeErr     error
 }
 type checkpointLinuxTemp struct {
 	*os.File
@@ -185,57 +188,19 @@ func openCheckpointFileOperations(path string) (checkpointFileOperations, error)
 	if err = dir.Sync(); err != nil {
 		return nil, checkpointFailure(errCheckpointUnsupported, "directory_sync", nil)
 	}
-	// Reject unsafe caller paths before creating a sidecar. Repeat after locking.
-	meta, _, _, err := checkpointMetadata(dir, target)
-	if meta != nil {
-		_ = meta.Close()
-	}
+	lock, err := openCheckpointWriterLock(dir, target)
 	if err != nil {
 		return nil, err
 	}
-	lockName := ".universal-checkpoint-" + checkpointDigest([]byte(target))[:32] + ".lock"
-	fd, err := syscall.Openat(int(dir.Fd()), lockName, syscall.O_CREAT|syscall.O_EXCL|syscall.O_RDWR|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0600)
-	var lock *os.File
-	if errors.Is(err, syscall.EEXIST) {
-		lock, _, _, err = checkpointOpenRegular(dir, lockName, syscall.O_RDWR)
-	} else if err == nil {
-		lock = os.NewFile(uintptr(fd), "checkpoint-lock")
-		err = lock.Chmod(0600) // only a newly created file is ours to chmod
-	}
-	if err != nil || lock == nil {
-		if lock != nil {
-			_ = lock.Close()
-		}
-		return nil, checkpointBoundaryFailure(err, errCheckpointConflict, "writer_lock_open")
-	}
-	lockID, err := checkpointPrivateRegular(lock)
-	if err == nil {
-		err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
-	}
-	if err != nil {
-		_ = lock.Close()
-		if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN) {
-			return nil, checkpointFailure(errCheckpointBusy, "writer_lock", nil)
-		}
-		return nil, checkpointBoundaryFailure(err, errCheckpointUnsupported, "writer_lock")
-	}
 	dirID, _ := checkpointIdentity(info)
-	f := &checkpointLinuxFiles{directory: dir, lock: lock, path: parent, target: target, lockName: lockName, directoryID: dirID, lockID: lockID}
-	if err = f.checkIdentity(); err == nil {
-		meta, _, _, err = checkpointMetadata(dir, target)
-		if meta != nil {
-			_ = meta.Close()
-		}
-	}
+	f := &checkpointLinuxFiles{directory: dir, lock: lock, path: parent, target: target, directoryID: dirID}
+	err = f.checkIdentity()
 	if err != nil {
 		_ = f.close()
 		return nil, err
 	}
 	failed = false
 	return f, nil
-}
-func (f *checkpointLinuxFiles) openRegular(name string) (*os.File, bool, checkpointFileIdentity, error) {
-	return checkpointOpenRegular(f.directory, name, syscall.O_RDONLY)
 }
 func (f *checkpointLinuxFiles) readTarget(max int64) ([]byte, bool, checkpointFileIdentity, error) {
 	if max <= 0 || max > 1<<30 {
@@ -244,7 +209,7 @@ func (f *checkpointLinuxFiles) readTarget(max int64) ([]byte, bool, checkpointFi
 	if err := f.checkIdentity(); err != nil {
 		return nil, false, checkpointFileIdentity{}, err
 	}
-	file, exists, id, err := f.openRegular(f.target)
+	file, exists, id, err := checkpointOpenRegular(f.directory, f.target, syscall.O_RDONLY)
 	if err != nil || !exists {
 		return nil, exists, id, err
 	}
@@ -374,7 +339,7 @@ func (f *checkpointLinuxFiles) syncTarget(id checkpointFileIdentity) error {
 	if err := f.checkIdentity(); err != nil {
 		return err
 	}
-	file, exists, current, err := f.openRegular(f.target)
+	file, exists, current, err := checkpointOpenRegular(f.directory, f.target, syscall.O_RDONLY)
 	if err != nil {
 		return err
 	}
@@ -416,6 +381,9 @@ func (f *checkpointLinuxFiles) removeTemp(name string) error {
 	return nil
 }
 func (f *checkpointLinuxFiles) checkIdentity() error {
+	if f.closed {
+		return checkpointFailure(errCheckpointClosed, "file_operations", nil)
+	}
 	dir, err := checkpointOpenDirectory(f.path)
 	if err != nil {
 		return err
@@ -430,25 +398,25 @@ func (f *checkpointLinuxFiles) checkIdentity() error {
 	if !ok || id != f.directoryID || !valid || stat.Uid != uint32(os.Geteuid()) || info.Mode().Perm()&0022 != 0 {
 		return checkpointFailure(errCheckpointConflict, "directory_identity", nil)
 	}
-	file, exists, id, err := checkpointMetadata(f.directory, f.lockName)
-	if file != nil {
-		_ = file.Close()
-	}
-	if err != nil {
-		return err
-	}
-	if !exists || id != f.lockID {
-		return checkpointFailure(errCheckpointConflict, "writer_lock_identity", nil)
-	}
-	return nil
+	return f.lock.check()
 }
 func (f *checkpointLinuxFiles) close() error {
-	f.releaseTemp()
-	unlockErr := syscall.Flock(int(f.lock.Fd()), syscall.LOCK_UN)
-	lockErr := f.lock.Close()
-	directoryErr := f.directory.Close()
-	if unlockErr != nil || lockErr != nil || directoryErr != nil {
-		return checkpointFailure(errCheckpointIO, "store_close", nil)
+	if f.closed {
+		return f.closeErr
 	}
-	return nil
+	var temporaryErr error
+	if f.temporary != nil {
+		temporaryErr = f.temporary.Close()
+		if errors.Is(temporaryErr, os.ErrClosed) {
+			temporaryErr = nil
+		}
+	}
+	f.releaseTemp()
+	lockErr := f.lock.close()
+	directoryErr := f.directory.Close()
+	f.closed = true
+	if temporaryErr != nil || lockErr != nil || directoryErr != nil {
+		f.closeErr = checkpointFailure(errCheckpointIO, "store_close", nil)
+	}
+	return f.closeErr
 }

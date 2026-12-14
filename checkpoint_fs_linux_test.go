@@ -66,7 +66,7 @@ func TestCheckpointFSLocksAndIndependentTargets(t *testing.T) {
 	if err = reopened.close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = os.Stat(filepath.Join(filepath.Dir(path), f.lockName)); err != nil {
+	if _, err = os.Stat(filepath.Join(filepath.Dir(path), checkpointLockDirectory, f.target)); err != nil {
 		t.Fatal("persistent lock sidecar removed", err)
 	}
 }
@@ -84,7 +84,7 @@ func TestCheckpointFSReservedTargetsPreserveLifetimeLock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, leaf := range []string{f.lockName, temp.name(), filepath.Base(caller), ".universal-checkpoint-unused", strings.ToUpper(f.lockName), ".univerſal-checkpoint-unused", ".universal-checKpoint-unused", ".univer\u200dsal-checkpoint-unused"} {
+	for _, leaf := range []string{checkpointLockDirectory, temp.name(), filepath.Base(caller), ".universal-checkpoint-unused", strings.ToUpper(checkpointLockDirectory), ".univerſal-checkpoint-unused", ".universal-checKpoint-unused", ".univer\u200dsal-checkpoint-unused"} {
 		other, err := openCheckpointFileOperations(filepath.Join(dir, leaf))
 		if other != nil {
 			_ = other.close()
@@ -112,7 +112,13 @@ func TestCheckpointFSUnsafePathsPreserveCallerFiles(t *testing.T) {
 			path, sentinel := filepath.Join(dir, "state"), filepath.Join(dir, "caller")
 			checkpointFSWrite(t, sentinel, "caller-secret")
 			var err error
-			lock := filepath.Join(dir, ".universal-checkpoint-"+checkpointDigest([]byte("state"))[:32]+".lock")
+			lockDir := filepath.Join(dir, checkpointLockDirectory)
+			lock := filepath.Join(lockDir, "state")
+			if kind == "lock" || kind == "lock_fifo" {
+				if err = os.Mkdir(lockDir, 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
 			switch kind {
 			case "symlink":
 				err = os.Symlink(sentinel, path)
@@ -366,7 +372,7 @@ func TestCheckpointFSIdentityChanges(t *testing.T) {
 			case "lock", "target":
 				changed := path
 				if kind == "lock" {
-					changed = filepath.Join(dir, f.lockName)
+					changed = filepath.Join(dir, checkpointLockDirectory, f.target)
 				}
 				if err = os.Rename(changed, changed+"-retired"); err == nil {
 					checkpointFSWrite(t, changed, "replacement")
@@ -415,5 +421,33 @@ func TestCheckpointFSFilesystemMagicWidth(t *testing.T) {
 	signed.Type = -1859950530 // Btrfs 0x9123683e represented as signed int32
 	if !checkpointLocalFilesystem(uint64(signed.Type)) || !checkpointLocalFilesystem(0x9123683e) {
 		t.Fatal("reviewed Btrfs rejected after statfs width conversion")
+	}
+}
+
+func TestCheckpointFSConsumesWriterLockAndClosesDescriptors(t *testing.T) {
+	f, _ := checkpointFSForTest(t)
+	other, err := openCheckpointWriterLock(f.directory, f.target)
+	if other != nil {
+		_ = other.close()
+	}
+	if !errors.Is(err, errCheckpointBusy) {
+		t.Fatal("filesystem bypassed shared writer lock", err)
+	}
+	temp, err := f.createTemp()
+	if err != nil {
+		t.Fatal(err)
+	}
+	anchor := f.temporary.anchor
+	if err = f.close(); err != nil || f.close() != nil {
+		t.Fatal("close was not idempotent", err)
+	}
+	if temp.(*checkpointLinuxTemp).Fd() != ^uintptr(0) {
+		t.Fatal("close retained temporary writer descriptor")
+	}
+	if anchor.Fd() != ^uintptr(0) {
+		t.Fatal("close retained temporary identity descriptor")
+	}
+	if !errors.Is(f.checkIdentity(), errCheckpointClosed) {
+		t.Fatal("closed operations retained authority")
 	}
 }
