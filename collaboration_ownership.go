@@ -751,7 +751,7 @@ func (h *Collaboration) applyWorkEffectsLocked(p *workEffectsPlan) {
 			}
 			continue
 		}
-		old.retired = true
+		old.retireGenerationLocked()
 		for i := range w.delivery.Announcements {
 			v := &w.delivery.Announcements[i]
 			if v.AssignmentID == old.row.AssignmentID && v.Epoch == old.row.Epoch && !v.Accepted {
@@ -786,6 +786,17 @@ func (h *Collaboration) applyWorkEffectsLocked(p *workEffectsPlan) {
 	}
 	h.signal()
 }
+
+func (a *assignedAssignment) retireGenerationLocked() {
+	if a.retired {
+		return
+	}
+	a.retired = true
+	if a.retiredDone != nil {
+		close(a.retiredDone)
+	}
+}
+
 func (h *Collaboration) startAssignmentLocked(w *collaborationWork, a *assignedAssignment) {
 	if a.initial != nil || a.lease == nil || a.blocked || a.retired || !h.pipelineEligibleLocked(w, a) {
 		return
@@ -917,11 +928,8 @@ func (h *Collaboration) fenceSettledLocked(f *ownershipFence) bool {
 			return false
 		}
 	}
-	if h.liveness != nil {
-		r := h.liveness.byKey[workLivenessKey{f.work, a}]
-		if r != nil && (r.physical != nil || (r.escalation != nil && !r.escalation.returned)) {
-			return false
-		}
+	if h.liveness.assignmentOutstandingLocked(f.work, a) {
+		return false
 	}
 	if h.coordinator != nil {
 		for _, r := range h.coordinator.records {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"math/big"
 	"os"
 	"path/filepath"
 	"sort"
@@ -69,7 +70,7 @@ func object(data json.RawMessage) map[string]json.RawMessage {
 }
 
 func subtract(value, previous *float64) *float64 {
-	if value == nil || previous == nil || *value < *previous {
+	if value == nil || previous == nil || !finite(*value) || !finite(*previous) || *value < 0 || *previous < 0 || *value < *previous {
 		return nil
 	}
 	return USD(*value - *previous)
@@ -190,6 +191,7 @@ func estimate(current, baseline *NativeAccounting, resumed bool, config AgentCon
 func estimateWithHistory(current, baseline *NativeAccounting, resumed bool, config AgentConfig, book PriceBook, inherited bool) Spending {
 	models, reported, notes := normalize(current, baseline, resumed, config, inherited)
 	cost := Spending{Models: models, ReportedUSD: reported, Notes: notes, AppliedRates: make(map[string]Rates)}
+	var known big.Rat
 	complete := len(models) > 0
 	for _, usage := range models {
 		// Cumulative Claude reports retain old model rows with zero deltas.
@@ -233,15 +235,16 @@ func estimateWithHistory(current, baseline *NativeAccounting, resumed bool, conf
 				cost.Notes = append(cost.Notes, "missing_category_price:"+usage.Model)
 				continue
 			}
-			amount := *count * *prices[i]
+			amount := new(big.Rat).Mul(new(big.Rat).SetFloat64(*count), new(big.Rat).SetFloat64(*prices[i]))
 			if i != 4 {
-				amount /= 1e6
+				amount.Quo(amount, big.NewRat(1e6, 1))
 			}
-			cost.KnownEstimatedUSD += amount
+			known.Add(&known, amount)
 		}
 	}
+	cost.KnownEstimatedUSD, _ = known.Float64()
 	if !finite(cost.KnownEstimatedUSD) {
-		cost.KnownEstimatedUSD = 0
+		cost.KnownEstimatedUSD = math.MaxFloat64
 		complete = false
 		cost.Notes = append(cost.Notes, "cost_overflow")
 	}
@@ -382,6 +385,9 @@ func (l *Ledger) Entries() []Spending {
 	return clone(l.entries)
 }
 
+// SpendingSummary saturates overflowing known totals at MaxFloat64 and leaves
+// the corresponding complete total nil. Unknown task counts describe records,
+// independently of whether their combined value fits in float64.
 type SpendingSummary struct {
 	Tasks                int      `json:"tasks"`
 	EstimatedUSD         *float64 `json:"estimatedUsd"`
@@ -408,6 +414,7 @@ type SpendingFilter struct {
 
 func (l *Ledger) SummaryFor(filter SpendingFilter) SpendingSummary {
 	var result SpendingSummary
+	var estimated, reported big.Rat
 	for _, entry := range l.Entries() {
 		if (filter.Agent != "" && entry.Agent != filter.Agent) || (filter.RunID != "" && entry.RunID != filter.RunID) || (filter.Provider != "" && entry.Provider != filter.Provider) ||
 			(filter.AgentID != "" && entry.AgentID != filter.AgentID) ||
@@ -420,22 +427,32 @@ func (l *Ledger) SummaryFor(filter SpendingFilter) SpendingSummary {
 			continue
 		}
 		result.Tasks++
-		result.KnownEstimatedUSD += entry.KnownEstimatedUSD
+		estimated.Add(&estimated, new(big.Rat).SetFloat64(entry.KnownEstimatedUSD))
 		if entry.EstimatedUSD == nil {
 			result.UnknownTasks++
 		}
 		if entry.ReportedUSD == nil {
 			result.UnknownReportedTasks++
 		} else {
-			result.KnownReportedUSD += *entry.ReportedUSD
+			reported.Add(&reported, new(big.Rat).SetFloat64(*entry.ReportedUSD))
 		}
+	}
+	result.KnownEstimatedUSD, _ = estimated.Float64()
+	result.KnownReportedUSD, _ = reported.Float64()
+	estimatedOverflow := !finite(result.KnownEstimatedUSD)
+	reportedOverflow := !finite(result.KnownReportedUSD)
+	if estimatedOverflow {
+		result.KnownEstimatedUSD = math.MaxFloat64
+	}
+	if reportedOverflow {
+		result.KnownReportedUSD = math.MaxFloat64
 	}
 	result.KnownEstimatedUSD = roundDollars(result.KnownEstimatedUSD)
 	result.KnownReportedUSD = roundDollars(result.KnownReportedUSD)
-	if result.UnknownTasks == 0 {
+	if result.UnknownTasks == 0 && !estimatedOverflow {
 		result.EstimatedUSD = USD(result.KnownEstimatedUSD)
 	}
-	if result.UnknownReportedTasks == 0 {
+	if result.UnknownReportedTasks == 0 && !reportedOverflow {
 		result.ReportedUSD = USD(result.KnownReportedUSD)
 	}
 	return result

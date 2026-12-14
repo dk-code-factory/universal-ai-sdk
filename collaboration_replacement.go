@@ -673,7 +673,7 @@ func (h *Collaboration) replacementCommitLocked(r *replacementRecord) error {
 	h.replacementWrite = writeStop
 	h.applyWorkEffectsLocked(plan)
 	for _, v := range legacy {
-		v.old.retired = true
+		v.old.retireGenerationLocked()
 		for _, i := range v.old.intents {
 			if i.guard != nil {
 				i.guard.invalidate()

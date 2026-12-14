@@ -263,6 +263,10 @@ func (c *controller) nativeChildSnapshot() (NativeChildSnapshot, error) {
 			c.children.snapshot = copyChildSnapshot(s)
 		} else if s.Support == "" {
 			return NativeChildSnapshot{}, readErr
+		} else {
+			s = lostChildSnapshot(copyChildSnapshot(s), readErr)
+			c.children.snapshot = copyChildSnapshot(s)
+			return s, readErr
 		}
 	}
 	if s.Support == "" {

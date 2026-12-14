@@ -164,7 +164,7 @@ func (r *nativeRouter) codex(f wireFrame) ([]NativeChildEvent, bool, bool, error
 		if c.value.Terminal {
 			kind = "terminal"
 		}
-		return []NativeChildEvent{r.update(kind, c)}, true, false, nil
+		return append([]NativeChildEvent{r.update(kind, c)}, r.repairParents()...), true, false, nil
 	}
 	if f.Method == "thread/started" && p.Thread.ID != "" && p.Thread.ID != r.root {
 		if !privateNativeKey(p.Thread.ID) || (p.Thread.Session != "" && !privateNativeKey(p.Thread.Session)) || (p.Thread.Parent != nil && *p.Thread.Parent != "" && !privateNativeKey(*p.Thread.Parent)) {

@@ -288,7 +288,7 @@ func TestSpendingEstimatedAndReportedValuesAreIndependent(t *testing.T) {
 		{"reported without reported", ReportedValuation, Response{Accounting: testAccounting()}, testPrices(), 0, true},
 		{"missing usage", EstimatedValuation, Response{}, testPrices(), 0, true},
 		{"wrong provider", EstimatedValuation, Response{Accounting: &NativeAccounting{Provider: Claude, ReportedUSD: USD(1)}}, testPrices(), 0, true},
-		{"overflowed estimate", EstimatedValuation, Response{Accounting: testAccounting()}, PriceBook{Codex: {"test": {Input: math.MaxFloat64, Output: 1}}}, 0, true},
+		{"large finite estimate", EstimatedValuation, Response{Accounting: testAccounting()}, PriceBook{Codex: {"test": {Input: math.MaxFloat64, Output: 1}}}, math.MaxFloat64 * (85.0 / 1e6), true},
 	} {
 		t.Run(fixture.name, func(t *testing.T) {
 			limit := budgetLimit(2, 1)
@@ -300,7 +300,7 @@ func TestSpendingEstimatedAndReportedValuesAreIndependent(t *testing.T) {
 			}
 			replacementMoneyCheckpoint(t, team)
 			s := budgetRead(t, team, "a").Run
-			if (s.SpentUSD == nil) != fixture.unknown || math.Abs(s.KnownSpentUSD-fixture.known) > 1e-12 {
+			if (s.SpentUSD == nil) != fixture.unknown || math.Abs(s.KnownSpentUSD-fixture.known)/math.Max(1, fixture.known) > 1e-12 {
 				t.Fatal(s)
 			}
 		})

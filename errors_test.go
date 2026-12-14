@@ -123,3 +123,12 @@ func TestNativeClassificationRequiresScopedEvidence(t *testing.T) {
 		}
 	}
 }
+
+func TestInterruptedNativeFailurePreservesConversationLoss(t *testing.T) {
+	t.Parallel()
+	err := nativeFailure(Codex, "interrupt", errors.Join(ErrInterrupted, uncertainInterrupt(context.Canceled), errors.New("secret-credential")))
+	if !errors.Is(err, ErrInterrupted) || !errors.Is(err, ErrConversationLost) || !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	assertSafeErrorTree(t, err)
+}

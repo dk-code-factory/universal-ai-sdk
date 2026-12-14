@@ -288,17 +288,7 @@ func (h *Collaboration) advanceLimitsLocked() {
 	if h.peers != nil {
 		for _, route := range h.peers.routes {
 			if !route.terminal && route.context.Err() == nil && !now.Before(route.row.Proposal.Deadline) {
-				if h.coordinator != nil {
-					if rec := h.coordinator.byProposal[route.row.Proposal.ProposalID]; rec != nil {
-						h.coordinatorTerminateLocked(rec, "expired", context.DeadlineExceeded)
-						continue
-					}
-				}
-				route.terminalState, route.terminalErr = "expired", context.DeadlineExceeded
-				route.cancel()
-				if route.remaining == 0 {
-					h.peerFinishLocked(route, "expired", context.DeadlineExceeded)
-				}
+				h.expirePeerRouteLocked(route)
 			}
 		}
 	}

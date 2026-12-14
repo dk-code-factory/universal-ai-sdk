@@ -387,7 +387,9 @@ func (h *Collaboration) participantPolicySnapshotLocked() *ParticipantPolicySnap
 	return out
 }
 func (h *Collaboration) participantSelfUpdateLocked(inv CollaborationInvocation, stamp collaborationExecution, key, permitID string, effects CoordinatorEffects) (any, error) {
-	if len(effects.Patches) != 1 || len(effects.Access)+len(effects.SelfUpdates)+len(effects.Groups) > 0 {
+	other := effects
+	other.Patches = nil
+	if len(effects.Patches) != 1 || !coordinatorNoEffects(other) {
 		return nil, ErrParticipantPolicy
 	}
 	p := h.participantPolicyLocked()

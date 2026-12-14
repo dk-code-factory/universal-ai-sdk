@@ -797,6 +797,10 @@ func (h *Collaboration) peerInboxLocked(inv CollaborationInvocation) []PeerDeliv
 		if route.terminal || route.context.Err() != nil {
 			continue
 		}
+		if !h.policyNow().Before(route.row.Proposal.Deadline) {
+			h.expirePeerRouteLocked(route)
+			continue
+		}
 		for _, delivery := range route.deliveries {
 			if delivery.terminal || delivery.row.State != "waiting" || delivery.row.Participant != inv.Participant || delivery.row.AgentID != inv.AgentID || delivery.row.WorkID != inv.WorkID {
 				continue
@@ -816,6 +820,20 @@ func (h *Collaboration) peerInboxLocked(inv CollaborationInvocation) []PeerDeliv
 		}
 	}
 	return out
+}
+
+func (h *Collaboration) expirePeerRouteLocked(route *peerRoute) {
+	if h.coordinator != nil {
+		if rec := h.coordinator.byProposal[route.row.Proposal.ProposalID]; rec != nil {
+			h.coordinatorTerminateLocked(rec, "expired", context.DeadlineExceeded)
+			return
+		}
+	}
+	route.terminalState, route.terminalErr = "expired", context.DeadlineExceeded
+	route.cancel()
+	if route.remaining == 0 {
+		h.peerFinishLocked(route, "expired", context.DeadlineExceeded)
+	}
 }
 
 func (h *Collaboration) peerDeliver(route *peerRoute, delivery *peerDelivery) {

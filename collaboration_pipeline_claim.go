@@ -88,9 +88,13 @@ func (h *Collaboration) pipelineCaptureScopeLocked(r *pipelineEvidence, deps []P
 		return err
 	}
 	for i := range s.slots {
+		a := s.slots[i].assignment
+		if a.retiredDone == nil {
+			a.retiredDone = make(chan struct{})
+		}
 		c := s.slots[i].lease.agent.c
 		s.slots[i].grant = c.collaborationTools.grantRevision
-		s.slots[i].done = []<-chan struct{}{c.ctx.Done(), s.slots[i].lease.context.Done(), c.collaborationTools.grantContext.Done()}
+		s.slots[i].done = []<-chan struct{}{c.ctx.Done(), s.slots[i].lease.context.Done(), c.collaborationTools.grantContext.Done(), a.retiredDone}
 	}
 	r.stamp = h.pipelineScopeFingerprintLocked(r)
 	unlock()
