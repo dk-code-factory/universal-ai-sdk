@@ -51,6 +51,15 @@ func checkpointFixture(kind string) checkpointStateRecord {
 	}
 	panic(kind)
 }
+func checkpointFixtureOwner(r *checkpointStateRecord) reflect.Value {
+	v := reflect.ValueOf(r).Elem()
+	for i := 0; i < v.NumField(); i++ {
+		if v.Field(i).Kind() == reflect.Pointer && !v.Field(i).IsNil() {
+			return v.Field(i).Elem()
+		}
+	}
+	panic("missing fixture owner")
+}
 func checkpointCheck(t *testing.T, r checkpointStateRecord, want bool) {
 	t.Helper()
 	err := checkpointValidateStateRecord(r, checkpointContentConfiguration{}, checkpointReadLimits{})
@@ -68,16 +77,11 @@ func TestCheckpointValidationEveryVariant(t *testing.T) {
 			r := checkpointFixture(row.Kind)
 			checkpointCheck(t, r, true)
 			// Every variant must validate owner fields, beyond its closed-union shape.
-			v := reflect.ValueOf(&r).Elem()
-			for i := 0; i < v.NumField(); i++ {
-				if v.Field(i).Kind() == reflect.Pointer && !v.Field(i).IsNil() {
-					fields := v.Field(i).Elem()
-					for j := 0; j < fields.NumField(); j++ {
-						if fields.Field(j).Kind() == reflect.String {
-							fields.Field(j).SetString("\x00bad-owner")
-							break
-						}
-					}
+			fields := checkpointFixtureOwner(&r)
+			for j := 0; j < fields.NumField(); j++ {
+				if fields.Field(j).Kind() == reflect.String {
+					fields.Field(j).SetString("\x00bad-owner")
+					break
 				}
 			}
 			checkpointCheck(t, r, false)
@@ -152,7 +156,7 @@ func TestCheckpointValidationOwnerEnums(t *testing.T) {
 	}
 }
 func TestCheckpointValidationMoneyEvidence(t *testing.T) {
-	source := Spending{AgentID: "agent-a", TaskID: "task-a", RunID: "run-a", Agent: "configured-a", Provider: Claude, Billing: API, Status: "failed", KnownEstimatedUSD: 7, Models: []ModelUsage{{Model: "model-a", Input: USD(12), Output: nil}}}
+	source := Spending{AgentID: "agent-a", TaskID: "task-a", RunID: "run-a", Agent: "configured-a", Provider: Claude, Billing: API, Status: "failed", KnownEstimatedUSD: 7, Models: []ModelUsage{{Input: USD(12), Output: nil}}}
 	partial, err := checkpointProjectSpending(source, "observed", "partial", "failed")
 	if err != nil || partial.EstimatedUSD != nil || partial.KnownEstimatedUSD != 7 || partial.Models[0].Output != nil {
 		t.Fatal(partial, err)
@@ -171,6 +175,7 @@ func TestCheckpointValidationMoneyEvidence(t *testing.T) {
 		func(v *checkpointMoneyRecord) { v.Models[0].Input = USD(1.5) },
 		func(v *checkpointMoneyRecord) { v.Models[0].Output = USD(1 << 53) },
 		func(v *checkpointMoneyRecord) { v.Models = append(v.Models, v.Models[0]) },
+		func(v *checkpointMoneyRecord) { v.Models[0].Model = strings.Repeat("m", 257) },
 	} {
 		v := partial
 		v.Models = append([]checkpointModelUsage(nil), partial.Models...)
@@ -184,6 +189,9 @@ func TestCheckpointValidationMoneyEvidence(t *testing.T) {
 		v.Coverage = coverage
 		if coverage != "unknown" {
 			v.EstimatedUSD = USD(0)
+		}
+		if coverage != "no_model" {
+			v.Models = []checkpointModelUsage{{Input: USD(1)}}
 		}
 		if !checkpointValidateMoney(v, 10) {
 			t.Fatal(coverage)
@@ -204,7 +212,6 @@ func TestCheckpointValidationMoneyEvidence(t *testing.T) {
 	checkpointCheck(t, p, true)
 	p.Physical.Acceptance = "accepted"
 	checkpointCheck(t, p, false)
-	p.Physical.Acceptance = "unknown"
 	for _, n := range []*float64{nil, USD(0), USD(1<<53 - 1)} {
 		if !checkpointCounterValid(n) {
 			t.Fatal("valid counter")
@@ -217,10 +224,18 @@ func TestCheckpointValidationMoneyEvidence(t *testing.T) {
 	}
 }
 func TestCheckpointValidationBoundsAndContent(t *testing.T) {
-	for _, limits := range []checkpointReadLimits{{MaxBytes: 1}, {MaxBytes: 1024, MaxStringBytes: 2}, {MaxDepth: 1}, {MaxValues: 1, MaxRecords: 1}, {MaxBytes: -1}} {
+	for _, limits := range []checkpointReadLimits{{MaxBytes: 1, MaxStringBytes: 1}, {MaxBytes: 1024, MaxStringBytes: 2}, {MaxDepth: 1}, {MaxValues: 1, MaxRecords: 1}, {MaxBytes: -1}} {
 		if checkpointValidateStateRecord(checkpointFixture("group"), checkpointContentConfiguration{}, limits) == nil {
 			t.Fatal("bound accepted", limits)
 		}
+	}
+	for _, count := range []uint64{uint64(^uint(0) >> 1), uint64(^uint(0)>>1) + 1, math.MaxUint64} {
+		r := checkpointFixture("decision")
+		r.Decision.Attempt = count
+		checkpointCheck(t, r, count <= uint64(^uint(0)>>1))
+		r = checkpointFixture("grant")
+		r.Grant.Kind, r.Grant.Remaining = "self_update", count
+		checkpointCheck(t, r, count <= uint64(^uint(0)>>1))
 	}
 	r := checkpointFixture("group")
 	r.Group.Participants = []string{"same", "same"}
@@ -334,7 +349,6 @@ func TestCheckpointValidationOwnerProjections(t *testing.T) {
 		t.Fatal("negative unknown tasks")
 	}
 }
-
 func TestCheckpointValidationReplacementProjection(t *testing.T) {
 	c, _ := (checkpointContentConfiguration{}).normalized()
 	row := ReplacementRecord{Preparation: ReplacementPreparation{RequestID: "request-a", Digest: "PRIVATE-DIGEST", Request: ReplacementRequest{ID: "original-a", Participant: "alice", AgentID: "old-agent", Profile: "profile-a", Reason: "reason-a", Assignments: []ReplacementAssignment{{"work-a", "slot-a", 3, 2}}, Material: HandoffMaterial{Summary: "summary", Artifacts: []HandoffArtifact{{ID: "artifact-a", Reference: "file:///does-not-exist"}}}}}, CandidateAgentID: "new-agent", DecisionID: "decision-a", State: "committed", Applied: true, FactoryReturned: true, Validated: true, Catalog: []ReplacementOperation{{Name: "op-a", Description: "SECRET-DESCRIPTION", InputSchema: map[string]any{"private": make(chan int)}}}}
@@ -362,7 +376,6 @@ func TestCheckpointValidationReplacementProjection(t *testing.T) {
 		t.Fatal("handoff bound")
 	}
 }
-
 func TestCheckpointValidationRecordEnums(t *testing.T) {
 	// These spellings are taken from the producing owner contracts, independently
 	// of the validator's choice of implementation and closed-union declarations.
@@ -397,12 +410,7 @@ func TestCheckpointValidationRecordEnums(t *testing.T) {
 			if tc.kind == "physical" && tc.field == "Acceptance" && value == "accepted" {
 				r.Physical.Accepted, r.Physical.TaskID = true, "task-a"
 			}
-			v := reflect.ValueOf(&r).Elem()
-			for i := 0; i < v.NumField(); i++ {
-				if v.Field(i).Kind() == reflect.Pointer && !v.Field(i).IsNil() {
-					v.Field(i).Elem().FieldByName(tc.field).SetString(value)
-				}
-			}
+			checkpointFixtureOwner(&r).FieldByName(tc.field).SetString(value)
 			checkpointCheck(t, r, value != "invented-value")
 		}
 	}

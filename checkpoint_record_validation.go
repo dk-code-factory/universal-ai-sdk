@@ -90,7 +90,6 @@ func checkpointLabelsAnyOrder(ids []string, max uint64) bool {
 	}
 	return true
 }
-
 func checkpointStateContents(r checkpointStateRecord) []checkpointContentValue {
 	switch r.Kind {
 	case "replacement":
@@ -197,7 +196,7 @@ func checkpointValidateStateRecord(r checkpointStateRecord, c checkpointContentC
 		}
 	case "decision":
 		v := r.Decision
-		valid = checkpointRecordLabel(v.RequestID) && checkpointRecordLabel(v.RootID) && checkpointOptionalLabel(v.ParentID) && checkpointOptionalLabel(v.ProposalID) && checkpointOptionalLabel(v.DecisionID) && checkpointOptionalLabel(v.WorkID) && (v.WorkID != "" || v.Kind == "replace" || v.Owner == "coordinator" && v.Kind == "request") && checkpointOneOf(v.Owner, "peer", "coordinator", "ownership") && checkpointOneOf(v.Kind, "request", "approve", "accept", "reject", "redirect", "revise", "update", "stop", "request_repair", "transaction", "replace") && checkpointOneOf(v.State, "pending", "applied", "approved", "decision_rejected", "rejected", "stale", "conflict", "validating", "repairing", "stopped", "completed", "accept", "reject", "redirect", "revise", "update", "stop", "request_repair", "repair", "revised", "repair_requested", "updated", "expired", "failed", "cancelled", "replace", "preparing", "committed") && checkpointRevisionValid(v.Expected) && checkpointRevisionValid(v.Resulting) && v.Deadline.valid() && v.RootDeadline.valid() && v.Error.valid() && v.Content.Category == "work_messages" && v.Reason.Category == "work_messages" && v.Guidance.Category == "work_messages" && checkpointOneOf(v.RetryContent, "omitted_requires_reconciliation", "retained_requires_rebind") && uint64(len(v.Recipients)) <= l.MaxRecords && uint64(len(v.EffectIDs)) <= l.MaxRecords
+		valid = checkpointOwnerCounts(v.Attempt) && checkpointRecordLabel(v.RequestID) && checkpointRecordLabel(v.RootID) && checkpointOptionalLabel(v.ParentID) && checkpointOptionalLabel(v.ProposalID) && checkpointOptionalLabel(v.DecisionID) && checkpointOptionalLabel(v.WorkID) && (v.WorkID != "" || v.Kind == "replace" || v.Owner == "coordinator" && v.Kind == "request") && checkpointOneOf(v.Owner, "peer", "coordinator", "ownership") && checkpointOneOf(v.Kind, "request", "approve", "accept", "reject", "redirect", "revise", "update", "stop", "request_repair", "transaction", "replace") && checkpointOneOf(v.State, "pending", "applied", "approved", "decision_rejected", "rejected", "stale", "conflict", "validating", "repairing", "stopped", "completed", "accept", "reject", "redirect", "revise", "update", "stop", "request_repair", "repair", "revised", "repair_requested", "updated", "expired", "failed", "cancelled", "replace", "preparing", "committed") && checkpointRevisionValid(v.Expected) && checkpointRevisionValid(v.Resulting) && v.Deadline.valid() && v.RootDeadline.valid() && v.Error.valid() && v.Content.Category == "work_messages" && v.Reason.Category == "work_messages" && v.Guidance.Category == "work_messages" && checkpointOneOf(v.RetryContent, "omitted_requires_reconciliation", "retained_requires_rebind") && uint64(len(v.Recipients)) <= l.MaxRecords && uint64(len(v.EffectIDs)) <= l.MaxRecords
 		switch v.Owner {
 		case "peer":
 			valid = valid && checkpointOneOf(v.Kind, "request", "approve", "reject", "redirect")
@@ -237,7 +236,7 @@ func checkpointValidateStateRecord(r checkpointStateRecord, c checkpointContentC
 		valid = checkpointRecordLabel(r.Group.Name) && checkpointLabelsAnyOrder(r.Group.Participants, l.MaxRecords)
 	case "grant":
 		v := r.Grant
-		valid = checkpointRecordLabel(v.RequestID) && checkpointRecordLabel(v.Participant) && checkpointRecordLabel(v.AgentID) && checkpointRecordLabel(v.WorkID) && checkpointOneOf(v.Kind, "operation", "host_access", "self_update") && checkpointOneOf(v.State, "requested", "approved", "denied", "active", "revoked", "expired", "consumed") && checkpointOptionalLabel(v.Operation) && checkpointOptionalLabel(v.Resource) && checkpointLabelsAnyOrder(v.Actions, l.MaxRecords) && checkpointLabelsAnyOrder(v.Keys, l.MaxRecords) && v.ExpiresAt.valid() && v.NeedsRebind
+		valid = checkpointOwnerCounts(v.Remaining) && checkpointRecordLabel(v.RequestID) && checkpointRecordLabel(v.Participant) && checkpointRecordLabel(v.AgentID) && checkpointRecordLabel(v.WorkID) && checkpointOneOf(v.Kind, "operation", "host_access", "self_update") && checkpointOneOf(v.State, "requested", "approved", "denied", "active", "revoked", "expired", "consumed") && checkpointOptionalLabel(v.Operation) && checkpointOptionalLabel(v.Resource) && checkpointLabelsAnyOrder(v.Actions, l.MaxRecords) && checkpointLabelsAnyOrder(v.Keys, l.MaxRecords) && v.ExpiresAt.valid() && v.NeedsRebind
 	case "report":
 		v := r.Report
 		valid = checkpointRecordLabel(v.WorkID) && v.Revision > 0 && checkpointOneOf(v.Kind, "progress", "change", "completion") && v.Content.Category == "reports" && checkpointOptionalLabel(v.AssignmentID) && checkpointOptionalLabel(v.AgentID) && checkpointOptionalLabel(v.Participant) && checkpointOptionalLabel(v.TaskID)
@@ -345,7 +344,7 @@ func checkpointValidateMoney(v checkpointMoneyRecord, max uint64) bool {
 	}
 	seen := make(map[string]bool)
 	for _, m := range v.Models {
-		valid = valid && checkpointRecordLabel(m.Model) && !seen[m.Model] && checkpointCounterValid(m.Input) && checkpointCounterValid(m.CacheRead) && checkpointCounterValid(m.CacheWrite) && checkpointCounterValid(m.Output) && checkpointCounterValid(m.WebSearchRequests)
+		valid = valid && checkpointOptionalLabel(m.Model) && !seen[m.Model] && checkpointCounterValid(m.Input) && checkpointCounterValid(m.CacheRead) && checkpointCounterValid(m.CacheWrite) && checkpointCounterValid(m.Output) && checkpointCounterValid(m.WebSearchRequests)
 		seen[m.Model] = true
 	}
 	return valid
@@ -375,14 +374,13 @@ func checkpointProjectSpending(s Spending, phase, coverage, ledger string) (chec
 		return checkpointMoneyRecord{}, checkpointFailure(errCheckpointLimit, "money_models", nil)
 	}
 	for _, m := range s.Models {
-		out.Models = append(out.Models, checkpointModelUsage{strings.Clone(m.Model), checkpointCopyAmount(m.Input), checkpointCopyAmount(m.CacheRead), checkpointCopyAmount(m.CacheWrite), checkpointCopyAmount(m.Output), checkpointCopyAmount(m.WebSearchRequests)})
+		out.Models = append(out.Models, checkpointModelUsage{m.Model, checkpointCopyAmount(m.Input), checkpointCopyAmount(m.CacheRead), checkpointCopyAmount(m.CacheWrite), checkpointCopyAmount(m.Output), checkpointCopyAmount(m.WebSearchRequests)})
 	}
 	if !checkpointValidateMoney(out, 65536) {
 		return checkpointMoneyRecord{}, checkpointFailure(errCheckpointInvalid, "money_evidence", nil)
 	}
 	return out, nil
 }
-
 func checkpointProjectAssignment(c checkpointContentConfiguration, workID string, row WorkAssignmentSnapshot, content string) (checkpointAssignmentRecord, error) {
 	responsibility, err := checkpointProjectText(c, "work_messages", row.Responsibility, nil, row.Responsibility != "", true)
 	if err != nil {
@@ -464,7 +462,6 @@ func checkpointProjectCoordinatorResult(c checkpointContentConfiguration, reques
 	// the actual committed owner plan later; alias-only host input is insufficient.
 	return checkpointDecisionRecord{RequestID: row.RequestID, RootID: request.RootID, ParentID: request.ParentID, ProposalID: row.ProposalID, DecisionID: row.Decision.ID, WorkID: row.Decision.WorkID, Owner: "coordinator", Kind: row.Decision.Kind, State: row.State, Attempt: uint64(request.Attempt), Applied: row.Applied, Expected: checkpointProjectRevision(row.Decision.Revision), Deadline: deadline, RootDeadline: rootDeadline, Content: content, Reason: reason, Guidance: guidance, RetryContent: "omitted_requires_reconciliation", Error: safe}, nil
 }
-
 func checkpointProjectEffect(row WorkEffectRecord) checkpointEffectRecord {
 	return checkpointEffectRecord{WorkID: row.WorkID, AssignmentID: row.AssignmentID, Participant: row.Participant, AgentID: row.AgentID, TaskID: row.TaskID, Epoch: row.Epoch, Operation: row.Operation, Resource: row.Resource, Action: row.Action, State: row.State, Settled: row.Settled}
 }
@@ -478,7 +475,6 @@ func checkpointProjectGrant(row HostAccessGrant) (checkpointGrantRecord, error) 
 	}
 	return checkpointGrantRecord{RequestID: row.RequestID, Participant: row.Participant, AgentID: row.AgentID, WorkID: row.WorkID, Operation: row.Operation, Resource: row.Resource, Actions: append([]string(nil), row.Actions...), Kind: "host_access", State: row.State, ExpiresAt: expires, NeedsRebind: true}, nil
 }
-
 func checkpointValidateAllowance(v checkpointAllowanceRecord) bool {
 	if !checkpointRecordLabel(v.RunID) || !checkpointOneOf(v.Scope, "run", "configured_name") || !checkpointOneOf(v.Valuation, "estimated", "reported") || !checkpointOneOf(v.UnknownCost, "deny", "reserve") || v.Scope == "run" && v.Agent != "" || v.Scope == "configured_name" && !checkpointRecordLabel(v.Agent) {
 		return false
@@ -503,7 +499,6 @@ func checkpointProjectAllowance(runID, name, scope string, row SpendingAllowance
 	}
 	return out, nil
 }
-
 func checkpointValidateReplacement(v checkpointReplacementRecord, l checkpointReadLimits) bool {
 	if !checkpointRecordLabel(v.RequestID) || !checkpointRecordLabel(v.OriginalRequestID) || !checkpointOptionalLabel(v.DecisionID) || !checkpointRecordLabel(v.Participant) || !checkpointRecordLabel(v.SourceAgentID) || !checkpointOptionalLabel(v.CandidateAgentID) || !checkpointRevisionValid(v.Revision) || !v.Deadline.valid() || !checkpointOneOf(v.State, "pending", "preparing", "committed", "rejected", "expired", "cancelled") || v.Applied != (v.State == "committed") || v.Validated && !v.FactoryReturned || v.Applied && (!v.Validated || v.CandidateAgentID == "" || v.DecisionID == "") || !v.Error.valid() || !v.FactoryError.valid() || v.Reason.Category != "work_messages" || v.Material.Category != "handoff" || uint64(len(v.Assignments)) > l.MaxRecords || !checkpointLabelsAnyOrder(v.Operations, l.MaxRecords) {
 		return false
