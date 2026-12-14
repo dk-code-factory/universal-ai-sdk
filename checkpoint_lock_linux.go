@@ -46,6 +46,12 @@ func checkpointLockStat(f *os.File, directory, private bool) (checkpointLockID, 
 		private && (directory && info.Mode().Perm() != 0700 || !directory && info.Mode().Perm() != 0600) {
 		return checkpointLockID{}, checkpointFailure(errCheckpointConflict, "writer_lock_ownership", nil)
 	}
+	var fs syscall.Statfs_t
+	fsErr := syscall.Fstatfs(int(f.Fd()), &fs)
+	runtime.KeepAlive(f)
+	if fsErr != nil || !checkpointLocalFilesystem(uint64(fs.Type)) {
+		return checkpointLockID{}, checkpointFailure(errCheckpointUnsupported, "file_filesystem", nil)
+	}
 	return checkpointLockID{uint64(st.Dev), st.Ino}, nil
 }
 func checkpointLockFlags(f *os.File) (uint32, error) {
@@ -64,14 +70,20 @@ func checkpointLockFlags(f *os.File) (uint32, error) {
 	}
 	return flags, nil
 }
+func checkpointLocalFilesystem(kind uint64) bool {
+	// Linux filesystem magic values are 32 bits, even when signed long is wider.
+	switch uint32(kind) {
+	case 0xef53, 0x58465342, 0x9123683e, 0x794c7630: // ext, XFS, Btrfs, overlay
+		return true
+	}
+	return false
+}
 func checkpointLockPolicy(parent, directory *os.File, flags func(*os.File) (uint32, error)) error {
 	var a, b syscall.Statfs_t
 	if syscall.Fstatfs(int(parent.Fd()), &a) != nil || syscall.Fstatfs(int(directory.Fd()), &b) != nil {
 		return checkpointFailure(errCheckpointUnsupported, "writer_lock_filesystem", nil)
 	}
-	switch uint32(a.Type) {
-	case 0xef53, 0x58465342, 0x9123683e, 0x794c7630: // ext, XFS, Btrfs, overlay
-	default:
+	if !checkpointLocalFilesystem(uint64(a.Type)) {
 		return checkpointFailure(errCheckpointUnsupported, "writer_lock_filesystem", nil)
 	}
 	p, e := flags(parent)

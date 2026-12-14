@@ -522,9 +522,9 @@ func TestCoordinatorRepairNativeBoundaryAndLineage(t *testing.T) {
 	if len(snap.Coordinator.Records) != 2 || snap.Coordinator.Records[0].Guidance != guidance.Guidance || snap.Coordinator.Records[0].State != "revised" || !reflect.DeepEqual(snap.Work[0].Outcome, &original) {
 		t.Fatal(snap)
 	}
-	if len(f.agents[0].Results()) != 2 || len(f.agents[1].Results()) != 1 {
-		t.Fatal("native repair accounting bypassed ordinary tasks")
-	}
+	collabEventually(t, func() bool {
+		return len(f.agents[0].Results()) == 2 && len(f.agents[1].Results()) == 1
+	})
 }
 func TestCoordinatorRepairToolBoundaryLimitsAndTimeout(t *testing.T) {
 	t.Parallel()

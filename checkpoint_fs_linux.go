@@ -1,0 +1,401 @@
+//go:build linux
+
+package agents
+
+import (
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+)
+
+// Operations are serialized by their owner. Advisory lifetime locks coordinate
+// SDK writers; they cannot exclude a hostile process replacing directory entries
+// between checks and syscalls. No operation claims checkpoint durability itself.
+type checkpointLinuxFiles struct {
+	directory    *os.File
+	lock         checkpointWriterLock
+	path, target string
+	directoryID  checkpointFileIdentity
+	temporary    *checkpointLinuxTemp // at most one owned, unpublished file
+	closed       bool
+	closeErr     error
+}
+type checkpointLinuxTemp struct {
+	*os.File
+	leaf   string
+	id     checkpointFileIdentity
+	anchor *os.File // pins the inode even after the writable descriptor closes
+}
+
+func (t *checkpointLinuxTemp) name() string { return t.leaf }
+func checkpointIdentity(info os.FileInfo) (checkpointFileIdentity, bool) {
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return checkpointFileIdentity{}, false
+	}
+	return checkpointFileIdentity{device: uint64(stat.Dev), inode: stat.Ino}, true
+}
+func checkpointPrivateRegular(file *os.File) (checkpointFileIdentity, error) {
+	id, err := checkpointLockStat(file, false, true)
+	return checkpointFileIdentity{device: id.device, inode: id.inode}, err
+}
+func checkpointOpenDirectory(path string) (*os.File, error) {
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
+		return nil, checkpointFailure(errCheckpointInvalid, "directory_path", nil)
+	}
+	fd, err := syscall.Open("/", syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, checkpointFailure(errCheckpointIO, "directory_open", nil)
+	}
+	for _, part := range strings.Split(strings.TrimPrefix(path, "/"), "/") {
+		if part == "" {
+			continue
+		}
+		next, e := syscall.Openat(fd, part, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+		_ = syscall.Close(fd)
+		if e != nil {
+			return nil, checkpointFailure(errCheckpointConflict, "directory_identity", nil)
+		}
+		fd = next
+	}
+	return os.NewFile(uintptr(fd), "checkpoint-directory"), nil
+}
+
+// O_PATH (Linux asm-generic/fcntl.h) opens metadata without opening a device or
+// FIFO for I/O. The frozen syscall package omits its constant on some arches.
+func checkpointPathMetadata(dir *os.File, name string) (*os.File, bool, checkpointFileIdentity, error) {
+	const pathOnly = 010000000
+	fd, err := syscall.Openat(int(dir.Fd()), name, pathOnly|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+	if errors.Is(err, syscall.ENOENT) {
+		return nil, false, checkpointFileIdentity{}, nil
+	}
+	if err != nil {
+		kind := errCheckpointConflict
+		if errors.Is(err, syscall.EINVAL) || errors.Is(err, syscall.ENOSYS) {
+			kind = errCheckpointUnsupported
+		}
+		return nil, false, checkpointFileIdentity{}, checkpointFailure(kind, "file_metadata", nil)
+	}
+	file := os.NewFile(uintptr(fd), "checkpoint-metadata")
+	id, err := checkpointIdentityFromFile(file)
+	if err != nil {
+		_ = file.Close()
+		return nil, true, id, err
+	}
+	return file, true, id, nil
+}
+func checkpointMetadata(dir *os.File, name string) (*os.File, bool, checkpointFileIdentity, error) {
+	file, exists, id, err := checkpointPathMetadata(dir, name)
+	if err != nil || !exists {
+		return nil, exists, id, err
+	}
+	if _, err = checkpointPrivateRegular(file); err != nil {
+		_ = file.Close()
+		return nil, true, id, err
+	}
+	return file, true, id, nil
+}
+func checkpointOpenRegular(dir *os.File, name string, flags int) (*os.File, bool, checkpointFileIdentity, error) {
+	meta, exists, id, err := checkpointMetadata(dir, name)
+	if err != nil || !exists {
+		return nil, exists, id, err
+	}
+	defer meta.Close()
+	fd, err := syscall.Openat(int(dir.Fd()), name, flags|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, true, id, checkpointFailure(errCheckpointConflict, "target_open", nil)
+	}
+	file := os.NewFile(uintptr(fd), "checkpoint-file")
+	current, err := checkpointPrivateRegular(file)
+	if err != nil || current != id {
+		_ = file.Close()
+		return nil, true, id, checkpointFailure(errCheckpointConflict, "target_identity", nil)
+	}
+	return file, true, id, nil
+}
+func openCheckpointFileOperations(path string) (checkpointFileOperations, error) {
+	if path == "" || filepath.Clean(path) != path || strings.ContainsRune(path, 0) {
+		return nil, checkpointFailure(errCheckpointInvalid, "target_path", nil)
+	}
+	for _, part := range strings.Split(path, string(filepath.Separator)) {
+		if part == "." || part == ".." {
+			return nil, checkpointFailure(errCheckpointInvalid, "target_path", nil)
+		}
+	}
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return nil, checkpointFailure(errCheckpointInvalid, "target_path", nil)
+	}
+	target := filepath.Base(absolute)
+	if target == string(filepath.Separator) || len(target) > 255 {
+		return nil, checkpointFailure(errCheckpointInvalid, "target_name", nil)
+	}
+	// Reserve a wider ASCII skeleton, including casefold and ignorable aliases.
+	namespace := strings.Map(func(r rune) rune {
+		if r == 'ſ' {
+			return 's'
+		}
+		if r > 127 {
+			return -1
+		}
+		return r
+	}, strings.ToLower(target))
+	if strings.HasPrefix(namespace, ".universal-checkpoint-") {
+		return nil, checkpointFailure(errCheckpointInvalid, "target_name", nil)
+	}
+	parent := filepath.Dir(absolute)
+	dir, err := checkpointOpenDirectory(parent)
+	if err != nil {
+		return nil, err
+	}
+	failed := true
+	defer func() {
+		if failed {
+			_ = dir.Close()
+		}
+	}()
+	info, err := dir.Stat()
+	if err != nil {
+		return nil, checkpointFailure(errCheckpointIO, "directory_stat", nil)
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || stat.Uid != uint32(os.Geteuid()) || info.Mode().Perm()&0022 != 0 {
+		return nil, checkpointFailure(errCheckpointConflict, "directory_ownership_or_permissions", nil)
+	}
+	if err = dir.Sync(); err != nil {
+		return nil, checkpointFailure(errCheckpointUnsupported, "directory_sync", nil)
+	}
+	lock, err := openCheckpointWriterLock(dir, target)
+	if err != nil {
+		return nil, err
+	}
+	dirID, _ := checkpointIdentity(info)
+	f := &checkpointLinuxFiles{directory: dir, lock: lock, path: parent, target: target, directoryID: dirID}
+	err = f.checkIdentity()
+	if err != nil {
+		_ = f.close()
+		return nil, err
+	}
+	failed = false
+	return f, nil
+}
+func (f *checkpointLinuxFiles) readTarget(max int64) ([]byte, bool, checkpointFileIdentity, error) {
+	if max <= 0 || max > 1<<30 {
+		return nil, false, checkpointFileIdentity{}, checkpointFailure(errCheckpointInvalid, "target_bytes", nil)
+	}
+	if err := f.checkIdentity(); err != nil {
+		return nil, false, checkpointFileIdentity{}, err
+	}
+	file, exists, id, err := checkpointOpenRegular(f.directory, f.target, syscall.O_RDONLY)
+	if err != nil || !exists {
+		return nil, exists, id, err
+	}
+	b, readErr := io.ReadAll(io.LimitReader(file, max+1))
+	if closeErr := file.Close(); readErr != nil || closeErr != nil {
+		return nil, true, id, checkpointFailure(errCheckpointIO, "target_read_or_close", nil)
+	}
+	if int64(len(b)) > max {
+		return nil, true, id, checkpointFailure(errCheckpointLimit, "target_bytes", nil)
+	}
+	return b, true, id, nil
+}
+func (f *checkpointLinuxFiles) createTemp() (checkpointTemporary, error) {
+	if err := f.checkIdentity(); err != nil {
+		return nil, err
+	}
+	if f.temporary != nil {
+		return nil, checkpointFailure(errCheckpointBusy, "temporary_owned", nil)
+	}
+	suffix, err := checkpointRandomSuffix()
+	if err != nil {
+		return nil, err
+	}
+	name := ".universal-checkpoint-tmp-" + suffix
+	fd, err := syscall.Openat(int(f.directory.Fd()), name, syscall.O_CREAT|syscall.O_EXCL|syscall.O_WRONLY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0600)
+	if err != nil {
+		return nil, checkpointFailure(errCheckpointIO, "temporary_open", nil)
+	}
+	file := os.NewFile(uintptr(fd), "checkpoint-temporary")
+	id, statErr := checkpointIdentityFromFile(file)
+	f.temporary = &checkpointLinuxTemp{File: file, leaf: name, id: id}
+	if err = file.Chmod(0600); err == nil {
+		_, err = checkpointPrivateRegular(file)
+	}
+	if statErr == nil && err == nil {
+		anchor, exists, current, anchorErr := checkpointPathMetadata(f.directory, name)
+		if anchorErr != nil || !exists || current != id {
+			if anchor != nil {
+				_ = anchor.Close()
+			}
+			err = checkpointFailure(errCheckpointConflict, "temporary_identity", nil)
+		} else {
+			f.temporary.anchor = anchor
+		}
+	}
+	if statErr != nil || err != nil {
+		// Failed cleanup retains the slot: uncertainty never authorizes another
+		// file or removal of a replacement. Metadata does not require mode0600.
+		_ = f.removeTemp(name)
+		_ = file.Close()
+		return nil, checkpointFailure(errCheckpointIO, "temporary_permissions", nil)
+	}
+	return f.temporary, nil
+}
+func checkpointIdentityFromFile(file *os.File) (checkpointFileIdentity, error) {
+	info, err := file.Stat()
+	if err == nil {
+		if id, ok := checkpointIdentity(info); ok {
+			return id, nil
+		}
+	}
+	return checkpointFileIdentity{}, checkpointFailure(errCheckpointIO, "file_identity", nil)
+}
+func (f *checkpointLinuxFiles) verifyTarget(exists bool, id checkpointFileIdentity) error {
+	if err := f.checkIdentity(); err != nil {
+		return err
+	}
+	file, present, current, err := checkpointMetadata(f.directory, f.target)
+	if file != nil {
+		_ = file.Close()
+	}
+	if err != nil {
+		return err
+	}
+	if present != exists || present && current != id {
+		return checkpointFailure(errCheckpointConflict, "target_identity", nil)
+	}
+	return nil
+}
+func (f *checkpointLinuxFiles) ownedTemp(name string) (bool, error) {
+	if f.temporary == nil || name != f.temporary.leaf {
+		return false, checkpointFailure(errCheckpointInvalid, "temporary_owner", nil)
+	}
+	file, exists, id, err := checkpointPathMetadata(f.directory, name)
+	if file != nil {
+		_ = file.Close()
+	}
+	if err == nil && exists && id != f.temporary.id {
+		err = checkpointFailure(errCheckpointConflict, "temporary_identity", nil)
+	}
+	return exists, err
+}
+func (f *checkpointLinuxFiles) releaseTemp() error {
+	if f.temporary == nil {
+		return nil
+	}
+	writerErr := f.temporary.Close()
+	var anchorErr error
+	if f.temporary.anchor != nil {
+		anchorErr = f.temporary.anchor.Close()
+	}
+	f.temporary = nil
+	if writerErr != nil && !errors.Is(writerErr, os.ErrClosed) || anchorErr != nil {
+		return checkpointFailure(errCheckpointIO, "temporary_close", nil)
+	}
+	return nil
+}
+func (f *checkpointLinuxFiles) rename(name string) error {
+	if err := f.checkIdentity(); err != nil {
+		return err
+	}
+	exists, err := f.ownedTemp(name)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return checkpointFailure(errCheckpointConflict, "temporary_missing", nil)
+	}
+	for _, leaf := range []string{name, f.target} {
+		meta, _, _, err := checkpointMetadata(f.directory, leaf)
+		if meta != nil {
+			_ = meta.Close()
+		}
+		if err != nil {
+			return err
+		}
+	}
+	if err = syscall.Renameat(int(f.directory.Fd()), name, int(f.directory.Fd()), f.target); err != nil {
+		return checkpointFailure(errCheckpointIO, "target_rename", nil)
+	}
+	return f.releaseTemp()
+}
+func (f *checkpointLinuxFiles) syncTarget(id checkpointFileIdentity) error {
+	if err := f.checkIdentity(); err != nil {
+		return err
+	}
+	file, exists, current, err := checkpointOpenRegular(f.directory, f.target, syscall.O_RDONLY)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return checkpointFailure(errCheckpointConflict, "target_missing", nil)
+	}
+	if current != id {
+		_ = file.Close()
+		return checkpointFailure(errCheckpointConflict, "target_identity", nil)
+	}
+	err = file.Sync()
+	closeErr := file.Close()
+	if err != nil || closeErr != nil {
+		return checkpointFailure(errCheckpointIO, "target_sync", nil)
+	}
+	return nil
+}
+func (f *checkpointLinuxFiles) syncDirectory() error {
+	if err := f.checkIdentity(); err != nil {
+		return err
+	}
+	if err := f.directory.Sync(); err != nil {
+		return checkpointFailure(errCheckpointIO, "directory_sync", nil)
+	}
+	return nil
+}
+func (f *checkpointLinuxFiles) removeTemp(name string) error {
+	if err := f.checkIdentity(); err != nil {
+		return err
+	}
+	exists, err := f.ownedTemp(name)
+	if err != nil {
+		return err
+	}
+	if exists && syscall.Unlinkat(int(f.directory.Fd()), name) != nil {
+		return checkpointFailure(errCheckpointIO, "temporary_remove", nil)
+	}
+	return f.releaseTemp()
+}
+func (f *checkpointLinuxFiles) checkIdentity() error {
+	if f.closed {
+		return checkpointFailure(errCheckpointClosed, "file_operations", nil)
+	}
+	dir, err := checkpointOpenDirectory(f.path)
+	if err != nil {
+		return err
+	}
+	info, statErr := dir.Stat()
+	closeErr := dir.Close()
+	if statErr != nil || closeErr != nil {
+		return checkpointFailure(errCheckpointIO, "directory_identity", nil)
+	}
+	id, ok := checkpointIdentity(info)
+	stat, valid := info.Sys().(*syscall.Stat_t)
+	if !ok || id != f.directoryID || !valid || stat.Uid != uint32(os.Geteuid()) || info.Mode().Perm()&0022 != 0 {
+		return checkpointFailure(errCheckpointConflict, "directory_identity", nil)
+	}
+	return f.lock.check()
+}
+func (f *checkpointLinuxFiles) close() error {
+	if f.closed {
+		return f.closeErr
+	}
+	temporaryErr := f.releaseTemp()
+	lockErr := f.lock.close()
+	directoryErr := f.directory.Close()
+	f.closed = true
+	if temporaryErr != nil || lockErr != nil || directoryErr != nil {
+		f.closeErr = checkpointFailure(errCheckpointIO, "store_close", nil)
+	}
+	return f.closeErr
+}

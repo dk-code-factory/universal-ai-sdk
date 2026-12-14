@@ -173,10 +173,15 @@ func conformanceSupervisor(t *testing.T, factory conformanceFactory) {
 				t.Fatal(e)
 			}
 			conformanceAdmit(t, f, conformanceBaseWork(factory, "suggestion", "a"))
-			var source conformanceTurn
+			var source, call conformanceTurn
+			remaining := conformanceInitialCount(factory)
 			if concurrency == 1 {
-				for i := 0; i < conformanceInitialCount(factory); i++ {
+				for remaining > 0 {
 					turn := conformanceReceive(t, f.ctx, f.turns)
+					if turn.call.Participant == "coordinator" {
+						call = turn
+						break
+					}
 					if turn.call.Participant == "a" {
 						source = turn
 						_, e := conformancePropose(t, f, source, "request", "review")
@@ -188,8 +193,13 @@ func conformanceSupervisor(t *testing.T, factory conformanceFactory) {
 						t.Fatal("initial pair", turn.call)
 					}
 					conformanceNative(t, f, turn)
+					remaining--
 				}
-				conformanceNativeSettled(t, f, "suggestion", conformanceAliases(factory, "a")...)
+				settled := conformanceAliases(factory, "a")
+				if remaining > 0 {
+					settled = settled[:1]
+				}
+				conformanceNativeSettled(t, f, "suggestion", settled...)
 			} else {
 				initial := conformanceTurns(t, f, "suggestion", conformanceAliases(factory, "a")...)
 				source = initial["a"]
@@ -202,7 +212,9 @@ func conformanceSupervisor(t *testing.T, factory conformanceFactory) {
 					t.Fatal(e)
 				}
 			}
-			call := conformanceReceive(t, f.ctx, f.turns)
+			if call.call.TaskID == "" {
+				call = conformanceReceive(t, f.ctx, f.turns)
+			}
 			if call.call.Participant != "coordinator" || call.call.WorkID != "suggestion" {
 				t.Fatal("supervisor attribution", call.call)
 			}
@@ -228,6 +240,11 @@ func conformanceSupervisor(t *testing.T, factory conformanceFactory) {
 				if !errors.Is(result.Status.Err, agents.ErrWorkStatusStale) {
 					t.Fatal("old supervisor revision was not rejected", result)
 				}
+				// The supervisor may win the sole slot before the queued companion.
+				if remaining > 0 {
+					conformanceNative(t, f, conformanceTurns(t, f, "suggestion", "b")["b"])
+				}
+				conformanceNativeSettled(t, f, "suggestion", conformanceAliases(factory, "a")...)
 			} else {
 				policy := conformanceStatusResult(t, f)
 				if policy.State != "unchanged" || policy.Err != nil {
