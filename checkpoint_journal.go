@@ -266,6 +266,9 @@ func (j *checkpointJournal) stage(id string, record checkpointJournalRecord) (*c
 	if err := checkpointValidateCallback(record, previous, options.Content, checkpointReadLimits{MaxBytes: int64(options.MaxBytes), MaxRecords: options.MaxEntries}, options.MaxRecordHistory); err != nil {
 		return nil, err
 	}
+	if err := checkpointValidateCoordinator(record, previous, checkpointReadLimits{MaxRecords: options.MaxHistory}, options.MaxRecordHistory); err != nil {
+		return nil, err
+	}
 	record.After, err = checkpointJournalNext(before, record.Mutation)
 	if err != nil {
 		return nil, err
@@ -277,6 +280,9 @@ func (j *checkpointJournal) stage(id string, record checkpointJournalRecord) (*c
 	x, err := checkpointBuildIdentityIndex(rows, options.Content, l)
 	if err != nil {
 		return nil, err
+	}
+	if !checkpointCoordinatorGraph(record.Coordinator, x, previous) {
+		return nil, checkpointFailure(errCheckpointInvalid, "coordinator_identity", nil)
 	}
 	for _, ref := range record.References {
 		if !x.reference(ref) {
@@ -302,6 +308,15 @@ func (j *checkpointJournal) stage(id string, record checkpointJournalRecord) (*c
 		return nil, checkpointFailure(errCheckpointLimit, "journal_record_bytes", nil)
 	}
 	cost := checkpointJournalBudget{Entries: 1, Bytes: uint64(len(raw)), History: uint64(len(record.Changes))}
+	if (record.Coordinator != nil) != checkpointOneOf(reservation.Kind, "coordinator_request", "coordinator_validator") || record.Coordinator != nil && reservation.Kind != record.Kind {
+		return nil, checkpointFailure(errCheckpointInvalid, "coordinator_reservation", nil)
+	}
+	if record.Coordinator != nil {
+		cost.History++
+		if record.Coordinator.Physical != nil {
+			cost.Physical++
+		}
+	}
 	if (record.Callback != nil) != (reservation.Kind == "callback") {
 		return nil, checkpointFailure(errCheckpointInvalid, "callback_reservation", nil)
 	}
@@ -310,7 +325,7 @@ func (j *checkpointJournal) stage(id string, record checkpointJournalRecord) (*c
 		cost.Physical++
 	}
 	validation := cost.Bytes + x.validationBytes
-	if record.Native != nil || record.Callback != nil {
+	if record.Native != nil || record.Callback != nil || record.Coordinator != nil {
 		validation += historyBytes
 	}
 	for _, row := range result {

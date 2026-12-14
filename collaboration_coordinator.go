@@ -182,6 +182,7 @@ type CoordinatorSnapshot struct {
 }
 
 type coordinatorRecord struct {
+	checkpoint         *checkpointCoordinatorObserver
 	row                CoordinatorRecord
 	route              *peerRoute
 	root               *coordinatorRecord
@@ -436,6 +437,10 @@ func (h *Collaboration) coordinatorProposalLocked(route *peerRoute, effects Coor
 		r.row.Request.Proposal.ReviewRevise = copyRecipeReference(ref)
 		req = copyCoordinatorRequest(r.row.Request)
 	}
+	if err := h.checkpointCoordinatorAdmitLocked(r); err != nil {
+		h.checkpointFailLocked(err)
+		return err
+	}
 	c.records = append(c.records, r)
 	c.byID[req.ID] = r
 	c.byProposal[req.Proposal.ProposalID] = r
@@ -470,6 +475,7 @@ func (h *Collaboration) coordinatorRouteFinishedLocked(route *peerRoute) {
 		r.row.State = route.row.State
 		r.row.Err = route.row.Err
 		h.coordinatorPublishLocked(CoordinatorResult{RequestID: r.row.Request.ID, ProposalID: route.row.Proposal.ProposalID, State: r.row.State, Err: r.row.Err})
+		h.checkpointCoordinatorStateLocked(r)
 	}
 }
 func (h *Collaboration) coordinatorPublishLocked(result CoordinatorResult) {
@@ -600,6 +606,13 @@ func (h *Collaboration) coordinatorDecision(input CoordinatorDecision) {
 		h.mu.Unlock()
 		return
 	}
+	observer, claimErr := h.checkpointValidatorClaimLocked(r, d)
+	if claimErr != nil {
+		h.checkpointFailLocked(claimErr)
+		h.coordinatorRecordDecisionLocked(r, d, claimErr)
+		h.mu.Unlock()
+		return
+	}
 	c.workers++
 	r.validating = true
 	c.inFlight[d.ID] = d
@@ -609,7 +622,33 @@ func (h *Collaboration) coordinatorDecision(input CoordinatorDecision) {
 	stop := context.AfterFunc(h.context, cancel)
 	h.mu.Unlock()
 	go func() {
-		err := validator(callbackCtx, req, copyCoordinatorDecision(d))
+		finished := false
+		defer func() {
+			if finished {
+				return
+			}
+			cancel()
+			stop()
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			_ = observer.validatorLocked("returned", checkpointClassifyError(ErrNativeFailure))
+			c.workers--
+			r.validating = false
+			delete(c.inFlight, d.ID)
+			h.coordinatorRecordDecisionLocked(r, d, ErrNativeFailure)
+			h.signal()
+		}()
+		h.mu.Lock()
+		entryErr := observer.validatorLocked("invoked", checkpointSafeError{Category: "none"})
+		h.mu.Unlock()
+		err := entryErr
+		if err == nil {
+			err = validator(callbackCtx, req, copyCoordinatorDecision(d))
+		}
+		safe := checkpointClassifyError(err)
+		h.mu.Lock()
+		_ = observer.validatorLocked("returned", safe)
+		h.mu.Unlock()
 		// User-defined error Is methods are callbacks too; classify outside locks.
 		overflow := errors.Is(err, ErrCollaborationOverflow)
 		projectedErr := classifyParticipantError(err)
@@ -618,6 +657,7 @@ func (h *Collaboration) coordinatorDecision(input CoordinatorDecision) {
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		c.workers--
+		finished = true
 		r.validating = false
 		delete(c.inFlight, d.ID)
 		if err == nil {
@@ -780,6 +820,7 @@ func (h *Collaboration) coordinatorTerminateLocked(r *coordinatorRecord, state s
 	h.coordinatorEndRequestLocked(r)
 	r.row.State = state
 	r.row.Err = err
+	h.checkpointCoordinatorStateLocked(r)
 	r.route.terminalState, r.route.terminalErr = state, err
 	r.route.cancel()
 	h.coordinatorPublishLocked(CoordinatorResult{RequestID: r.row.Request.ID, ProposalID: r.route.row.Proposal.ProposalID, State: state, Err: err})

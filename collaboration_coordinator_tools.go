@@ -111,6 +111,7 @@ func CollaborationCoordinatorOperation() CollaborationOperation {
 		}
 		h.coordinatorEndRequestLocked(parent)
 		parent.row.State = "revised"
+		h.checkpointCoordinatorStateLocked(parent)
 		parent.route.repairWaiting = false
 		if parent.route.remaining == 0 {
 			h.peerFinishLocked(parent.route, "revised", nil)

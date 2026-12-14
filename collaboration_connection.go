@@ -371,6 +371,7 @@ func executeReviewRevise(ctx context.Context, inv CollaborationInvocation, input
 	if args.Action == "repair" {
 		h.coordinatorEndRequestLocked(parent)
 		parent.row.State = "revised"
+		h.checkpointCoordinatorStateLocked(parent)
 		parent.route.repairWaiting = false
 		if parent.route.remaining == 0 {
 			h.peerFinishLocked(parent.route, "revised", nil)
@@ -440,6 +441,11 @@ func (h *Collaboration) installReviewRepairLocked(evidence, target *coordinatorR
 	req.Deadline = deadline
 	route := &peerRoute{row: PeerRoutingRecord{Kind: "guidance", RequestID: req.ID, Proposal: proposal, State: "repair"}, source: target.route.source, assignment: target.route.assignment, work: w, context: ctx, cancel: cancel, repairWaiting: true}
 	wait := &coordinatorRecord{row: CoordinatorRecord{Request: req, State: "repair", Guidance: d.Guidance}, route: route, parent: target, root: target.root, done: make(chan struct{})}
+	if err := h.checkpointCoordinatorAdmitLocked(wait); err != nil {
+		cancel()
+		h.checkpointFailLocked(err)
+		return
+	}
 	route.record = wait
 	h.peers.routes = append(h.peers.routes, route)
 	h.peers.pending++
@@ -484,6 +490,7 @@ func (h *Collaboration) recipeDecisionCheckLocked(r *coordinatorRecord, d Coordi
 func (h *Collaboration) recipeExhaustLocked(r *coordinatorRecord) {
 	r.row.State = "exhausted"
 	r.row.Err = ErrReviewReviseExhausted
+	h.checkpointCoordinatorStateLocked(r)
 	h.advanceRecipeLocked(r.route.work)
 	if h.options.Connection.ReviewRevise.Exhaustion == "cancel" {
 		h.assignedCancelLocked(r.route.work, ErrReviewReviseExhausted)
