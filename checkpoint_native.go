@@ -118,12 +118,7 @@ func checkpointValidateNative(r checkpointJournalRecord, previous []checkpointJo
 	if prior != nil {
 		before = prior.Physical
 		next := map[string]string{"intent": "submitting waited", "submitting": "accepted waited", "accepted": "queued", "queued": "running finalizing", "running": "invoked finalizing", "invoked": "returned", "returned": "finalizing", "finalizing": "accounted", "accounted": "waited"}
-		allowed = false
-		for _, x := range strings.Fields(next[prior.Phase]) {
-			if x == v.Phase {
-				allowed = true
-			}
-		}
+		allowed = checkpointOneOf(v.Phase, strings.Fields(next[prior.Phase])...)
 	}
 	if !v.Incomplete && (!allowed || prior == nil && v.Phase != "intent" || before.TaskID != "" && before.TaskID != p.TaskID || v.Phase == "accepted" && p.TaskID == "" || v.Phase == "finalizing" && checkpointOneOf(prior.Phase, "queued", "running") && p.Invoked) {
 		return fail()
@@ -137,6 +132,8 @@ func checkpointValidateNative(r checkpointJournalRecord, previous []checkpointJo
 		if v.Phase != "waited" || prior != nil && prior.Phase == "waited" || !p.Accepted && v.LedgerRecorded || before.Invoked != p.Invoked || before.Returned && before.Error != p.Error {
 			return fail()
 		}
+		// A missed return still carries the original physical owner's safe error.
+		before.Error = p.Error
 		if before.Accepted {
 			before = checkpointNativePhysical(before, "finalizing", "", before.Invoked, p.Error)
 			before = checkpointNativePhysical(before, "accounted", "", before.Invoked, p.Error)
