@@ -998,6 +998,10 @@ func (h *Collaboration) ApplyWorkTransaction(ctx context.Context, input WorkTran
 		return WorkTransactionResult{}, err
 	}
 	h.mu.Lock()
+	if h.prepared {
+		h.mu.Unlock()
+		return WorkTransactionResult{}, ErrClosed
+	}
 	s := h.ownership
 	h.mu.Unlock()
 	if s == nil {

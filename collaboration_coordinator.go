@@ -760,7 +760,7 @@ func (h *Collaboration) InvalidateCoordinatorPolicy() error {
 	if h.coordinator == nil {
 		return ErrUnsupportedFeature
 	}
-	if h.finished || h.context.Err() != nil {
+	if h.prepared || h.finished || h.context.Err() != nil {
 		return ErrClosed
 	}
 	if h.coordinator.revision == ^uint64(0) {
