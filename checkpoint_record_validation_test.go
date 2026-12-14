@@ -10,9 +10,7 @@ import (
 )
 
 func checkpointValidationFixtures() []checkpointStateRecord {
-	w := checkpointContentValue{Category: "work_messages", State: "absent"}
-	r := checkpointContentValue{Category: "reports", State: "absent"}
-	e := checkpointSafeError{Category: "none"}
+	w, r, e := checkpointContentValue{Category: "work_messages", State: "absent"}, checkpointContentValue{Category: "reports", State: "absent"}, checkpointSafeError{Category: "none"}
 	return []checkpointStateRecord{
 		{Kind: "participant", Participant: &checkpointParticipantRecord{Participant: "alice", AgentID: "agent-a", Current: true}},
 		{Kind: "work", Work: &checkpointWorkRecord{WorkID: "work-a", Mode: "assigned", State: "pending", AdmissionSequence: 1, AdmissionRevision: 1, Publication: "not_ready", Goal: w, Error: e}},
@@ -90,8 +88,7 @@ func TestCheckpointValidationOwnerEnums(t *testing.T) {
 		r := checkpointFixture("work")
 		r.Work.State = string(status)
 		if status.terminal() {
-			r.Work.TerminalID = "terminal-a"
-			r.Work.TerminalRevision = 1
+			r.Work.TerminalID, r.Work.TerminalRevision = "terminal-a", 1
 		}
 		checkpointCheck(t, r, true)
 		s := checkpointFixture("status")
@@ -102,9 +99,7 @@ func TestCheckpointValidationOwnerEnums(t *testing.T) {
 		r := checkpointFixture("genesis")
 		r.Genesis.DeliveryConfigured = true
 		r.Genesis.DeliveryMode = string(mode)
-		r.Genesis.MaxActive = 1
-		r.Genesis.MaxIntents = 1
-		r.Genesis.MaxIntentBytes = 100
+		r.Genesis.MaxActive, r.Genesis.MaxIntents, r.Genesis.MaxIntentBytes = 1, 1, 100
 		checkpointCheck(t, r, true)
 	}
 	for _, provider := range []Provider{Claude, Codex, Antigravity} {
@@ -134,11 +129,6 @@ func TestCheckpointValidationOwnerEnums(t *testing.T) {
 		if checkpointPipelineDependencyValid(d) != (state != PipelineSkipped) {
 			t.Fatal("acceptance state")
 		}
-	}
-	for _, kind := range []string{"progress", "change", "completion"} {
-		r := checkpointFixture("report")
-		r.Report.Kind = kind
-		checkpointCheck(t, r, true)
 	}
 	for _, bad := range []string{"status", "done", ""} {
 		r := checkpointFixture("report")
@@ -196,8 +186,7 @@ func TestCheckpointValidationMoneyEvidence(t *testing.T) {
 	}
 	p := checkpointFixture("physical")
 	checkpointCheck(t, p, true) // returned with unknown accounting is legitimate
-	p.Physical.Settled = true
-	p.Physical.Phase = "settled"
+	p.Physical.Settled, p.Physical.Phase = true, "settled"
 	checkpointCheck(t, p, false)
 	p.Physical.Accounting = "observed"
 	checkpointCheck(t, p, true)
@@ -232,6 +221,14 @@ func TestCheckpointValidationBoundsAndContent(t *testing.T) {
 		r := checkpointFixture("grant")
 		checkpointFixtureOwner(&r).FieldByName(field).SetZero()
 		checkpointCheck(t, r, false)
+	}
+	for _, remaining := range []uint64{0, 1} {
+		r := checkpointFixture("grant")
+		r.Grant.Kind, r.Grant.Remaining = "self_update", remaining
+		for _, state := range []string{"active", "exhausted"} {
+			r.Grant.State = state
+			checkpointCheck(t, r, (state == "active") == (remaining > 0))
+		}
 	}
 	r := checkpointFixture("group")
 	r.Group.Participants = []string{"same", "same"}
@@ -293,11 +290,12 @@ func TestCheckpointValidationOwnerProjections(t *testing.T) {
 	if projected.Candidates[0] != "alice" {
 		t.Fatal("aliased candidates")
 	}
-	report := WorkReport{ID: "report-a", Host: true, Proposal: WorkStatusProposal{WorkID: "work-a", Revision: 8, Kind: "completion", Content: "private"}}
+	report := WorkReport{ID: "report-a", Host: true, AssignmentID: "slot-a", AgentID: "agent-a", TaskID: "task-a", Epoch: 2, Proposal: WorkStatusProposal{WorkID: "work-a", Revision: 8, Kind: "completion", Content: "private"}}
 	rp, err := checkpointProjectReport(c, report)
 	if err != nil || rp.Revision != 8 || !rp.Host || rp.Kind != "completion" || rp.Content.State != "omitted" {
 		t.Fatal(rp, err)
 	}
+	checkpointCheck(t, checkpointStateRecord{Kind: "report", ID: "report-a", Version: 1, Report: &rp}, true)
 	fence := WorkExecutionFence{Revision: 5, WorkID: "work-a", AssignmentID: "slot-a", Epoch: 3, TaskIDs: []string{"task-a"}, EffectIDs: []string{"effect-a"}, PhysicalSettled: false, Reconciled: true, Outcome: "abandoned"}
 	fp, err := checkpointProjectFence(c, fence)
 	if err != nil || fp.OwnerRevision != 5 || fp.PhysicalSettled || !fp.Reconciled || fp.Outcome != "abandoned" {
@@ -375,42 +373,35 @@ func TestCheckpointValidationReplacementProjection(t *testing.T) {
 func TestCheckpointValidationRecordEnums(t *testing.T) {
 	// These spellings are taken from the producing owner contracts, independently
 	// of the validator's choice of implementation and closed-union declarations.
-	for _, tc := range []struct {
-		kind, field string
-		values      []string
-	}{
-		{"lifecycle", "Intake", []string{"open", "sealed", "closed"}},
-		{"participant", "Ancestry", []string{"", "recorded", "external"}},
-		{"work", "Mode", []string{"legacy", "assigned", "pipeline"}},
-		{"work", "Publication", []string{"pending", "published", "overflow", "not_ready"}},
-		{"proposal", "RetryContent", []string{"omitted_requires_reconciliation", "retained_requires_rebind"}},
-		{"delivery", "Purpose", []string{"", "repair"}},
-		{"grant", "Kind", []string{"operation", "host_access", "self_update"}},
-		{"grant", "State", []string{"requested", "approved", "denied", "active", "revoked", "expired", "consumed", "exhausted"}},
-		{"status", "State", []string{"pending", "committed", "unchanged", "rejected"}},
-		{"physical", "Kind", []string{"native", "delivery", "policy", "validator", "callback", "wrapped_effect", "ping", "handler", "accounting"}},
-		{"physical", "Owner", []string{"delivery", "ownership", "peer", "coordinator", "work", "liveness", "supervisor", "participant_policy", "controller", "accounting", "pipeline"}},
-		{"physical", "Phase", []string{"reserved", "pending", "accepted", "running", "returned", "finalizing", "settled", "rejected", "invalidated"}},
-		{"physical", "Accounting", []string{"not_applicable", "unknown", "pending", "observed"}},
-		{"physical", "Effects", []string{"not_started", "unknown", "unresolved", "settled"}},
-		{"physical", "Acceptance", []string{"not_accepted", "unknown", "accepted"}},
-		{"replacement", "State", []string{"pending", "preparing", "rejected", "expired", "cancelled"}},
-		{"profile", "Kind", []string{"room", "connection", "review_revise", "pipeline_input", "pipeline_output", "pipeline_acceptance", "pipeline_branch", "pipeline_join", "pipeline_seal", "pipeline_skipped", "pipeline_dispatch"}},
-		{"profile", "Phase", []string{"declared", "pending", "committed", "rejected", "sealed", "complete", "cancelled", "failed"}},
-		{"money", "Status", []string{"pending", "completed", "failed", "cancelled", "budget_denied"}},
-		{"money", "Phase", []string{"accepted", "running", "finalizing", "observed"}},
-		{"money", "LedgerPersistence", []string{"unknown", "memory_only", "confirmed", "failed"}},
+	for kind, fields := range map[string]map[string][]string{
+		"lifecycle":   {"Intake": {"open", "sealed", "closed"}},
+		"participant": {"Ancestry": {"", "recorded", "external"}},
+		"work":        {"Mode": {"legacy", "assigned", "pipeline"}, "Publication": {"pending", "published", "overflow", "not_ready"}},
+		"proposal":    {"RetryContent": {"omitted_requires_reconciliation", "retained_requires_rebind"}},
+		"delivery":    {"Purpose": {"", "repair"}},
+		"grant":       {"Kind": {"operation", "host_access", "self_update"}, "State": {"requested", "approved", "denied", "active", "revoked", "expired", "consumed", "exhausted"}},
+		"status":      {"State": {"pending", "committed", "unchanged", "rejected"}},
+		"physical":    {"Kind": {"native", "delivery", "policy", "validator", "callback", "wrapped_effect", "ping", "handler", "accounting"}, "Owner": {"delivery", "ownership", "peer", "coordinator", "work", "liveness", "supervisor", "participant_policy", "controller", "accounting", "pipeline"}, "Phase": {"reserved", "pending", "accepted", "running", "returned", "finalizing", "settled", "rejected", "invalidated"}, "Accounting": {"not_applicable", "unknown", "pending", "observed"}, "Effects": {"not_started", "unknown", "unresolved", "settled"}, "Acceptance": {"not_accepted", "unknown", "accepted"}},
+		"replacement": {"State": {"pending", "preparing", "rejected", "expired", "cancelled"}},
+		"profile":     {"Kind": {"room", "connection", "review_revise", "pipeline_input", "pipeline_output", "pipeline_acceptance", "pipeline_branch", "pipeline_join", "pipeline_seal", "pipeline_skipped", "pipeline_dispatch"}, "Phase": {"declared", "pending", "committed", "rejected", "sealed", "complete", "cancelled", "failed"}},
+		"money":       {"Status": {"pending", "completed", "failed", "cancelled", "budget_denied"}, "Phase": {"accepted", "running", "finalizing", "observed"}, "LedgerPersistence": {"unknown", "memory_only", "confirmed", "failed"}},
+		"report":      {"Kind": {"progress", "change", "completion"}},
 	} {
-		for _, value := range append(tc.values, "invented-value") {
-			r := checkpointFixture(tc.kind)
-			if tc.kind == "physical" && tc.field == "Acceptance" && value == "accepted" {
-				r.Physical.Accepted, r.Physical.TaskID = true, "task-a"
+		for field, values := range fields {
+			for _, value := range append(values, "invented-value") {
+				r := checkpointFixture(kind)
+				if kind == "physical" && field == "Acceptance" && value == "accepted" {
+					r.Physical.Accepted, r.Physical.TaskID = true, "task-a"
+				}
+				if kind == "grant" && value == "exhausted" {
+					r.Grant.Kind = "self_update"
+				}
+				checkpointFixtureOwner(&r).FieldByName(field).SetString(value)
+				if kind == "grant" && value == "self_update" {
+					r.Grant.Remaining = 1
+				}
+				checkpointCheck(t, r, value != "invented-value")
 			}
-			if tc.kind == "grant" && value == "exhausted" {
-				r.Grant.Kind = "self_update"
-			}
-			checkpointFixtureOwner(&r).FieldByName(tc.field).SetString(value)
-			checkpointCheck(t, r, value != "invented-value")
 		}
 	}
 	for _, owner := range []string{"peer", "coordinator", "ownership"} {
@@ -418,5 +409,27 @@ func TestCheckpointValidationRecordEnums(t *testing.T) {
 		r.Decision.Owner = owner
 		r.Decision.Kind = "transaction"
 		checkpointCheck(t, r, owner == "ownership")
+	}
+}
+
+func TestCheckpointValidationAllowanceOwners(t *testing.T) {
+	for _, available := range []float64{3, 10} {
+		r := checkpointFixture("allowance")
+		r.Allowance.KnownSpentUSD, r.Allowance.SpentUSD, r.Allowance.AvailableUSD = 7, USD(7), available
+		checkpointCheck(t, r, available == 3)
+	}
+	for _, limit := range []float64{0, .3, 1e12, math.MaxFloat64} {
+		for _, cost := range []float64{limit / 3, math.MaxFloat64} {
+			scope := spendingScope{config: SpendingLimit{LimitUSD: limit, ReservationUSD: 1, Valuation: EstimatedValuation, UnknownCost: ReserveUnknownCost}, limit: spendingAmount(limit)}
+			scope.known.Add(spendingAmount(cost), spendingAmount(cost))
+			scope.reserved.Set(spendingAmount(limit / 7))
+			scope.retained.Set(spendingAmount(limit / 11))
+			for _, unknown := range []int{0, 1} {
+				scope.unknown = unknown
+				if _, err := checkpointProjectAllowance("run", "", "run", *scope.snapshot()); err != nil {
+					t.Fatal(limit, cost, unknown, err)
+				}
+			}
+		}
 	}
 }

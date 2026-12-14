@@ -90,52 +90,32 @@ func checkpointLabelsAnyOrder(ids []string, max uint64) bool {
 	}
 	return true
 }
+
+// The caller has already validated the closed variant; keep content in owner order.
 func checkpointStateContents(r checkpointStateRecord) []checkpointContentValue {
-	switch r.Kind {
-	case "replacement":
-		if r.Replacement != nil {
-			return []checkpointContentValue{r.Replacement.Reason, r.Replacement.Material}
-		}
-	case "work":
-		if r.Work != nil {
-			return []checkpointContentValue{r.Work.Goal}
-		}
-	case "assignment":
-		if r.Assignment != nil {
-			return []checkpointContentValue{r.Assignment.Responsibility, r.Assignment.Content}
-		}
-	case "proposal":
-		if r.Proposal != nil {
-			return []checkpointContentValue{r.Proposal.Content}
-		}
-	case "decision":
-		if r.Decision != nil {
-			return []checkpointContentValue{r.Decision.Content, r.Decision.Reason, r.Decision.Guidance}
-		}
-	case "delivery":
-		if r.Delivery != nil {
-			return []checkpointContentValue{r.Delivery.Content}
-		}
-	case "metadata":
-		if r.Metadata != nil {
-			return []checkpointContentValue{r.Metadata.Values}
-		}
-	case "report":
-		if r.Report != nil {
-			return []checkpointContentValue{r.Report.Content}
-		}
-	case "status":
-		if r.Status != nil {
-			return []checkpointContentValue{r.Status.Reason}
-		}
-	case "fence":
-		if r.Fence != nil {
-			return []checkpointContentValue{r.Fence.Reason}
-		}
-	case "profile":
-		if r.Profile != nil {
-			return []checkpointContentValue{r.Profile.Value}
-		}
+	switch {
+	case r.Replacement != nil:
+		return []checkpointContentValue{r.Replacement.Reason, r.Replacement.Material}
+	case r.Work != nil:
+		return []checkpointContentValue{r.Work.Goal}
+	case r.Assignment != nil:
+		return []checkpointContentValue{r.Assignment.Responsibility, r.Assignment.Content}
+	case r.Proposal != nil:
+		return []checkpointContentValue{r.Proposal.Content}
+	case r.Decision != nil:
+		return []checkpointContentValue{r.Decision.Content, r.Decision.Reason, r.Decision.Guidance}
+	case r.Delivery != nil:
+		return []checkpointContentValue{r.Delivery.Content}
+	case r.Metadata != nil:
+		return []checkpointContentValue{r.Metadata.Values}
+	case r.Report != nil:
+		return []checkpointContentValue{r.Report.Content}
+	case r.Status != nil:
+		return []checkpointContentValue{r.Status.Reason}
+	case r.Fence != nil:
+		return []checkpointContentValue{r.Fence.Reason}
+	case r.Profile != nil:
+		return []checkpointContentValue{r.Profile.Value}
 	}
 	return nil
 }
@@ -236,13 +216,13 @@ func checkpointValidateStateRecord(r checkpointStateRecord, c checkpointContentC
 		valid = checkpointRecordLabel(r.Group.Name) && checkpointLabelsAnyOrder(r.Group.Participants, l.MaxRecords)
 	case "grant":
 		v := r.Grant
-		valid = checkpointOwnerCounts(v.Remaining) && checkpointRecordLabel(v.RequestID) && checkpointRecordLabel(v.Participant) && checkpointRecordLabel(v.AgentID) && checkpointRecordLabel(v.WorkID) && checkpointOneOf(v.Kind, "operation", "host_access", "self_update") && checkpointOneOf(v.State, "requested", "approved", "denied", "active", "revoked", "expired", "consumed", "exhausted") && (v.State != "exhausted" || v.Kind == "self_update") && checkpointOptionalLabel(v.Operation) && checkpointOptionalLabel(v.Resource) && checkpointLabelsAnyOrder(v.Actions, l.MaxRecords) && checkpointLabelsAnyOrder(v.Keys, l.MaxRecords) && v.ExpiresAt.valid() && v.NeedsRebind
-		valid = valid && (v.Kind != "host_access" || v.State != "active" || checkpointRecordLabel(v.Operation) && checkpointRecordLabel(v.Resource) && len(v.Actions) == 1 && v.ExpiresAt.Present)
+		valid = checkpointOwnerCounts(v.Remaining) && checkpointRecordLabel(v.RequestID) && checkpointRecordLabel(v.Participant) && checkpointRecordLabel(v.AgentID) && checkpointRecordLabel(v.WorkID) && checkpointOneOf(v.Kind, "operation", "host_access", "self_update") && checkpointOneOf(v.State, "requested", "approved", "denied", "active", "revoked", "expired", "consumed", "exhausted") && (v.State != "exhausted" || v.Kind == "self_update" && v.Remaining == 0) && checkpointOptionalLabel(v.Operation) && checkpointOptionalLabel(v.Resource) && checkpointLabelsAnyOrder(v.Actions, l.MaxRecords) && checkpointLabelsAnyOrder(v.Keys, l.MaxRecords) && v.ExpiresAt.valid() && v.NeedsRebind
+		valid = valid && (v.State != "active" || v.Kind == "operation" || v.ExpiresAt.Present && (v.Kind == "self_update" && v.Remaining > 0 || v.Kind == "host_access" && checkpointRecordLabel(v.Operation) && checkpointRecordLabel(v.Resource) && len(v.Actions) == 1))
 	case "report":
 		v := r.Report
 		valid = checkpointRecordLabel(v.WorkID) && v.Revision > 0 && checkpointOneOf(v.Kind, "progress", "change", "completion") && v.Content.Category == "reports" && checkpointOptionalLabel(v.AssignmentID) && checkpointOptionalLabel(v.AgentID) && checkpointOptionalLabel(v.Participant) && checkpointOptionalLabel(v.TaskID)
 		if v.Host {
-			valid = valid && v.AssignmentID == "" && v.AgentID == "" && v.Participant == "" && v.TaskID == "" && v.Epoch == 0
+			valid = valid && v.Participant == "" && (v.AssignmentID == "" && v.AgentID == "" && v.TaskID == "" && v.Epoch == 0 || v.AssignmentID != "" && v.AgentID != "" && v.TaskID != "" && v.Epoch > 0)
 		} else if !v.Supervisor {
 			valid = valid && checkpointRecipientValid(checkpointRecipient{v.Participant, v.AgentID, v.AssignmentID, v.Epoch}) && v.AssignmentID != "" && v.TaskID != ""
 		} else {
@@ -488,7 +468,13 @@ func checkpointValidateAllowance(v checkpointAllowanceRecord) bool {
 	if roundDollars(v.ReservationUSD) <= 0 || !checkpointOwnerCounts(v.UnknownTasks) || (v.SpentUSD == nil) != (v.UnknownTasks > 0 || v.AmountsOverflow) || v.AvailableUSD > v.LimitUSD || v.SpentUSD != nil && *v.SpentUSD != v.KnownSpentUSD || v.UnknownTasks > 0 && v.SpentUSD != nil || v.AmountsOverflow && v.SpentUSD != nil {
 		return false
 	}
-	return true
+	// Outward rounding covers float snapshots of the owner's exact decimal balance.
+	low, high := math.Nextafter(roundDollars(v.LimitUSD), math.Inf(-1)), math.Min(math.MaxFloat64, math.Nextafter(roundDollars(v.LimitUSD), math.Inf(1)))
+	for _, cost := range []float64{v.KnownSpentUSD, v.ReservedUSD, v.RetainedUSD} {
+		low = math.Nextafter(low-math.Nextafter(cost, math.Inf(1)), math.Inf(-1))
+		high = math.Min(math.MaxFloat64, math.Nextafter(high-math.Max(0, math.Nextafter(cost, math.Inf(-1))), math.Inf(1)))
+	}
+	return v.AvailableUSD >= math.Max(0, low) && v.AvailableUSD <= math.Max(0, high) && (!v.AmountsOverflow || v.AvailableUSD == 0)
 }
 func checkpointProjectAllowance(runID, name, scope string, row SpendingAllowance) (checkpointAllowanceRecord, error) {
 	if row.UnknownTasks < 0 {
