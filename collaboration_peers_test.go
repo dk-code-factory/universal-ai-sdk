@@ -263,8 +263,14 @@ func TestPeerConcurrencyOneImmediateAndDuplicateReceipts(t *testing.T) {
 	target := collabReceive(t, f.sessions)
 	finishPeerSession(target)
 	row := peerRouteSnapshot(t, f.h, p.ProposalID, true)
-	if len(row.Deliveries) != 1 || len(row.Decisions) != 1 {
+	if row.State != "completed" || len(row.Deliveries) != 1 || len(row.Decisions) != 1 {
 		t.Fatal(row)
+	}
+	// Releasing the source's execution slot can start the recipient before the
+	// source publishes its accounting. Route completion only waits for the recipient.
+	original := collabReceive(t, f.h.Outcomes())
+	if original.Outcome.Err != nil || original.Outcome.Result.TaskID != s.request.TaskID {
+		t.Fatal(original)
 	}
 	if count := len(f.team.Ledger().Entries()); count != 2 {
 		t.Fatalf("ledger entries %d", count)
