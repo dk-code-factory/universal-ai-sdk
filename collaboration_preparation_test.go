@@ -62,17 +62,19 @@ func TestCollaborationPreparationToolConstructionOrders(t *testing.T) {
 			var team *Orchestrator
 			var a *Agent
 			t.Cleanup(func() {
-				cancel()
-				if h != nil {
-					_ = collabClose(t, h)
-				}
+				defer runtime.KeepAlive(a)
 				if team != nil {
 					closed := make(chan struct{})
 					go func() { _ = team.Close(); close(closed) }()
 					collabDone(t, closed)
 				}
-				runtime.KeepAlive(a)
 			})
+			t.Cleanup(func() {
+				if h != nil {
+					_ = collabClose(t, h)
+				}
+			})
+			t.Cleanup(cancel)
 			var runs, calls atomic.Int32
 			operation := testOperation(func(context.Context, CollaborationInvocation, json.RawMessage) (any, error) {
 				calls.Add(1)
@@ -162,7 +164,9 @@ func TestCollaborationPreparationToolConstructionOrders(t *testing.T) {
 			if err != nil {
 				t.Fatal("collaboration closed borrowed agent", err)
 			}
-			result, err := task.Wait(ctx)
+			waitCtx, waitCancel := context.WithTimeout(ctx, 3*time.Second)
+			result, err := task.Wait(waitCtx)
+			waitCancel()
 			if err != nil || result.Text != "done" {
 				t.Fatal(result, err)
 			}
@@ -288,6 +292,9 @@ func TestCollaborationPreparationRejectsHostMutations(t *testing.T) {
 	if err := h.InvalidateCoordinatorPolicy(); !errors.Is(err, ErrClosed) {
 		t.Fatal("prepared coordinator changed revision", err)
 	}
+	if err := h.InvalidateWorkOwnershipPolicy(); !errors.Is(err, ErrClosed) {
+		t.Fatal("prepared ownership policy changed revision", err)
+	}
 	replacements := ReplacementOptions{
 		Factory: func(context.Context, ReplacementPreparation) (*Agent, error) {
 			callbacks.Add(1)
@@ -305,10 +312,19 @@ func TestCollaborationPreparationRejectsHostMutations(t *testing.T) {
 	}
 	after := h.Snapshot()
 	if before.Coordinator.Revision != after.Coordinator.Revision || before.ParticipantPolicy.Revision != after.ParticipantPolicy.Revision ||
-		len(after.WorkOwnership.Transactions) != 0 || len(after.Peers.Groups) != 0 || callbacks.Load() != 0 {
+		before.WorkOwnership.Revision != after.WorkOwnership.Revision || len(after.WorkOwnership.Transactions) != 0 || len(after.Peers.Groups) != 0 || callbacks.Load() != 0 {
 		t.Fatal("rejected preparation mutation changed state", before, after)
 	}
 	assertPreparedCore(t, h)
+
+	active := newCollaborationTest(t, CollaborationOptions{WorkOwnership: &WorkOwnershipOptions{}})
+	revision := active.Snapshot().WorkOwnership.Revision
+	if err := active.InvalidateWorkOwnershipPolicy(); err != nil {
+		t.Fatal("active ownership policy invalidation rejected", err)
+	}
+	if got := active.Snapshot().WorkOwnership.Revision; got == revision {
+		t.Fatal("active ownership policy revision did not advance", got, revision)
+	}
 }
 
 func TestCollaborationPreparationBindingFailurePreservesCandidate(t *testing.T) {
@@ -332,7 +348,10 @@ func TestCollaborationPreparationBindingFailurePreservesCandidate(t *testing.T) 
 		t.Fatal("busy candidate bound", err)
 	}
 	release.Do(func() { close(session.finish) })
-	if _, err := task.Wait(ctx); err != nil {
+	waitCtx, waitCancel := context.WithTimeout(ctx, 3*time.Second)
+	_, err = task.Wait(waitCtx)
+	waitCancel()
+	if err != nil {
 		t.Fatal(err)
 	}
 	other := mustBridge(t, operation)
@@ -368,7 +387,10 @@ func TestCollaborationPreparationBindingFailurePreservesCandidate(t *testing.T) 
 	}
 	next := collabReceive(t, sessions)
 	close(next.finish)
-	if _, err := again.Wait(ctx); err != nil {
+	waitCtx, waitCancel = context.WithTimeout(ctx, 3*time.Second)
+	_, err = again.Wait(waitCtx)
+	waitCancel()
+	if err != nil {
 		t.Fatal(err)
 	}
 	if len(team.Ledger().Entries()) != 2 {

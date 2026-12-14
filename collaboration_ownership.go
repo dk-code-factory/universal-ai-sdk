@@ -1364,7 +1364,7 @@ func (h *Collaboration) InvalidateWorkOwnershipPolicy() error {
 	if h.ownership == nil {
 		return ErrUnsupportedFeature
 	}
-	if h.finished || h.stopping {
+	if h.prepared || h.finished || h.stopping {
 		return ErrClosed
 	}
 	if h.ownership.revision == ^uint64(0) {
