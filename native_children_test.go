@@ -337,7 +337,7 @@ func TestNativeChildCodexAncestryAndFollowup(t *testing.T) {
 		t.Fatal("deferred ancestry not repaired")
 	}
 	grand := r.children["private-grandchild"]
-	if !grand.value.Terminal || grand.value.ParentChildID != r.children["private-child"].value.ChildID || grand.value.TaskID != "host-task" {
+	if !grand.value.Terminal || !grand.value.AncestryKnown || grand.value.ParentChildID != r.children["private-child"].value.ChildID || grand.value.TaskID != "" || grand.value.OriginKnown || grand.value.Correlation != (Correlation{}) {
 		t.Fatalf("nested child: %+v", grand.value)
 	}
 	parseChild(t, r, "turn/started", `{"threadId":"private-grandchild","turn":{"id":"new","status":"inProgress"}}`)

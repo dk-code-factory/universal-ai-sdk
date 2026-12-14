@@ -101,12 +101,15 @@ func openConnection(executable string, args, env []string, cwd string, rpc bool,
 
 func (c *connection) fail(err error) {
 	c.mu.Lock()
-	if c.err == nil {
+	first := c.err == nil
+	if first {
 		c.err = err
 	}
 	c.mu.Unlock()
 	c.cancel()
-	go c.close()
+	if first {
+		go c.close()
+	}
 }
 func (c *connection) failure() error {
 	c.mu.Lock()
@@ -200,6 +203,9 @@ func (c *connection) read(reader io.ReadCloser) {
 	scanner := bufio.NewScanner(reader)
 	scanner.Buffer(make([]byte, min(64<<10, c.maximum)), c.maximum)
 	for scanner.Scan() {
+		if c.ctx.Err() != nil {
+			return
+		}
 		var f wireFrame
 		// Claude's assistant.error is a string discriminator, while RPC errors
 		// are objects. Decode the transport envelope before interpreting error.

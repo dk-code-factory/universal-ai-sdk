@@ -59,6 +59,29 @@ func TestManagedWorkspaceGitCancellationTerminatesCheckoutHook(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("cancellation left checkout hook holding command output")
 	}
+	// A bounded command wait alone can leave these processes alive. Assert
+	// termination before deferred cleanup, which deliberately kills survivors.
+	data, err := os.ReadFile(pids)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, raw := range strings.Fields(string(data)) {
+		pid, err := strconv.Atoi(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		collabEventually(t, func() bool {
+			if runtime.GOOS != "linux" {
+				return errors.Is(syscall.Kill(pid, 0), syscall.ESRCH)
+			}
+			stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+			if errors.Is(err, os.ErrNotExist) {
+				return true
+			}
+			parts := strings.Fields(string(stat))
+			return len(parts) > 2 && (parts[2] == "Z" || parts[2] == "X")
+		})
+	}
 }
 
 func (f workspaceManagerFunc) Create(ctx context.Context, r WorkspaceRequest) (ManagedWorkspace, error) {

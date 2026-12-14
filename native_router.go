@@ -133,7 +133,11 @@ func (r *nativeRouter) bindTurn(s *nativeTurnScope, turn string) error {
 		if c.originTurn == turn && !c.value.OriginKnown {
 			r.origin(c, r.origins[turn])
 			if c.known {
-				updates = append(updates, r.update("observed", c))
+				kind := "observed"
+				if c.value.Terminal {
+					kind = "terminal"
+				}
+				updates = append(updates, r.update(kind, c))
 			}
 		}
 	}
@@ -330,6 +334,9 @@ func (r *nativeRouter) publish(events []NativeChildEvent) {
 			continue
 		}
 		if v.Child != nil {
+			if r.err != nil {
+				continue
+			}
 			encoded, _ := json.Marshal(v.Child)
 			stale := false
 			for _, child := range r.children {
