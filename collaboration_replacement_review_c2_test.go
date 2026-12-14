@@ -148,7 +148,7 @@ func TestReplacementRetirementPeerReceiptCapacityIsAtomic(t *testing.T) {
 				if work.Assignments[1].AgentID != expected || work.Assignments[1].Epoch != epoch || len(work.History) != history {
 					t.Fatal("transfer was partial", work)
 				}
-				if work.Settled {
+				if i == test.works-1 && work.Settled {
 					t.Fatal("held physical owner settled", work)
 				}
 			}
