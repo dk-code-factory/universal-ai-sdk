@@ -196,6 +196,8 @@ type collaborationWork struct {
 // Existing Backend implementations must honor cancellation; user callbacks must
 // return, as with ordinary Agent.Close. Coordination holds no native slots.
 type Collaboration struct {
+	journal *checkpointJournal
+
 	prepared        bool
 	stopPreparation func() bool
 
@@ -261,6 +263,7 @@ func NewCollaboration(ctx context.Context, options CollaborationOptions) (*Colla
 type collaborationOptions struct {
 	CollaborationOptions
 	Pipeline *CollaborationPipelineOptions
+	Journal  *CheckpointJournalOptions
 }
 
 func newCollaboration(ctx context.Context, options collaborationOptions) (*Collaboration, error) {
@@ -406,6 +409,12 @@ func allocateCollaboration(ctx context.Context, options collaborationOptions) (*
 		return nil, err
 	}
 	if err := h.initConnection(); err != nil {
+		if h.ownership != nil {
+			h.ownership.cancel()
+		}
+		return nil, err
+	}
+	if err := h.initCheckpointJournal(options.Journal); err != nil {
 		if h.ownership != nil {
 			h.ownership.cancel()
 		}
