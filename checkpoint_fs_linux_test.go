@@ -24,9 +24,8 @@ func checkpointFSForTest(t *testing.T) (*checkpointLinuxFiles, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := fs.(*checkpointLinuxFiles)
-	t.Cleanup(func() { _ = f.close() })
-	return f, path
+	t.Cleanup(func() { _ = fs.close() })
+	return fs.(*checkpointLinuxFiles), path
 }
 func checkpointFSTemp(t *testing.T, fs checkpointFileOperations) checkpointTemporary {
 	t.Helper()
@@ -111,10 +110,9 @@ func TestCheckpointFSUnsafePathsPreserveCallerFiles(t *testing.T) {
 			path, sentinel := filepath.Join(dir, "state"), filepath.Join(dir, "caller")
 			checkpointFSWrite(t, sentinel, "caller-secret")
 			var err error
-			lockDir := filepath.Join(dir, checkpointLockDirectory)
-			lock := filepath.Join(lockDir, "state")
+			lock := filepath.Join(dir, checkpointLockDirectory, "state")
 			if kind == "lock" || kind == "lock_fifo" {
-				if err = os.Mkdir(lockDir, 0700); err != nil {
+				if err = os.Mkdir(filepath.Dir(lock), 0700); err != nil {
 					t.Fatal(err)
 				}
 			}
