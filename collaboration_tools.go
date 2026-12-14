@@ -204,7 +204,7 @@ func (b *CollaborationBridge) Bind(h *Collaboration, participant string, agent *
 	c := agent.c
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if h.protocolStoppedLocked() || c.closed {
+	if h.stopping || h.finished || (!h.prepared && h.protocolStoppedLocked()) || c.closed {
 		return ErrClosed
 	}
 	if err := h.context.Err(); err != nil {

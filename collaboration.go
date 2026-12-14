@@ -196,6 +196,9 @@ type collaborationWork struct {
 // Existing Backend implementations must honor cancellation; user callbacks must
 // return, as with ordinary Agent.Close. Coordination holds no native slots.
 type Collaboration struct {
+	prepared        bool
+	stopPreparation func() bool
+
 	room *collaborationRoom
 
 	callbackActive   int
@@ -261,6 +264,57 @@ type collaborationOptions struct {
 }
 
 func newCollaboration(ctx context.Context, options collaborationOptions) (*Collaboration, error) {
+	h, err := allocateCollaboration(ctx, options)
+	if err != nil {
+		return nil, err
+	}
+	h.mu.Lock()
+	err = h.startLocked()
+	h.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	return h, nil
+}
+
+// newPreparedCollaboration allocates the same core without starting intake.
+// Only tool preparation and shutdown are available until its owner starts it.
+func newPreparedCollaboration(ctx context.Context, options collaborationOptions) (*Collaboration, error) {
+	h, err := allocateCollaboration(ctx, options)
+	if err != nil {
+		return nil, err
+	}
+	h.mu.Lock()
+	h.stopPreparation = context.AfterFunc(ctx, func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if h.prepared && !h.finished {
+			h.stopLocked(ctx.Err())
+		}
+	})
+	h.mu.Unlock()
+	return h, nil
+}
+
+// startLocked is the single intake transition; the caller owns h.mu.
+func (h *Collaboration) startLocked() error {
+	if !h.prepared || h.stopping || h.finished {
+		return ErrClosed
+	}
+	if err := h.context.Err(); err != nil {
+		h.stopLocked(err)
+		return err
+	}
+	if h.stopPreparation != nil {
+		h.stopPreparation()
+		h.stopPreparation = nil
+	}
+	h.prepared, h.accepting = false, true
+	go h.loop(h.context)
+	return nil
+}
+
+func allocateCollaboration(ctx context.Context, options collaborationOptions) (*Collaboration, error) {
 	if ctx == nil {
 		return nil, errors.New("collaboration context is required")
 	}
@@ -315,7 +369,7 @@ func newCollaboration(ctx context.Context, options collaborationOptions) (*Colla
 	if err != nil {
 		return nil, err
 	}
-	h := &Collaboration{deliveryConfigured: deliveryConfigured, assigned: assigned, coordinator: coordinator, peers: peers, context: ctx, id: newID(), options: options.CollaborationOptions, pipeline: options.Pipeline, accepting: true, leases: make(map[string]*collaborationLease), byID: make(map[string]*collaborationWork), intentQueues: make(map[*collaborationLease]*collaborationIntentQueue), wake: make(chan struct{}, 1), admissions: make(chan WorkAdmission, options.AdmissionCapacity), outcomes: make(chan WorkOutcome, options.OutcomeCapacity), events: make(chan Event, options.EventCapacity), done: make(chan struct{})}
+	h := &Collaboration{prepared: true, deliveryConfigured: deliveryConfigured, assigned: assigned, coordinator: coordinator, peers: peers, context: ctx, id: newID(), options: options.CollaborationOptions, pipeline: options.Pipeline, leases: make(map[string]*collaborationLease), byID: make(map[string]*collaborationWork), intentQueues: make(map[*collaborationLease]*collaborationIntentQueue), wake: make(chan struct{}, 1), admissions: make(chan WorkAdmission, options.AdmissionCapacity), outcomes: make(chan WorkOutcome, options.OutcomeCapacity), events: make(chan Event, options.EventCapacity), done: make(chan struct{})}
 	h.limitClock, h.limitManual = clock, manual
 	if options.Limits != nil {
 		aliases := collaborationLimitAliases{WorkTimeout: options.WorkTimeout, CoordinationTimeout: 30 * time.Second}
@@ -357,7 +411,6 @@ func newCollaboration(ctx context.Context, options collaborationOptions) (*Colla
 		}
 		return nil, err
 	}
-	go h.loop(ctx)
 	return h, nil
 }
 
@@ -575,6 +628,9 @@ func (h *Collaboration) stopLocked(err error) {
 		}
 	}
 	h.signal()
+	if h.prepared {
+		h.finishLocked()
+	}
 }
 
 // Close initiates cancellation and waits for terminal accounting and output
@@ -588,6 +644,48 @@ func (h *Collaboration) Close() error {
 	h.mu.Unlock()
 	<-h.done
 	return h.Err()
+}
+
+// finishLocked closes outputs only after the sole lifecycle owner has settled.
+func (h *Collaboration) finishLocked() {
+	if h.stopPreparation != nil {
+		h.stopPreparation()
+		h.stopPreparation = nil
+	}
+	for alias := range h.leases {
+		h.releaseLocked(alias)
+	}
+	h.supervisorReleaseLocked()
+	h.stopLimitTimerLocked()
+	h.finished = true
+	if h.ownership != nil {
+		h.ownership.cancel()
+	}
+	close(h.admissions)
+	close(h.outcomes)
+	close(h.events)
+	if h.peers != nil {
+		close(h.peers.proposals)
+		close(h.peers.receipts)
+	}
+	if h.coordinator != nil {
+		close(h.coordinator.requests)
+		close(h.coordinator.results)
+	}
+	if h.assigned != nil {
+		close(h.assigned.admissions)
+		close(h.assigned.outcomes)
+		close(h.assigned.results)
+	}
+	if h.supervisor != nil {
+		close(h.supervisor.results)
+	}
+	if h.liveness != nil {
+		h.liveness.stopTimerLocked()
+		close(h.liveness.receipts)
+		close(h.liveness.escalations)
+	}
+	close(h.done)
 }
 
 func (h *Collaboration) loop(ctx context.Context) {
@@ -631,40 +729,7 @@ func (h *Collaboration) loop(ctx context.Context) {
 			pipelineWork = nil
 		}
 		if !h.accepting && !h.replacementBusyLocked() && h.active == 0 && h.nativeActive == 0 && h.callbackActive == 0 && !h.supervisorBusyLocked() && (h.liveness == nil || h.liveness.workers == 0) && (h.peers == nil || h.peers.pending == 0) && (h.coordinator == nil || h.coordinator.workers == 0) && (h.ownership == nil || h.ownership.workers == 0) {
-			for alias := range h.leases {
-				h.releaseLocked(alias)
-			}
-			h.supervisorReleaseLocked()
-			h.stopLimitTimerLocked()
-			h.finished = true
-			if h.ownership != nil {
-				h.ownership.cancel()
-			}
-			close(h.admissions)
-			close(h.outcomes)
-			close(h.events)
-			if h.peers != nil {
-				close(h.peers.proposals)
-				close(h.peers.receipts)
-			}
-			if h.coordinator != nil {
-				close(h.coordinator.requests)
-				close(h.coordinator.results)
-			}
-			if h.assigned != nil {
-				close(h.assigned.admissions)
-				close(h.assigned.outcomes)
-				close(h.assigned.results)
-			}
-			if h.supervisor != nil {
-				close(h.supervisor.results)
-			}
-			if h.liveness != nil {
-				h.liveness.stopTimerLocked()
-				close(h.liveness.receipts)
-				close(h.liveness.escalations)
-			}
-			close(h.done)
+			h.finishLocked()
 			h.mu.Unlock()
 			return
 		}

@@ -170,7 +170,7 @@ func (h *Collaboration) sealIntakeLocked(reason string) {
 // Room intake sealing drains admitted protocol work. Legacy profiles preserve
 // their established rejection after input closure. Both reject lifecycle stop.
 func (h *Collaboration) protocolStoppedLocked() bool {
-	return h.stopping || h.finished || (!h.accepting && h.room == nil)
+	return h.prepared || h.stopping || h.finished || (!h.accepting && h.room == nil)
 }
 
 // Stop requests common cancellation without waiting for callbacks/native tasks.

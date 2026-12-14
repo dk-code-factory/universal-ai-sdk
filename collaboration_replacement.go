@@ -127,7 +127,7 @@ func (h *Collaboration) EnableReplacements(o ReplacementOptions) error {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.coordinator == nil || h.finished || len(h.work) != 0 || h.coordinator.replacementOptions != nil {
+	if h.coordinator == nil || h.prepared || h.finished || len(h.work) != 0 || h.coordinator.replacementOptions != nil {
 		return ErrReplacement
 	}
 	if h.ownership == nil {
