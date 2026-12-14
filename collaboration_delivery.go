@@ -274,7 +274,7 @@ func (h *Collaboration) enqueueNativeIntentLocked(ctx context.Context, intent co
 			return r
 		}
 		if h.limits == nil {
-			r.context = context.WithValue(ctx, nativeIntentGuardKey{}, &nativeIntentGuard{liveness: intent.ping})
+			r.context = context.WithValue(r.context, nativeIntentGuardKey{}, &nativeIntentGuard{liveness: intent.ping})
 		}
 	}
 	if !h.deliveryConfigured {

@@ -331,6 +331,15 @@ func TestParticipantRestrictedSelfUpdateBoundaries(t *testing.T) {
 		t.Fatal(result.Err)
 	}
 	permit := participantDiscover(t, a).SelfUpdates[0]
+	for name, extra := range map[string]CoordinatorEffects{
+		"dependencies": {Dependencies: []WorkDependency{{Dependent: "other", Prerequisite: "self"}}},
+		"ownership":    {Ownership: []WorkOwnershipChange{{WorkID: "self", AssignmentID: "assignment", Kind: "claim", Participant: "a", Content: "fresh", Revision: 1, Epoch: 1}}},
+	} {
+		extra.Patches = patch.Patches
+		if _, err := call(name, permit.ID, extra); !errors.Is(err, ErrParticipantPolicy) {
+			t.Fatalf("self-update admitted %s outside its metadata permit: %v", name, err)
+		}
+	}
 	bad := CoordinatorEffects{Patches: []ParticipantPatch{{Participant: "a", Set: map[string]string{"status": "working", "admin": "true"}}}}
 	if _, err := call("mixed", permit.ID, bad); !errors.Is(err, ErrParticipantPolicy) {
 		t.Fatal("mixed allowed", err)

@@ -322,6 +322,8 @@ func (c *connection) deliver(id string, f wireFrame) {
 // later message's tools or input handlers after delayed dispatch.
 type idleCallbackKey struct{}
 
+const nativeCallbackLimit = 128
+
 // Capture the active message at frame intake, before callback goroutines can
 // be delayed until another turn. Startup callbacks retain connection scope.
 func (c *connection) beginMessageCallbacks(ctx context.Context) {
@@ -352,6 +354,12 @@ func (c *connection) callback(id string, f wireFrame) {
 		c.mu.Unlock()
 		cancel()
 		c.fail(typed(ErrProtocolFailure, "duplicate native callback"))
+		return
+	}
+	if c.ctx.Err() != nil || len(c.callbacks) >= nativeCallbackLimit {
+		c.mu.Unlock()
+		cancel()
+		c.fail(typed(ErrBackpressure, "native callback capacity exceeded; conversation cannot continue"))
 		return
 	}
 	c.callbacks[id] = cancel

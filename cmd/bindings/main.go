@@ -80,12 +80,30 @@ func run() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	client := &http.Client{Timeout: 25 * time.Second}
+	reports, err := checkBindings(ctx, client, m)
+	if err != nil {
+		return err
+	}
+	data, err = json.MarshalIndent(map[string]any{"checkedAt": time.Now().UTC(), "liveModelsTested": false, "reports": reports}, "", "  ")
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	if *output != "" {
+		if err := os.WriteFile(*output, data, 0600); err != nil {
+			return err
+		}
+	}
+	fmt.Print(string(data))
+	return nil
+}
+func checkBindings(ctx context.Context, client *http.Client, m manifest) ([]report, error) {
 	providers := []string{"codex", "claude", "antigravity"}
 	var reports []report
 	for _, p := range providers {
 		b, ok := m.Bindings[p]
 		if !ok {
-			return fmt.Errorf("missing %s binding", p)
+			return nil, fmt.Errorf("missing %s binding", p)
 		}
 		row := report{Provider: p, Pinned: b.Version, Status: "binding_metadata_verified"}
 		raw, err := fetch(ctx, client, b.ReleaseMetadata)
@@ -150,42 +168,51 @@ func run() error {
 				row.Latest = strings.TrimSpace(string(latest))
 			}
 		case "antigravity":
-			var release struct {
-				Version string `json:"version"`
-				URL     string `json:"url"`
-				SHA512  string `json:"sha512"`
-			}
-			_ = json.Unmarshal(raw, &release)
-			row.Latest = release.Version
-			// This is a rolling manifest. A new release is drift, not corruption of the
-			// historical pinned artifact, which remains pinned by URL and checksum.
-			if release.Version == b.Version {
-				a := b.Artifacts["linux/amd64"]
-				if release.URL != a.URL || "sha512:"+release.SHA512 != a.Digest {
-					row.Status = "binding_metadata_changed"
+			for arch, a := range b.Artifacts {
+				metadata := raw
+				if arch != "linux/amd64" {
+					metadata, err = fetch(ctx, client, strings.Replace(b.ReleaseMetadata, "linux_amd64.json", strings.ReplaceAll(arch, "/", "_")+".json", 1))
+					if err != nil {
+						if row.Status != "binding_metadata_changed" {
+							row.Status = "upstream_check_incomplete"
+						}
+						continue
+					}
+				}
+				var release struct {
+					Version string `json:"version"`
+					URL     string `json:"url"`
+					SHA512  string `json:"sha512"`
+				}
+				if json.Unmarshal(metadata, &release) != nil || release.Version == "" {
+					if row.Status != "binding_metadata_changed" {
+						row.Status = "upstream_check_incomplete"
+					}
+					continue
+				}
+				if arch == "linux/amd64" {
+					row.Latest = release.Version
+				}
+				// Each rolling manifest can drift independently of pinned artifacts.
+				if release.Version == b.Version {
+					if release.URL != a.URL || "sha512:"+release.SHA512 != a.Digest {
+						row.Status = "binding_metadata_changed"
+					}
+				} else if row.Status == "binding_metadata_verified" {
+					row.Status = "new_release_requires_contract_review"
 				}
 			}
 		}
-		if row.Latest == "" {
+		if row.Latest == "" && row.Status == "binding_metadata_verified" {
 			row.Status = "upstream_check_incomplete"
 		} else if row.Latest != row.Pinned && row.Status == "binding_metadata_verified" {
 			row.Status = "new_release_requires_contract_review"
 		}
 		reports = append(reports, row)
 	}
-	data, err = json.MarshalIndent(map[string]any{"checkedAt": time.Now().UTC(), "liveModelsTested": false, "reports": reports}, "", "  ")
-	if err != nil {
-		return err
-	}
-	data = append(data, '\n')
-	if *output != "" {
-		if err := os.WriteFile(*output, data, 0600); err != nil {
-			return err
-		}
-	}
-	fmt.Print(string(data))
-	return nil
+	return reports, nil
 }
+
 func fetch(ctx context.Context, client *http.Client, url string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
@@ -281,12 +308,24 @@ func captureContract(provider, executable, directory string) error {
 			break
 		}
 		if provider == "antigravity" && f["id"] != nil {
+			if f["id"] != float64(1) {
+				continue
+			}
+			if _, ok := f["result"].(map[string]any); !ok || f["error"] != nil || f["jsonrpc"] != "2.0" {
+				break
+			}
 			captured = f
 			break
 		}
 		if f["type"] == "control_response" {
 			response, _ := f["response"].(map[string]any)
+			if response["request_id"] != "1" {
+				continue
+			}
 			body, _ := response["response"].(map[string]any)
+			if response["subtype"] != "success" || body == nil {
+				break
+			}
 			var keys []string
 			for k := range body {
 				keys = append(keys, k)

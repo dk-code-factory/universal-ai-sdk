@@ -127,7 +127,7 @@ func nativeFailure(p Provider, operation string, err error) error {
 
 func safeNativeSentinels(err error) error {
 	var causes []error
-	for _, sentinel := range []error{context.Canceled, context.DeadlineExceeded, ErrInvalidContent, ErrUnsupportedContent, ErrInvalidOutputSchema, ErrUnsupportedOutputSchema, ErrInvalidStructuredOutput, ErrNoStructuredOutput, ErrDecodeStructuredOutput, ErrQuestionInvalid, ErrQuestionUnsupported, ErrQuestionUnavailable, ErrQuestionCanceled, ErrQuestionHandler, ErrStreamBackpressure, ErrStreamHandler} {
+	for _, sentinel := range []error{context.Canceled, context.DeadlineExceeded, ErrConversationLost, ErrInvalidContent, ErrUnsupportedContent, ErrInvalidOutputSchema, ErrUnsupportedOutputSchema, ErrInvalidStructuredOutput, ErrNoStructuredOutput, ErrDecodeStructuredOutput, ErrQuestionInvalid, ErrQuestionUnsupported, ErrQuestionUnavailable, ErrQuestionCanceled, ErrQuestionHandler, ErrStreamBackpressure, ErrStreamHandler} {
 		if errors.Is(err, sentinel) {
 			causes = append(causes, sentinel)
 		}

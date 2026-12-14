@@ -18,6 +18,21 @@ func setupLock(ctx context.Context, directory string) (func(), error) {
 	if err := os.MkdirAll(filepath.Dir(directory), 0700); err != nil {
 		return nil, err
 	}
+	canonical, err := filepath.EvalSymlinks(directory)
+	if errors.Is(err, os.ErrNotExist) {
+		parent, e := filepath.EvalSymlinks(filepath.Dir(directory))
+		if e != nil {
+			return nil, e
+		}
+		canonical, err = filepath.Join(parent, filepath.Base(directory)), nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	directory, err = filepath.Abs(canonical)
+	if err != nil {
+		return nil, err
+	}
 	digest := sha256.Sum256([]byte(directory))
 	path := filepath.Join(filepath.Dir(directory), ".universal-"+hex.EncodeToString(digest[:8])+".lock")
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)

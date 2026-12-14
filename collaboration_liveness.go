@@ -637,6 +637,24 @@ func (l *collaborationLiveness) workWorkersLocked(w *collaborationWork) int {
 	return n
 }
 
+// A newer generation can replace r.escalation while an older handler drains.
+// Physical settlement must include every handler retained by the liveness owner.
+func (l *collaborationLiveness) assignmentOutstandingLocked(w *collaborationWork, a *assignedAssignment) bool {
+	if l == nil {
+		return false
+	}
+	key := workLivenessKey{w, a}
+	if r := l.byKey[key]; r != nil && r.physical != nil {
+		return true
+	}
+	for e := range l.handlers {
+		if e.record.key == key {
+			return true
+		}
+	}
+	return false
+}
+
 // nextDeadlineLocked owns liveness eligibility for both the legacy timer and
 // the combined Limits timer. An outstanding physical ping suppresses inactivity waits.
 func (l *collaborationLiveness) nextDeadlineLocked() time.Time {

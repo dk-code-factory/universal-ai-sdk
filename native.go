@@ -36,6 +36,11 @@ func validateNativeOptions(c AgentConfig) (err error) {
 	if c.Provider != Codex && c.Provider != Claude && c.Provider != Antigravity {
 		return typed(ErrUnsupportedFeature, "unsupported native provider")
 	}
+	if c.Provider == Codex {
+		if _, err := json.Marshal(c.Native); err != nil {
+			return typed(ErrUnsupportedFeature, "Native options must be JSON-serializable")
+		}
+	}
 	if c.Billing != "" && c.Billing != UnknownBilling && c.Billing != Subscription && c.Billing != API {
 		return typed(ErrUnsupportedFeature, "unsupported billing mode")
 	}

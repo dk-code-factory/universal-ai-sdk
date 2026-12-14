@@ -168,10 +168,8 @@ func (h *Collaboration) pipelineSourceSettledLocked(w *collaborationWork, a *ass
 			}
 		}
 	}
-	if h.liveness != nil {
-		if r := h.liveness.byKey[workLivenessKey{w, a}]; r != nil && (r.physical != nil || r.escalation != nil && !r.escalation.returned) {
-			return false
-		}
+	if h.liveness.assignmentOutstandingLocked(w, a) {
+		return false
 	}
 	for _, report := range w.assigned.reports {
 		if report.report.AssignmentID == a.row.AssignmentID && report.report.Epoch == a.row.Epoch && report.result.State == "pending" {

@@ -212,7 +212,11 @@ func (e *toolEndpoint) invoke(ctx context.Context, name string, input json.RawMe
 				Question string `json:"question"`
 			}
 			_ = json.Unmarshal(input, &args)
-			return e.config.OnInput(ctx, args.Question)
+			text, err := e.config.OnInput(ctx, args.Question)
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			return text, err
 		}
 		return tool.Execute(ctx, input)
 	}

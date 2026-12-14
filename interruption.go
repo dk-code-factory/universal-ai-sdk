@@ -143,6 +143,9 @@ func (c *controller) interrupt(ctx context.Context, owner *Collaboration, task *
 		return receipt, ErrAgentLeased
 	}
 	m := c.running
+	if task == nil && m == nil && len(c.queue) > 0 {
+		m = c.queue[0]
+	}
 	if task != nil {
 		if m == nil || m.handle != task {
 			m = nil

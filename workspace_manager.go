@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // WorkspaceRequest identifies one agent instance, including wrapper and fork
@@ -335,6 +336,9 @@ func removeWorkspaceTree(ctx context.Context, path string) error {
 
 func managedWorkspaceGit(ctx context.Context, source string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", source}, args...)...)
+	configureProcess(cmd)
+	cmd.Cancel = func() error { killProcess(cmd); return nil }
+	cmd.WaitDelay = time.Second
 	output, err := cmd.Output()
 	if err != nil {
 		return nil, fmt.Errorf("managed workspace git %s: %w", args[0], err)

@@ -46,6 +46,13 @@ func TestNativeFixture(t *testing.T) {
 		return
 	}
 	if contains(args, "auth") || contains(args, "login") {
+		if contains(args, "login") && os.Getenv("FIXTURE_LOGIN_BLOCK") == "1" {
+			if err := os.WriteFile(os.Getenv("FIXTURE_LOGIN_READY"), nil, 0600); err != nil {
+				os.Exit(9)
+			}
+			time.Sleep(time.Hour)
+			return
+		}
 		if os.Getenv("FIXTURE_AUTH") == "expired" {
 			fmt.Fprintln(os.Stderr, "secret-credential-do-not-log")
 			os.Exit(1)

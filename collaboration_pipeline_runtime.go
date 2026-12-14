@@ -660,7 +660,7 @@ func (h *Collaboration) advancePipelineLocked() {
 		// disposition. The host may refuse success; the original deadline remains.
 		all := true
 		for _, a := range w.assigned.assignments {
-			if h.pipelineBranchRecordLocked(w, a) == nil {
+			if branch := h.pipelineBranchRecordLocked(w, a); branch == nil || branch.pending || branch.row.State != "committed" {
 				all = false
 			}
 		}

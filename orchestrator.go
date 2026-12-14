@@ -81,6 +81,7 @@ type controller struct {
 	queue              []*message
 	running            *message
 	handles            []*TaskHandle
+	discardHistory     bool // Private wrappers have no public Results/Wait history.
 	closed             bool
 	wake               chan struct{}
 	done               chan struct{}
@@ -422,7 +423,9 @@ func (c *controller) submitOwned(ctx context.Context, prompt string, blocks []Co
 	stop := context.AfterFunc(c.ctx, cancel)
 	h := &TaskHandle{done: make(chan struct{})}
 	m := &message{assignment: assignment, ctx: workCtx, cancel: cancel, stop: stop, prompt: prompt, content: content, id: id, correlation: options.Correlation, accepted: time.Now().UTC(), handle: h, queued: make(chan struct{}), runDone: make(chan struct{}), event: event}
-	c.handles = append(c.handles, h)
+	if !c.discardHistory {
+		c.handles = append(c.handles, h)
+	}
 	c.queue = append(c.queue, m)
 	select {
 	case c.wake <- struct{}{}:
@@ -776,6 +779,7 @@ func (o *Orchestrator) wrapper(ctx context.Context, name string) (*controller, e
 	if err != nil {
 		return nil, err
 	}
+	candidate.discardHistory = true // Set before publishing the unused controller.
 	o.mu.Lock()
 	c = o.wrappers[name]
 	if c == nil && !o.closed {

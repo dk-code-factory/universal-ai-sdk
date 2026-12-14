@@ -324,15 +324,30 @@ func (r *nativeRouter) publish(events []NativeChildEvent) {
 	if o == nil || o.ctx.Err() != nil {
 		return
 	}
+	r.mu.Lock()
 	for _, v := range events {
 		if v.Kind == "" {
 			continue
+		}
+		if v.Child != nil {
+			encoded, _ := json.Marshal(v.Child)
+			stale := false
+			for _, child := range r.children {
+				if child.value.ChildID == v.Child.ChildID {
+					stale = child.last != string(encoded)
+					break
+				}
+			}
+			if stale {
+				// Origin repair can lose the publication race to a newer frame.
+				// Skip its obsolete snapshot under the same lock as queue admission.
+				continue
+			}
 		}
 		select {
 		case o.queue <- v:
 		default:
 			// fail publishes once more; its full error queue must not recurse.
-			r.mu.Lock()
 			already := r.err != nil
 			r.mu.Unlock()
 			if !already {
@@ -341,6 +356,7 @@ func (r *nativeRouter) publish(events []NativeChildEvent) {
 			return
 		}
 	}
+	r.mu.Unlock()
 }
 func (r *nativeRouter) child(key string) (*nativeChildRecord, error) {
 	if key == "" {
@@ -436,9 +452,6 @@ func (r *nativeRouter) repairParents() []NativeChildEvent {
 				c.known = true
 				parent := c.parent
 				r.parent(c, parent, parent == r.root)
-				if p := r.children[parent]; p != nil {
-					r.origin(c, nativeOrigin{task: p.value.TaskID, correlation: p.value.Correlation})
-				}
 				out = append(out, r.update("observed", c))
 				changed = true
 			}

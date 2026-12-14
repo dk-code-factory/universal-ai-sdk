@@ -520,6 +520,9 @@ type LoginOptions struct {
 	Mode LoginMode
 	// Native browser URLs and interactive prompts are written only to these
 	// explicit streams (default terminal). They are never emitted as SDK events.
+	// Cancellation bounds Login's wait but does not close caller-owned streams.
+	// A custom reader must support cancellation or be closed by its owner to
+	// release an input-copy goroutine blocked inside Read.
 	Stdin  io.Reader
 	Stdout io.Writer
 	Stderr io.Writer
@@ -598,10 +601,26 @@ func (r *SDKRuntime) Login(ctx context.Context, p Provider, options LoginOptions
 		return typed(ErrUnsupportedFeature, "unsupported provider")
 	}
 	cmd := exec.CommandContext(ctx, path, args...)
+	configureProcess(cmd)
+	cmd.Cancel = func() error { killProcess(cmd); return nil }
+	cmd.WaitDelay = time.Second
 	cmd.Env = env
-	cmd.Stdin = options.Stdin
-	if cmd.Stdin == nil {
-		cmd.Stdin = os.Stdin
+	input := options.Stdin
+	if input == nil {
+		input = os.Stdin
+	}
+	var inputPipe io.WriteCloser
+	if _, ok := input.(*os.File); ok {
+		cmd.Stdin = input
+	} else {
+		// A caller's Reader may block forever. Own this copy so Cmd.Wait
+		// does not wait for that Reader after the login process exits.
+		var err error
+		inputPipe, err = cmd.StdinPipe()
+		if err != nil {
+			return typed(ErrNativeFailure, "could not open native login input")
+		}
+		defer inputPipe.Close()
 	}
 	cmd.Stdout = options.Stdout
 	if cmd.Stdout == nil {
@@ -611,7 +630,16 @@ func (r *SDKRuntime) Login(ctx context.Context, p Provider, options LoginOptions
 	if cmd.Stderr == nil {
 		cmd.Stderr = os.Stderr
 	}
-	if err := cmd.Run(); err != nil {
+	if err := cmd.Start(); err != nil {
+		return errors.Join(typed(ErrNativeFailure, "native login failed; inspect the native terminal output"), ctx.Err())
+	}
+	if inputPipe != nil {
+		go func() {
+			_, _ = io.Copy(inputPipe, input)
+			_ = inputPipe.Close()
+		}()
+	}
+	if err := cmd.Wait(); err != nil {
 		return errors.Join(typed(ErrNativeFailure, "native login failed; inspect the native terminal output"), ctx.Err())
 	}
 	if p != Codex {

@@ -310,7 +310,21 @@ func TestLivenessStateBoundedHandlerTimeoutAndReentry(t *testing.T) {
 	f.l.advanceLocked()
 	workers := f.l.workers
 	rows := f.l.snapshotLocked()
+	// The replacement escalation is already returned (worker_limit), while the
+	// previous generation's handler still owns physical settlement.
+	r := f.l.byKey[workLivenessKey{w, a}]
+	if r.physical != nil {
+		f.l.pingSettledLocked(r.physical, Result{}, nil)
+	}
+	f.h.liveness = f.l
+	f.h.coordinator = &collaborationCoordinator{}
+	f.h.ownership = &collaborationOwnership{}
+	pipelineSettled := f.h.pipelineSourceSettledLocked(w, a)
+	fenceSettled := f.h.fenceSettledLocked(&ownershipFence{work: w, assignment: a})
 	f.h.mu.Unlock()
+	if pipelineSettled || fenceSettled {
+		t.Fatal("replacement escalation hid a draining handler", pipelineSettled, fenceSettled)
+	}
 	if timeoutWorkers != 1 || timeoutWorkWorkers != 1 || len(timeoutRows) != 1 || len(timeoutRows[0].Escalations) != 1 || len(timeoutRows[0].Pings) != 1 || timeoutRows[0].Escalations[0].State != "timeout" || timeoutRows[0].Pings[0].ID == "handler-copy" {
 		t.Fatal("timeout abandoned callback occupancy or aliased input", timeoutWorkers, timeoutWorkWorkers, timeoutRows)
 	}

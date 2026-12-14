@@ -352,6 +352,9 @@ func newCollaboration(ctx context.Context, options collaborationOptions) (*Colla
 		return nil, err
 	}
 	if err := h.initConnection(); err != nil {
+		if h.ownership != nil {
+			h.ownership.cancel()
+		}
 		return nil, err
 	}
 	go h.loop(ctx)

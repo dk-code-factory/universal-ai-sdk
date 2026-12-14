@@ -118,6 +118,66 @@ func TestSetupLockCancellation(t *testing.T) {
 	}
 }
 
+func TestNativeCallbackBacklogIsBounded(t *testing.T) {
+	t.Parallel()
+	script := filepath.Join(t.TempDir(), "callbacks.sh")
+	body := fmt.Sprintf("#!/bin/sh\ni=1\nwhile [ $i -le %d ]; do\nprintf '{\"jsonrpc\":\"2.0\",\"id\":%%s,\"method\":\"callback\",\"params\":{}}\\n' \"$i\"\ni=$((i+1))\ndone\nsleep 30\n", nativeCallbackLimit+1)
+	writeFixtureExecutable(t, script, []byte(body), 0700)
+	conn, err := openConnection(script, nil, os.Environ(), "", true, 0, func(ctx context.Context, _ wireFrame) (any, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.close()
+	select {
+	case <-conn.done:
+		if !errors.Is(conn.failure(), ErrBackpressure) {
+			t.Fatal(conn.failure())
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("callback flood was not rejected")
+	}
+}
+
+func TestSetupLockSerializesSymlinkAliases(t *testing.T) {
+	t.Parallel()
+	for _, existing := range []bool{false, true} {
+		t.Run(fmt.Sprint(existing), func(t *testing.T) {
+			root := t.TempDir()
+			real := filepath.Join(root, "real")
+			if err := os.Mkdir(real, 0700); err != nil {
+				t.Fatal(err)
+			}
+			alias := filepath.Join(root, "alias")
+			if err := os.Symlink(real, alias); err != nil {
+				t.Fatal(err)
+			}
+			directory := filepath.Join(real, "runtime")
+			if existing {
+				if err := os.Mkdir(directory, 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			unlock, err := setupLock(context.Background(), directory)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer unlock()
+			ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+			defer cancel()
+			other, err := setupLock(ctx, filepath.Join(alias, "runtime"))
+			if other != nil {
+				other()
+			}
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatal("symlink alias acquired a second installer lock", err)
+			}
+		})
+	}
+}
+
 func TestMalformedNativeFramesFailWithoutExposingPayload(t *testing.T) {
 	t.Parallel()
 
