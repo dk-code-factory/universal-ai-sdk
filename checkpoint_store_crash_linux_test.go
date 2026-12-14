@@ -397,8 +397,16 @@ func TestCheckpointCrashCloseRetainsPhysicalFilesystemOwner(t *testing.T) {
 		checkpointStoreWait(t, committed)
 	})
 	checkpointStoreWait(t, entered)
-	if _, _, err := s.snapshot(context.Background()); !errors.Is(err, errCheckpointBusy) {
-		t.Fatal("held filesystem owner admitted an unbounded waiter", err)
+	snapshotted := make(chan struct{})
+	var snapshotErr error
+	go func() {
+		_, _, snapshotErr = s.snapshot(context.Background())
+		close(snapshotted)
+	}()
+	t.Cleanup(func() { unblock(); checkpointStoreWait(t, snapshotted) })
+	checkpointStoreWait(t, snapshotted)
+	if !errors.Is(snapshotErr, errCheckpointBusy) {
+		t.Fatal("held filesystem owner admitted an unbounded waiter", snapshotErr)
 	}
 	closed := make(chan struct{})
 	var closeErr error
