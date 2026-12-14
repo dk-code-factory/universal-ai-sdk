@@ -720,7 +720,7 @@ func (h *Collaboration) replacementReceiptSpaceLocked() int {
 
 // Simulate the complete retirement union, counting each actual synchronous
 // terminal receipt once even when a route touches multiple retired assignments.
-// Claimed deliveries and recipient-only repair waits do not emit a receipt.
+// Claimed deliveries and live recipient-only repair waits do not emit a receipt.
 // Retiring a source with zero remaining deliveries terminates even a repair wait.
 func (h *Collaboration) replacementRetirementReceiptsLocked(retiring map[*assignedAssignment]bool) int {
 	if h.peers == nil {
