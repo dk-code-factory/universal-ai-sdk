@@ -387,3 +387,81 @@ func TestCheckpointPreparationStrictPublicSourceReads(t *testing.T) {
 		})
 	}
 }
+
+func TestCheckpointPreparationAcceptedAtomicJournalAndApprovedContent(t *testing.T) {
+	for _, included := range []bool{false, true} {
+		t.Run(map[bool]string{false: "atomic-rows", true: "approved-content"}[included], func(t *testing.T) {
+			o := checkpointJournalOptions{MaxEntries: 2, MaxBytes: 1 << 20, MaxHistory: 8, MaxPhysical: 1, MaxReservations: 1, MaxRecordBytes: 512 << 10, MaxRecordHistory: 2, MaxValidationBytes: 1 << 24}
+			if included {
+				o.Content.Policy.Categories = []string{"work_messages"}
+				o.Content.WorkMessages = checkpointContentBounds{MaxBytes: 128 << 10, MaxDepth: 64, MaxFields: 256}
+			}
+			j, err := newCheckpointJournal("origin-a", o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			row := checkpointFixture("participant")
+			if included {
+				row = checkpointFixture("work")
+				row.Work.Goal, err = checkpointProjectText(j.snapshot.Options.Content, "work_messages", strings.Repeat("approved-content-", 5<<10), nil, true, true)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			rows := []checkpointStateRecord{checkpointFixture("genesis"), checkpointFixture("lifecycle"), row}
+			id, err := j.reserve("genesis", checkpointJournalBudget{Entries: 1, Bytes: 1}, checkpointJournalBudget{Entries: 1, Bytes: o.MaxBytes - 1, History: uint64(len(rows))})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := j.accept(id); err != nil {
+				t.Fatal(err)
+			}
+			changes := make([]checkpointJournalChange, len(rows))
+			for i := range rows {
+				changes[i].After = &rows[i]
+			}
+			r := journalRecord(j, "atomic-roots", changes...)
+			r.Terminal = true
+			journalAppend(t, j, id, r)
+			snapshot, cut := journalRead(t, j)
+			d := documentFixture(t, 2)
+			d.Content, d.Journal, d.Records, d.Position = snapshot.Options.Content, snapshot, cut, snapshot.Position
+			limits := CheckpointReadLimits{MaxStringBytes: 128 << 10, MaxDepth: 256}
+			codec := documentCodec(t, checkpointReadLimits(limits))
+			candidate, err := codec.encode(documentHeader(d), documentJSON(t, d))
+			if err != nil {
+				t.Fatal(err)
+			}
+			source, err := ReadCheckpoint(bytes.NewReader(candidate.bytes), limits)
+			if err != nil {
+				t.Fatal(err)
+			}
+			store, err := newCheckpointStore(&checkpointStoreFake{id: checkpointFileIdentity{1, 1}}, codec, checkpointStoreLimits{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer store.close()
+			receipt, err := (&CheckpointStore{store: store}).Commit(context.Background(), source)
+			if err != nil {
+				t.Fatal(err)
+			}
+			request := CheckpointPreparationRequest{ID: "atomic-source", Source: source, Receipt: receipt}
+			var p CheckpointPreparation
+			if included {
+				if h, _, err := p.Prepare(context.Background(), request); h != nil || err == nil {
+					t.Fatal("artifact raised preparation reader ceilings", err)
+				}
+			}
+			request.Limits.ReadLimits = limits
+			h, prepared, err := p.Prepare(context.Background(), request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer collabClose(t, h)
+			assertPreparedCore(t, h)
+			if !prepared.Confirmed() || prepared.Source().Header().Records != 4 || !bytes.Equal(prepared.Source().Bytes(), candidate.bytes) {
+				t.Fatal("preparation changed actual journal source")
+			}
+		})
+	}
+}
