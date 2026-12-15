@@ -58,11 +58,9 @@ func nativeJournalFixture(t *testing.T, generic bool, backend Backend, onEvent f
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err = bridge.Bind(h, "p", a); err != nil {
-			t.Fatal(err)
-		}
+		journalError(t, bridge.Bind(h, "p", a), nil)
 	}
-	t.Cleanup(func() { _ = collabClose(t, h); _ = team.Close() })
+	t.Cleanup(func() { defer team.Close(); _ = collabClose(t, h) })
 	h.mu.Lock()
 	err = h.startLocked()
 	h.mu.Unlock()
@@ -200,8 +198,9 @@ func TestCheckpointNativeOwnerPhases(t *testing.T) {
 						if name == "unknown_field" {
 							raw = bytes.Replace(raw, []byte(`"intentId":`), []byte(`"secret":0,"intentId":`), 1)
 						}
-						if _, err = checkpointDecodeDocument(raw, checkpointReadLimits{}); err == nil {
-							t.Fatal("corrupt native history accepted")
+						_, err = checkpointDecodeDocument(raw, checkpointReadLimits{})
+						if failure, ok := err.(*checkpointError); err == nil || name == "missing_money" && (!ok || failure.Operation() != "native_history") {
+							t.Fatal("corrupt native history accepted or wrong guard", err)
 						}
 					})
 				}

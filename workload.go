@@ -98,7 +98,7 @@ type admissionWaiter struct {
 }
 
 // workload owns admission and all snapshot counters. Its mutex never encloses
-// user code or another SDK lock. Controller locks may precede this lock.
+// user code. Controller locks may precede it; native observer/journal locks may follow.
 type workload struct {
 	mu             sync.Mutex
 	queueCapacity  int
