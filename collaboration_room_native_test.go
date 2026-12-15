@@ -180,6 +180,21 @@ func runPatternOfflineProviderReuseAndLoss(t *testing.T, connection bool) {
 						}
 						if mode == "cancel" || mode == "overflow" {
 							collabDone(t, entered)
+							if connection {
+								// Both native assignments must be accepted before cancellation.
+								collabEventually(t, func() bool {
+									for _, work := range h.Snapshot().AssignedWork {
+										if work.WorkID == "native-room" {
+											for _, assignment := range work.Assignments {
+												if assignment.Participant == "q" && assignment.TaskID != "" {
+													return true
+												}
+											}
+										}
+									}
+									return false
+								})
+							}
 							if mode == "cancel" {
 								control <- CollaborationControl{CancelWorkID: "native-room"}
 							} else {
