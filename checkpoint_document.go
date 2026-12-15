@@ -1,0 +1,322 @@
+package agents
+
+import (
+	"bytes"
+	"encoding/json"
+	"reflect"
+)
+
+// Storage lineage is descriptive data. Decoding it cannot restore authorities,
+// install policies, submit work, or certify complete runtime owner capture.
+type checkpointDocumentIdentity struct {
+	CheckpointID         string `json:"checkpointId"`
+	StoreID              string `json:"storeId"`
+	Generation           uint64 `json:"generation"`
+	ParentGeneration     uint64 `json:"parentGeneration"`
+	ParentPayloadDigest  string `json:"parentPayloadDigest"`
+	ParentArtifactDigest string `json:"parentArtifactDigest"`
+	JournalFirst         uint64 `json:"journalFirst"`
+}
+
+func checkpointDocumentFeatures() []string { return []string{"owner_records_v1", "whole_history_v1"} }
+
+func newCheckpointDocumentCodec(l checkpointReadLimits) (*checkpointCodec, error) {
+	return newCheckpointCodec(checkpointPayloadSchema{
+		profile: "collaboration-state-v1", features: checkpointDocumentFeatures(), requiredFeatures: checkpointDocumentFeatures(),
+		canonicalize: func(raw json.RawMessage, l checkpointReadLimits) (json.RawMessage, uint64, error) {
+			d, err := checkpointDecodeDocument(raw, l)
+			if err != nil {
+				return nil, 0, err
+			}
+			canonical, err := json.Marshal(d)
+			return canonical, uint64(len(d.Records) + len(d.Journal.Records)), err
+		},
+		bind: func(h checkpointHeader, raw json.RawMessage, l checkpointReadLimits) error {
+			d, err := checkpointDecodeDocumentData(raw, l)
+			if err != nil {
+				return err
+			}
+			want := checkpointDocumentIdentity{h.CheckpointID, h.StoreID, h.Generation, h.ParentGeneration, h.ParentPayloadDigest, h.ParentArtifactDigest, h.JournalFirst}
+			if d.Identity != want || d.CollaborationID != h.CollaborationID || d.Position != h.Position || !reflect.DeepEqual(d.Features, h.RequiredFeatures) || !reflect.DeepEqual(d.Content.Policy, h.Content) {
+				return checkpointFailure(errCheckpointInvalid, "document_header_binding", nil)
+			}
+			return nil
+		},
+	}, l)
+}
+
+// The preallocation shapes and generic lexical limits are reader-owned. Options
+// inside an artifact can narrow semantic limits; they never raise reader limits.
+func checkpointDecodeDocumentData(raw json.RawMessage, l checkpointReadLimits) (checkpointStateDocument, error) {
+	var d checkpointStateDocument
+	l, err := l.normalized()
+	if err != nil {
+		return d, err
+	}
+	shape := &checkpointJSONShape{fields: map[string]*checkpointJSONShape{
+		"features": {maxItems: l.MaxFeatures}, "records": {maxItems: int(l.MaxRecords)},
+		"journal": {fields: map[string]*checkpointJSONShape{"records": {maxItems: int(l.MaxRecords)}, "reservations": {maxItems: int(l.MaxRecords)}}},
+	}}
+	if err := checkpointScanJSONShape(raw, l, shape); err != nil {
+		return d, err
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&d) != nil {
+		return checkpointStateDocument{}, checkpointFailure(errCheckpointCorrupt, "document_decode", nil)
+	}
+	canonical, err := json.Marshal(d)
+	if err != nil || !bytes.Equal(canonical, raw) {
+		return checkpointStateDocument{}, checkpointFailure(errCheckpointCorrupt, "document_spelling", nil)
+	}
+	return d, nil
+}
+func checkpointDecodeDocument(raw json.RawMessage, l checkpointReadLimits) (checkpointStateDocument, error) {
+	d, err := checkpointDecodeDocumentData(raw, l)
+	if err == nil {
+		err = checkpointValidateDocument(d, l)
+	}
+	if err != nil {
+		return checkpointStateDocument{}, err
+	}
+	return d, nil
+}
+
+func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimits) error {
+	l, err := l.normalized()
+	if err != nil {
+		return err
+	}
+	if d.Schema != 1 || !reflect.DeepEqual(d.Features, checkpointDocumentFeatures()) {
+		return checkpointFailure(errCheckpointUnsupported, "document_schema_features", nil)
+	}
+	if !checkpointRecordLabel(d.Identity.CheckpointID) || !checkpointRecordLabel(d.Identity.StoreID) || !checkpointRecordLabel(d.OriginID) || !checkpointRecordLabel(d.CollaborationID) || d.Journal.OriginID != d.OriginID || d.Position != d.Journal.Position {
+		return checkpointFailure(errCheckpointInvalid, "document_identity", nil)
+	}
+	h := checkpointHeader{Magic: "universal-ai-sdk/checkpoint", Major: 1, MinimumReader: 1, Profile: "collaboration-state-v1", CheckpointID: d.Identity.CheckpointID, StoreID: d.Identity.StoreID, CollaborationID: d.CollaborationID, Generation: d.Identity.Generation, ParentGeneration: d.Identity.ParentGeneration, ParentPayloadDigest: d.Identity.ParentPayloadDigest, ParentArtifactDigest: d.Identity.ParentArtifactDigest, JournalFirst: d.Identity.JournalFirst, Position: d.Position, RequiredFeatures: d.Features, Content: d.Content.Policy, PayloadDigest: checkpointDigest(nil)}
+	codec, err := newCheckpointDocumentCodec(l)
+	if err != nil {
+		return err
+	}
+	if err := codec.validateHeader(h); err != nil {
+		return err
+	}
+	content, err := d.Content.normalized()
+	if err != nil {
+		return err
+	}
+	options, err := d.Journal.Options.normalized()
+	if err != nil {
+		return err
+	}
+	if !reflect.DeepEqual(content, d.Content) || !reflect.DeepEqual(options, d.Journal.Options) || !reflect.DeepEqual(content, options.Content) {
+		return checkpointFailure(errCheckpointInvalid, "document_options", nil)
+	}
+	if uint64(len(d.Records)) > l.MaxRecords || uint64(len(d.Journal.Records)) > l.MaxRecords-uint64(len(d.Records)) || uint64(len(d.Journal.Records)) > options.MaxEntries || uint64(len(d.Journal.Reservations)) > options.MaxReservations || uint64(len(d.Journal.Reservations)) > l.MaxRecords {
+		return checkpointFailure(errCheckpointLimit, "document_records", nil)
+	}
+	first := uint64(0)
+	if len(d.Journal.Records) > 0 {
+		first = 1
+	}
+	if d.Identity.JournalFirst != first {
+		return checkpointFailure(errCheckpointInvalid, "document_journal_first", nil)
+	}
+	// Share the append engine's exact byte-accounting definition while enforcing
+	// the reader's independent cumulative ceiling before each prefix traversal.
+	rows := []checkpointStateRecord(nil)
+	history := map[checkpointReference]checkpointStateRecord{}
+	var position checkpointPosition
+	var used checkpointJournalBudget
+	var validation, rowsBytes uint64
+	ids, transactions := map[string]bool{}, map[string]bool{}
+	consumed := map[string]checkpointJournalBudget{}
+	finished := map[string]bool{}
+	// Open reservations retain their exact terminal allowance. Closed snapshots
+	// omit released allowances and admission times; each observed unfinished
+	// action proves only a minimum of one held slot until its terminal record.
+	allowances := map[string]uint64{}
+	for _, r := range d.Journal.Reservations {
+		allowances[r.ID] = max(uint64(1), r.Terminal.Entries)
+	}
+	active := map[string]uint64{}
+	var held uint64
+	cutLimits := l
+	if options.MaxBytes < uint64(cutLimits.MaxBytes) {
+		cutLimits.MaxBytes = int64(options.MaxBytes)
+	}
+	// Entry capacity counts journal transactions, independently of the owner
+	// rows or nested collections in a transaction. History is reconciled below.
+	if int64(cutLimits.MaxStringBytes) > cutLimits.MaxBytes {
+		cutLimits.MaxStringBytes = int(cutLimits.MaxBytes)
+	}
+	charge := func(n uint64) error {
+		if n > l.MaxValidationBytes-validation || n > options.MaxValidationBytes-validation {
+			return checkpointFailure(errCheckpointLimit, "document_validation_bytes", nil)
+		}
+		validation += n
+		return nil
+	}
+	for _, r := range d.Journal.Records {
+		if !checkpointRecordLabel(r.ID) || !checkpointRecordLabel(r.TransactionID) || !checkpointRecordLabel(r.ReservationID) || !checkpointRecordLabel(r.Owner) || !checkpointRecordLabel(r.Kind) || !checkpointOptionalLabel(r.RequestID) || !checkpointOptionalLabel(r.RootID) || !checkpointOptionalLabel(r.ParentID) || !r.Error.valid() || !checkpointOneOf(r.Disposition, "applied", "rejected", "stale", "conflict", "observed") || ids[r.ID] || transactions[r.TransactionID] || finished[r.ReservationID] || r.Mutation == "audit" && len(r.Changes) != 0 {
+			return checkpointFailure(errCheckpointInvalid, "document_journal_record", nil)
+		}
+		next, err := checkpointJournalNext(position, r.Mutation)
+		if err != nil {
+			return err
+		}
+		if r.Before != position || r.After != next || r.Sequence != next.JournalSequence {
+			return checkpointFailure(errCheckpointInvalid, "document_journal_position", nil)
+		}
+		raw, err := json.Marshal(r)
+		if err != nil || uint64(len(raw)) > options.MaxRecordBytes {
+			return checkpointFailure(errCheckpointLimit, "document_journal_bytes", nil)
+		}
+		cost := checkpointJournalBudget{Entries: 1, Bytes: uint64(len(raw)), History: uint64(len(r.Changes))}
+		if err := charge(cost.Bytes); err != nil {
+			return err
+		}
+		if err := charge(rowsBytes); err != nil {
+			return err
+		}
+		// The previous prefix is already validated and immutable. Rebuild its
+		// index only when this entry actually cites historical references.
+		if len(r.References) > 0 {
+			x, err := checkpointBuildIdentityIndex(rows, content, cutLimits)
+			if err != nil {
+				return err
+			}
+			for _, ref := range r.References {
+				if !x.reference(ref) {
+					return checkpointFailure(errCheckpointInvalid, "document_historical_reference", nil)
+				}
+			}
+		}
+		if _, exists := active[r.ReservationID]; !exists {
+			allowance := max(uint64(1), allowances[r.ReservationID])
+			if allowance > options.MaxRecordHistory-held {
+				return checkpointFailure(errCheckpointLimit, "document_terminal_history", nil)
+			}
+			active[r.ReservationID] = allowance
+			held += allowance
+		}
+		if !checkpointJournalHistoryFits(rows, held, options.MaxRecordHistory) {
+			return checkpointFailure(errCheckpointLimit, "document_terminal_history", nil)
+		}
+		if r.Terminal {
+			held -= active[r.ReservationID]
+			delete(active, r.ReservationID)
+		}
+		result, err := checkpointJournalApply(rows, r.Changes, options.MaxRecordHistory)
+		if err != nil {
+			return err
+		}
+		if !checkpointJournalHistoryFits(result, held, options.MaxRecordHistory) {
+			return checkpointFailure(errCheckpointLimit, "document_terminal_history", nil)
+		}
+		var resultBytes uint64
+		for _, row := range result {
+			size, err := checkpointGraphRecordBytes(row)
+			if err != nil || size > uint64(cutLimits.MaxBytes)-resultBytes {
+				return checkpointFailure(errCheckpointLimit, "document_cut_bytes", nil)
+			}
+			resultBytes += size
+		}
+		if err := charge(resultBytes); err != nil {
+			return err
+		}
+		if err := checkpointValidateRecordCutHistory(result, content, cutLimits, history); err != nil {
+			return err
+		}
+		for _, c := range r.Changes {
+			if !r.Terminal && c.After.Version >= options.MaxRecordHistory {
+				return checkpointFailure(errCheckpointLimit, "document_terminal_history", nil)
+			}
+			if c.After.Physical != nil {
+				cost.Physical++
+			}
+		}
+		var ok bool
+		used, ok = checkpointBudgetAdd(used, cost)
+		if !ok || !checkpointBudgetFits(used, options.capacity()) {
+			return checkpointFailure(errCheckpointLimit, "document_usage", nil)
+		}
+		consumed[r.ReservationID], ok = checkpointBudgetAdd(consumed[r.ReservationID], cost)
+		if !ok {
+			return checkpointFailure(errCheckpointLimit, "document_consumed", nil)
+		}
+		// Only validated prefixes enter this local immutable-payload index. Its
+		// distinct versions cannot exceed accepted Used.History (already bounded).
+		// Candidate rows must never certify their own historical eligibility.
+		for _, c := range r.Changes {
+			row := *c.After
+			history[checkpointReference{row.Kind, row.ID, row.Version}] = row
+		}
+		ids[r.ID], transactions[r.TransactionID], finished[r.ReservationID] = true, true, r.Terminal
+		rows, rowsBytes, position = result, resultBytes, next
+	}
+	if position != d.Position || used != d.Journal.Used || validation != d.Journal.ValidationUsed {
+		return checkpointFailure(errCheckpointInvalid, "document_usage_or_position", nil)
+	}
+	var reserved checkpointJournalBudget
+	var validationReserved, finalHeld uint64
+	seen := map[string]bool{}
+	for i, r := range d.Journal.Reservations {
+		if !checkpointRecordLabel(r.ID) || !checkpointRecordLabel(r.Kind) || seen[r.ID] || i > 0 && d.Journal.Reservations[i-1].ID >= r.ID || r.Cancelled || r.Consumed != consumed[r.ID] || !r.Accepted && r.Consumed != (checkpointJournalBudget{}) || r.Consumed.Entries == 0 && (r.Normal.Entries == 0 || r.Normal.Bytes == 0) {
+			return checkpointFailure(errCheckpointInvalid, "document_reservation", nil)
+		}
+		seen[r.ID] = true
+		if r.Terminal.Entries > options.MaxRecordHistory-finalHeld {
+			return checkpointFailure(errCheckpointLimit, "document_terminal_history", nil)
+		}
+		finalHeld += r.Terminal.Entries
+		normalTerminal, ok := checkpointBudgetAdd(r.Normal, r.Terminal)
+		if !ok {
+			return checkpointFailure(errCheckpointLimit, "document_reservation_budget", nil)
+		}
+		reserved, ok = checkpointBudgetAdd(reserved, normalTerminal)
+		if !ok {
+			return checkpointFailure(errCheckpointLimit, "document_reserved", nil)
+		}
+		if finished[r.ID] {
+			if !r.Accepted || normalTerminal != (checkpointJournalBudget{}) || r.TerminalValidation != 0 {
+				return checkpointFailure(errCheckpointInvalid, "document_terminal_reservation", nil)
+			}
+		} else if r.Terminal.Entries == 0 || r.Terminal.Bytes == 0 || r.TerminalValidation != 2*options.MaxBytes+options.MaxRecordBytes {
+			return checkpointFailure(errCheckpointInvalid, "document_protected_terminal", nil)
+		}
+		if r.TerminalValidation > options.MaxValidationBytes-validationReserved {
+			return checkpointFailure(errCheckpointLimit, "document_validation_reserved", nil)
+		}
+		validationReserved += r.TerminalValidation
+	}
+	for id := range consumed {
+		if !seen[id] {
+			return checkpointFailure(errCheckpointInvalid, "document_missing_reservation", nil)
+		}
+	}
+	if !checkpointJournalHistoryFits(rows, finalHeld, options.MaxRecordHistory) {
+		return checkpointFailure(errCheckpointLimit, "document_terminal_history", nil)
+	}
+	all, ok := checkpointBudgetAdd(used, reserved)
+	if !ok || !checkpointBudgetFits(all, options.capacity()) || reserved != d.Journal.Reserved || validationReserved != d.Journal.ValidationReserved || validationReserved > options.MaxValidationBytes-validation {
+		return checkpointFailure(errCheckpointInvalid, "document_capacity", nil)
+	}
+	// Order is part of the closed history's deterministic projection.
+	if !reflect.DeepEqual(rows, d.Records) {
+		return checkpointFailure(errCheckpointInvalid, "document_final_cut", nil)
+	}
+	var genesis, lifecycle bool
+	for _, r := range rows {
+		if r.Genesis != nil {
+			genesis = r.Genesis.OriginID == d.OriginID && r.Genesis.CollaborationID == d.CollaborationID
+		}
+		if r.Lifecycle != nil {
+			lifecycle = reflect.DeepEqual(*r.Lifecycle, d.Lifecycle)
+		}
+	}
+	if !genesis || !lifecycle {
+		return checkpointFailure(errCheckpointInvalid, "document_owner_roots", nil)
+	}
+	return nil
+}
