@@ -20,9 +20,19 @@ type checkpointDocumentIdentity struct {
 
 func checkpointDocumentFeatures() []string { return []string{"owner_records_v1", "whole_history_v1"} }
 
+// Optional required feature: old artifacts remain inert-readable; recovery must
+// reject their missing role evidence. Older readers reject the new feature.
+func checkpointRoleFeatures() []string {
+	return []string{"owner_records_v1", "participant_roles_v1", "whole_history_v1"}
+}
 func newCheckpointDocumentCodec(l checkpointReadLimits) (*checkpointCodec, error) {
+	features := checkpointRoleFeatures()
+	// Three-feature role artifacts cannot fit this baseline-only reader ceiling.
+	if l.MaxFeatures == 2 {
+		features = checkpointDocumentFeatures()
+	}
 	return newCheckpointCodec(checkpointPayloadSchema{
-		profile: "collaboration-state-v1", features: checkpointDocumentFeatures(), requiredFeatures: checkpointDocumentFeatures(),
+		profile: "collaboration-state-v1", features: features, requiredFeatures: checkpointDocumentFeatures(),
 		canonicalize: func(raw json.RawMessage, l checkpointReadLimits) (json.RawMessage, uint64, error) {
 			d, err := checkpointDecodeDocument(raw, l)
 			if err != nil {
@@ -87,8 +97,31 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 	if err != nil {
 		return err
 	}
-	if d.Schema != 1 || !reflect.DeepEqual(d.Features, checkpointDocumentFeatures()) {
+	roles := reflect.DeepEqual(d.Features, checkpointRoleFeatures())
+	if d.Schema != 1 || !roles && !reflect.DeepEqual(d.Features, checkpointDocumentFeatures()) {
 		return checkpointFailure(errCheckpointUnsupported, "document_schema_features", nil)
+	}
+	checkRoles := func(rows []checkpointStateRecord) error {
+		for _, row := range rows {
+			if v := row.Participant; v != nil {
+				if roles != (v.Role != "") {
+					return checkpointFailure(errCheckpointInvalid, "document_roles", nil)
+				}
+			}
+		}
+		return nil
+	}
+	if err := checkRoles(d.Records); err != nil {
+		return err
+	}
+	for _, record := range d.Journal.Records {
+		for _, change := range record.Changes {
+			if change.After != nil {
+				if err := checkRoles([]checkpointStateRecord{*change.After}); err != nil {
+					return err
+				}
+			}
+		}
 	}
 	if !checkpointRecordLabel(d.Identity.CheckpointID) || !checkpointRecordLabel(d.Identity.StoreID) || !checkpointRecordLabel(d.OriginID) || !checkpointRecordLabel(d.CollaborationID) || d.Journal.OriginID != d.OriginID || d.Position != d.Journal.Position {
 		return checkpointFailure(errCheckpointInvalid, "document_identity", nil)

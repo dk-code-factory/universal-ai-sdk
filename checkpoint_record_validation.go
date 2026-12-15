@@ -153,7 +153,7 @@ func checkpointValidateStateRecord(r checkpointStateRecord, c checkpointContentC
 		}
 	case "participant":
 		v := r.Participant
-		valid = checkpointOneOf(v.Ancestry, "", "recorded", "external") && checkpointRecordLabel(v.Participant) && checkpointRecordLabel(v.AgentID) && checkpointOptionalLabel(v.SourceAgentID) && checkpointOptionalLabel(v.RootAgentID) && v.Current != v.Retired && checkpointOwnerCounts(v.Depth) && checkpointLabelsAnyOrder(v.Operations, l.MaxRecords)
+		valid = checkpointOneOf(v.Role, "", "participant", "supervisor") && checkpointOneOf(v.Ancestry, "", "recorded", "external") && checkpointRecordLabel(v.Participant) && checkpointRecordLabel(v.AgentID) && checkpointOptionalLabel(v.SourceAgentID) && checkpointOptionalLabel(v.RootAgentID) && v.Current != v.Retired && checkpointOwnerCounts(v.Depth) && checkpointLabelsAnyOrder(v.Operations, l.MaxRecords)
 		if v.Depth == 0 {
 			valid = valid && v.SourceAgentID == "" && v.RootAgentID == ""
 		} else {

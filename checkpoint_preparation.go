@@ -65,10 +65,12 @@ func (r CheckpointPreparationReceipt) Confirmed() bool       { return r.confirme
 // Exact retries return the same core and receipt; another request needs another
 // owner. Closing the core never frees this owner for a different source.
 type CheckpointPreparation struct {
-	mu       sync.Mutex
-	core     *Collaboration
-	receipt  CheckpointPreparationReceipt
-	bindings []CheckpointBinding
+	mu          sync.Mutex
+	core        *Collaboration
+	receipt     CheckpointPreparationReceipt
+	bindings    []CheckpointBinding
+	reservation *CheckpointReservation
+	readLimits  checkpointReadLimits // normalized caller-owned source ceilings
 }
 
 type checkpointBindingIdentity struct{ Participant, SourceAgentID, AgentID string }
@@ -219,7 +221,7 @@ func (p *CheckpointPreparation) Prepare(ctx context.Context, request CheckpointP
 	if err != nil {
 		return fail(err)
 	}
-	p.core, p.bindings = core, bindings
+	p.core, p.bindings, p.readLimits = core, bindings, readLimits
 	p.receipt = CheckpointPreparationReceipt{id: request.ID, digest: digest, source: source, confirmed: confirmed}
 	return core, p.receipt, nil
 }
