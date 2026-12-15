@@ -125,6 +125,7 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 	// Share the append engine's exact byte-accounting definition while enforcing
 	// the reader's independent cumulative ceiling before each prefix traversal.
 	rows := []checkpointStateRecord(nil)
+	history := map[checkpointReference]checkpointStateRecord{}
 	var position checkpointPosition
 	var used checkpointJournalBudget
 	var validation, rowsBytes uint64
@@ -224,7 +225,7 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 		if err := charge(resultBytes); err != nil {
 			return err
 		}
-		if err := checkpointValidateRecordCut(result, content, cutLimits); err != nil {
+		if err := checkpointValidateRecordCutHistory(result, content, cutLimits, history); err != nil {
 			return err
 		}
 		for _, c := range r.Changes {
@@ -243,6 +244,13 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 		consumed[r.ReservationID], ok = checkpointBudgetAdd(consumed[r.ReservationID], cost)
 		if !ok {
 			return checkpointFailure(errCheckpointLimit, "document_consumed", nil)
+		}
+		// Only validated prefixes enter this local immutable-payload index. Its
+		// distinct versions cannot exceed accepted Used.History (already bounded).
+		// Candidate rows must never certify their own historical eligibility.
+		for _, c := range r.Changes {
+			row := *c.After
+			history[checkpointReference{row.Kind, row.ID, row.Version}] = row
 		}
 		ids[r.ID], transactions[r.TransactionID], finished[r.ReservationID] = true, true, r.Terminal
 		rows, rowsBytes, position = result, resultBytes, next

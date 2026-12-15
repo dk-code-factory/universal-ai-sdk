@@ -572,3 +572,73 @@ func TestCheckpointDocumentHistoricalTerminalHistory(t *testing.T) {
 		t.Fatal("historical terminal allowances ignored", err)
 	}
 }
+
+func TestCheckpointDocumentAdmittedHistoricalProfile(t *testing.T) {
+	j := journalFixture(t, nil)
+	id := journalReserve(t, j, true)
+	g, l, w, profile := checkpointFixture("genesis"), checkpointFixture("lifecycle"), checkpointFixture("work"), checkpointFixture("profile")
+	profile.ID, profile.Profile.Phase = "historical-profile", "pending"
+	profile.Profile.SourceIDs = []checkpointReference{{"work", w.ID, 1}}
+	journalAppend(t, j, id, journalRecord(j, "admit", checkpointJournalChange{After: &g}, checkpointJournalChange{After: &l}, checkpointJournalChange{After: &w}, checkpointJournalChange{After: &profile}))
+	before, err := checkpointCopyData(w, 8192)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.Version++
+	w.Work.State, w.Work.TerminalID, w.Work.TerminalRevision, w.Work.Publication = "failed", "terminal-a", 1, "pending"
+	journalAppend(t, j, id, journalRecord(j, "work-terminal", checkpointJournalChange{Before: &before, After: &w}))
+	finish := journalRecord(j, "finish")
+	finish.Terminal = true
+	journalAppend(t, j, id, finish)
+	snapshot, rows := journalRead(t, j)
+	d := documentFixture(t, 2)
+	d.Journal, d.Records, d.Position, d.Content = snapshot, rows, snapshot.Position, snapshot.Options.Content
+	if err := checkpointValidateRecordCut(rows, d.Content, checkpointReadLimits{}); err == nil {
+		t.Fatal("strict standalone cut accepted old source")
+	}
+	raw := documentJSON(t, d)
+	t.Run("roundtrip", func(t *testing.T) {
+		c := documentCodec(t, checkpointReadLimits{})
+		candidate, err := c.encode(documentHeader(d), raw)
+		if err != nil {
+			t.Fatal("admitted profile blocked terminal history", err)
+		}
+		if _, err := c.decode(bytes.NewReader(candidate.bytes)); err != nil {
+			t.Fatal(err)
+		}
+	})
+	for _, kind := range []string{"new", "changed", "unknown", "readset"} {
+		t.Run(kind, func(t *testing.T) {
+			var bad checkpointStateDocument
+			if err := json.Unmarshal(raw, &bad); err != nil {
+				t.Fatal(err)
+			}
+			switch kind {
+			case "new":
+				decision := checkpointFixture("decision")
+				decision.Decision.RootID = decision.Decision.RequestID
+				decision.Decision.EffectIDs = []checkpointReference{{"work", w.ID, 1}}
+				bad.Journal.Records[1].Changes = append(bad.Journal.Records[1].Changes, checkpointJournalChange{After: &decision})
+			case "changed":
+				old := bad.Journal.Records[0].Changes[3].After
+				changed, err := checkpointCopyData(*old, 8192)
+				if err != nil {
+					t.Fatal(err)
+				}
+				changed.Version++
+				bad.Journal.Records[1].Changes = append(bad.Journal.Records[1].Changes, checkpointJournalChange{Before: old, After: &changed})
+			case "unknown":
+				bad.Journal.Records[0].Changes[3].After.Profile.SourceIDs[0].Version = 999
+			case "readset":
+				bad.Journal.Records[2].References = []checkpointReference{{"work", w.ID, 1}}
+			}
+			for i := range bad.Journal.Records {
+				bad.Journal.Records[i].ReservationID = "accepted-action"
+			}
+			documentRecount(t, &bad)
+			if _, err := checkpointDecodeDocument(documentJSON(t, bad), checkpointReadLimits{}); !errors.Is(err, errCheckpointInvalid) {
+				t.Fatal("invalid historical reference admitted", err)
+			}
+		})
+	}
+}
