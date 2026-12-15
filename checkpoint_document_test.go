@@ -270,8 +270,13 @@ func TestCheckpointDocumentHistoricalPrefixesAndTerminalRewrites(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			d := documentFixture(t, 3)
 			edit(&d)
-			if err := checkpointValidateDocument(d, checkpointReadLimits{}); err == nil {
-				t.Fatal("history accepted")
+			if name == "post-terminal" {
+				documentRecount(t, &d)
+			}
+			err := checkpointValidateDocument(d, checkpointReadLimits{})
+			var failure *checkpointError
+			if err == nil || name == "post-terminal" && (!errors.As(err, &failure) || failure.Operation() != "document_journal_record") {
+				t.Fatal("history accepted or wrong rejection", err)
 			}
 		})
 	}
@@ -359,6 +364,26 @@ func TestCheckpointDocumentRealJournalSnapshots(t *testing.T) {
 	again, err := checkpointDecodeDocument(candidate.envelope.Payload, checkpointReadLimits{})
 	if err != nil || again.OriginID != "origin-a" || again.Records[0].Genesis.OriginID != "origin-a" {
 		t.Fatal("decoded ownership", err)
+	}
+	normal := d.Journal.Reservations[0].Normal
+	d.Journal.Reservations[0].Normal = checkpointJournalBudget{}
+	d.Journal.Reserved = checkpointBudgetSubtract(d.Journal.Reserved, normal)
+	if _, err := checkpointDecodeDocument(documentJSON(t, d), checkpointReadLimits{}); err != nil {
+		t.Fatal("accepted spent normal budget", err)
+	}
+	d.Journal.Reservations[0].Normal = normal
+	d.Journal.Reserved, _ = checkpointBudgetAdd(d.Journal.Reserved, normal)
+	for _, missing := range []checkpointJournalBudget{{Entries: d.Journal.Reservations[1].Normal.Entries}, {Bytes: d.Journal.Reservations[1].Normal.Bytes}} {
+		normal := d.Journal.Reservations[1].Normal
+		d.Journal.Reservations[1].Normal = checkpointBudgetSubtract(normal, missing)
+		d.Journal.Reserved = checkpointBudgetSubtract(d.Journal.Reserved, missing)
+		_, err := checkpointDecodeDocument(documentJSON(t, d), checkpointReadLimits{})
+		var failure *checkpointError
+		if !errors.As(err, &failure) || failure.Operation() != "document_reservation" {
+			t.Errorf("provisional normal budget accepted or wrong rejection: %v", err)
+		}
+		d.Journal.Reservations[1].Normal = normal
+		d.Journal.Reserved, _ = checkpointBudgetAdd(d.Journal.Reserved, missing)
 	}
 	d.Journal.Reservations[1].TerminalValidation--
 	if err := checkpointValidateDocument(d, checkpointReadLimits{}); err == nil {
