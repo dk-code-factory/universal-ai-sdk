@@ -201,7 +201,7 @@ func checkpointTerminalCompatible(before, after checkpointStateRecord) bool {
 		a.PhysicalSettled, b.PhysicalSettled, a.TaskIDs, b.TaskIDs = false, false, nil, nil
 		return reflect.DeepEqual(a, b)
 	}
-	immutable := before.Grant != nil && !checkpointOneOf(before.Grant.State, "requested", "approved", "active") || before.Proposal != nil || before.Report != nil || before.Genesis != nil || before.Dependency != nil || before.Status != nil && before.Status.State != "pending" || before.Lifecycle != nil && before.Lifecycle.Done || before.Decision != nil && !(checkpointOneOf(before.Decision.State, "pending", "validating", "repairing", "preparing") || before.Decision.Kind == "request" && before.Decision.State == "repair") || before.Profile != nil && !checkpointOneOf(before.Profile.Phase, "declared", "pending") || before.Delivery != nil && before.Delivery.Settled || before.Effect != nil && before.Effect.Settled && before.Effect.State != "unresolved"
+	immutable := before.Grant != nil && !checkpointOneOf(before.Grant.State, "requested", "approved", "active") || before.Proposal != nil || before.Report != nil || before.Genesis != nil || before.Dependency != nil || before.Status != nil && before.Status.State != "pending" || before.Lifecycle != nil && before.Lifecycle.Done || before.Decision != nil && !(checkpointOneOf(before.Decision.State, "pending", "validating", "repairing", "preparing") || before.Decision.Kind == "request" && before.Decision.State == "repair") || before.Profile != nil && !checkpointOneOf(before.Profile.Phase, "declared", "pending") || before.Delivery != nil && before.Delivery.Settled || before.Effect != nil && before.Effect.Settled
 	if immutable {
 		a, b := before, after
 		a.Version, b.Version = 0, 0

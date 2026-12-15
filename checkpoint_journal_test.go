@@ -98,14 +98,13 @@ func TestCheckpointJournalRejectedReservationsRefund(t *testing.T) {
 func TestCheckpointJournalTerminalCapacityAndAcceptedUsage(t *testing.T) {
 	j := journalFixture(t, func(o *checkpointJournalOptions) { o.MaxEntries = 2 })
 	id := journalReserveBudgets(t, j, "work", checkpointJournalBudget{1, 8192, 1, 1}, checkpointJournalBudget{1, 8192, 1, 1}, false)
-	r := journalRecord(j, "admit")
-	stage := journalStage(t, j, id, r)
+	stage := journalStage(t, j, id, journalRecord(j, "admit"))
 	journalError(t, j.append(stage), errCheckpointConflict, "unaccepted append")
 	journalError(t, j.accept(id), nil)
 	journalError(t, j.append(stage), nil)
 	s, _ := journalRead(t, j)
 	journalFailIf(t, s.Used.Entries != 1 || s.Reserved.Entries != 1 || s.ValidationReserved == 0, "accepted usage or terminal reservation", s)
-	r = journalRecord(j, "extra")
+	r := journalRecord(j, "extra")
 	journalStageError(t, j, id, r, errCheckpointLimit, "normal append consumed terminal capacity")
 	r.ID, r.TransactionID, r.Terminal = "finish", "transaction-finish", true
 	journalAppend(t, j, id, r)
@@ -133,8 +132,7 @@ func TestCheckpointJournalAtomicCutsStaleStagesAndCopies(t *testing.T) {
 	_, actual := journalRead(t, j)
 	journalFailIf(t, actual[0].Participant.Participant != "alice", "returned data aliases accepted state")
 	bad := checkpointFixture("group") // bob is absent: simultaneous cut must fail.
-	r = journalRecord(j, "bad-graph", checkpointJournalChange{After: &bad})
-	journalStageError(t, j, id, r, nil, "invalid graph accepted")
+	journalStageError(t, j, id, journalRecord(j, "bad-graph", checkpointJournalChange{After: &bad}), nil, "invalid graph accepted")
 	after, actual := journalRead(t, j)
 	journalFailIf(t, len(actual) != 2 || after.Position != s.Position || after.Used != s.Used, "failed stage mutated owner")
 }
@@ -351,9 +349,8 @@ func TestCheckpointJournalResourceDimensionsAndDuplicateTransaction(t *testing.T
 	}
 	j := journalFixture(t, nil)
 	id := journalReserve(t, j, true)
-	r := journalRecord(j, "first")
-	journalAppend(t, j, id, r)
-	r = journalRecord(j, "second")
+	journalAppend(t, j, id, journalRecord(j, "first"))
+	r := journalRecord(j, "second")
 	r.TransactionID = "transaction-first"
 	stage := journalStage(t, j, id, r)
 	journalError(t, j.append(stage), errCheckpointConflict, "transaction identity reused")
@@ -404,6 +401,10 @@ func TestCheckpointJournalImmutableOwnerOutcomes(t *testing.T) {
 		},
 		"grant": {func(v *checkpointStateRecord) { v.Grant.State = "active" }},
 		"money": {func(v *checkpointStateRecord) { v.Money.AgentID = "other-agent" }},
+		"effect": {
+			func(v *checkpointStateRecord) { v.Effect.State = "completed" },
+			func(v *checkpointStateRecord) { v.Effect.Resource = "data" },
+		},
 		"replacement": {
 			func(v *checkpointStateRecord) { v.Replacement.Error.Category = "external_error" },
 			func(v *checkpointStateRecord) { v.Replacement.CandidateAgentID = "changed-agent" },
@@ -426,6 +427,8 @@ func TestCheckpointJournalImmutableOwnerOutcomes(t *testing.T) {
 				before.Profile.Phase = "committed"
 			case "grant":
 				before.Grant.State = "revoked"
+			case "effect":
+				before.Effect.State, before.Effect.Settled = "unresolved", true
 			case "physical":
 				before.Physical.Accepted, before.Physical.Acceptance, before.Physical.TaskID, before.Physical.AgentID, before.Physical.Retired = true, "accepted", "task-a", "agent-a", true
 			case "replacement":
@@ -623,11 +626,8 @@ func TestCheckpointJournalTerminalGrantAndPhysicalHistory(t *testing.T) {
 		r := journalRecord(j, state, checkpointJournalChange{Before: before[0], After: &grant}, checkpointJournalChange{Before: before[1], After: &physical})
 		r.Terminal = i == 3
 		journalAppend(t, j, id, r)
-		for index, row := range []checkpointStateRecord{grant, physical} {
-			copy, err := checkpointCopyData(row, 8192)
-			journalError(t, err, nil)
-			before[index] = &copy
-		}
+		_, rows := journalRead(t, j)
+		before = [2]*checkpointStateRecord{checkpointGraphRow(rows, "grant"), checkpointGraphRow(rows, "physical")}
 	}
 	id = journalReserve(t, j, true)
 	for i, row := range []checkpointStateRecord{grant, physical} {
