@@ -87,7 +87,7 @@ func TestCheckpointRuntimeDefaultOffAndNoExtraNativeWork(t *testing.T) {
 			}
 			if enabled {
 				s, rows, _ := runtimeJournalState(t, h)
-				if len(s.Records) != 1 || len(rows) != 3 || s.Position != (checkpointPosition{Revision: 1, JournalSequence: 1}) || s.Reserved != (checkpointJournalBudget{}) {
+				if len(s.Records) != 1 || len(rows) != 3 || s.Position != (checkpointPosition{Revision: 1, JournalSequence: 1}) || s.Reserved.Entries != 3 {
 					t.Fatal("genesis not established before intake", s)
 				}
 			}
@@ -177,7 +177,7 @@ func TestCheckpointRuntimeGenesisOriginalNormalizedOwners(t *testing.T) {
 	if err := checkpointValidateDocument(d, checkpointReadLimits{}); err != nil {
 		t.Fatal("genesis history invalid", err)
 	}
-	if s.ValidationReserved != 0 || len(s.Reservations) != 1 || !s.Reservations[0].Accepted || !s.Records[0].Terminal {
+	if s.ValidationReserved == 0 || len(s.Reservations) != 2 || !s.Reservations[0].Accepted || !s.Records[0].Terminal {
 		t.Fatal("genesis reservation not settled", s)
 	}
 }
@@ -237,8 +237,8 @@ func TestCheckpointRuntimeCopiesContentConfigurationAndConcurrentGuard(t *testin
 	_ = collabClose(t, h)
 	collabDone(t, workersDone)
 	after, _, _ := runtimeJournalState(t, h)
-	if !reflect.DeepEqual(s, after) {
-		t.Fatal("guard or shutdown mutated journal")
+	if !reflect.DeepEqual(s.Options, after.Options) || len(after.Records) != len(s.Records)+2 || !after.Records[len(after.Records)-1].Changes[0].After.Lifecycle.Done {
+		t.Fatal("guard changed configuration or shutdown missed lifecycle")
 	}
 }
 

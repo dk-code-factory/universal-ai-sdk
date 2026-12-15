@@ -298,6 +298,13 @@ func (h *Collaboration) assignedCancelLocked(w *collaborationWork, err error) {
 	if r == nil || r.row.Settled {
 		return
 	}
+	if !r.row.Status.terminal() {
+		cause := err
+		if cause == nil {
+			cause = context.Canceled
+		}
+		h.checkpointWorkLocked(w, "cancelled", true, false, "pending", cause)
+	}
 	h.retireLimitWorkLocked(w)
 	h.liveness.retireWorkLocked(w, "cancelled")
 	r.row.CancellationRequested = true
@@ -320,6 +327,11 @@ func (h *Collaboration) assignedCancelLocked(w *collaborationWork, err error) {
 }
 func (h *Collaboration) assignedTerminalLocked(w *collaborationWork, status WorkStatus) {
 	r := w.assigned
+	cause := r.row.Err
+	if status == WorkCancelled {
+		cause = context.Canceled
+	}
+	h.checkpointWorkLocked(w, string(status), status == WorkCancelled, false, "pending", cause)
 	r.row.Status = status
 	h.retireLimitWorkLocked(w)
 	h.liveness.retireWorkLocked(w, "terminal")
@@ -358,7 +370,9 @@ func (h *Collaboration) assignedSettleLocked(w *collaborationWork) {
 	outcome := AssignedWorkOutcome{Work: h.assignedSnapshotLocked(w)}
 	select {
 	case h.assigned.outcomes <- outcome:
+		h.checkpointWorkLocked(w, "", false, false, "published", nil)
 	default:
+		h.checkpointWorkLocked(w, "", false, false, "overflow", nil)
 		h.stopLocked(ErrCollaborationOverflow)
 	}
 }
@@ -457,7 +471,16 @@ func (h *Collaboration) admitAssignedProfile(input AssignedWork, pipeline *pipel
 			cancel()
 			receipt.Err = err
 		} else {
+			// Capture the original read set before room admission holds controller
+			// locks. Journal projection must not reacquire those controller locks.
+			var roomRevision CoordinatorRevision
+			if h.journal != nil {
+				roomRevision = h.assignedRoomRevisionLocked()
+			}
 			release, roomErr := h.roomAdmissionLocked(&input)
+			if roomErr == nil {
+				roomErr = h.checkpointAdmitLocked(w, int64(timeout), roomRevision)
+			}
 			if roomErr != nil {
 				release()
 				h.rollbackRoomLivenessLocked(w)

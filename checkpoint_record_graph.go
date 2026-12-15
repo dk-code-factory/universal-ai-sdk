@@ -181,7 +181,9 @@ func (x *checkpointIdentityIndex) reference(ref checkpointReference) bool {
 
 func (x *checkpointIdentityIndex) work(id string) bool { _, ok := x.works[id]; return ok }
 func (x *checkpointIdentityIndex) recipient(work string, p checkpointRecipient) bool {
-	if _, ok := x.participants[[2]string{p.Participant, p.AgentID}]; !ok {
+	// An exact unchanged row already proved this recipient at its original cut.
+	// New or changed rows must still resolve against the current membership.
+	if _, ok := x.participants[[2]string{p.Participant, p.AgentID}]; !ok && !x.historical {
 		return false
 	}
 	if p.AssignmentID == "" {
@@ -219,7 +221,7 @@ func checkpointValidateRecordGraph(r checkpointStateRecord, x *checkpointIdentit
 		v := r.Assignment
 		valid = x.work(v.WorkID) && (v.Unowned || x.recipient(v.WorkID, checkpointRecipient{v.Participant, v.AgentID, v.AssignmentID, v.Epoch}))
 		for _, alias := range v.Candidates {
-			valid = valid && x.aliases[alias]
+			valid = valid && (x.historical || x.aliases[alias])
 		}
 		if v.PipelineStageID != "" {
 			valid = valid && x.works[v.WorkID].Mode == "pipeline"
