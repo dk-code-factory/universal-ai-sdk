@@ -96,6 +96,8 @@ func TestConnectionCausalRepairBothOrdersAndSealing(t *testing.T) {
 	for _, prebound := range []bool{false, true} {
 		for _, bounded := range []bool{false, true} {
 			t.Run(fmt.Sprint(prebound, "/", bounded), func(t *testing.T) {
+				t.Parallel()
+
 				f := connectionFixture(t, prebound, bounded, 2, nil)
 				sessions := f.start(t, "work", false)
 				// Clean intake closure precedes any proposal; admitted recipe still progresses.
@@ -204,6 +206,8 @@ func TestConnectionRevisionBoundaryAndHostAcceptance(t *testing.T) {
 	for _, cap := range []int{0, 1} {
 		for _, mode := range []string{"cancel", "await_policy"} {
 			t.Run(fmt.Sprint(cap, "/", mode), func(t *testing.T) {
+				t.Parallel()
+
 				f := connectionFixture(t, false, false, 2, func(o *CollaborationOptions) {
 					o.Connection.ReviewRevise.MaxRevisions = &cap
 					o.Connection.ReviewRevise.Exhaustion = mode

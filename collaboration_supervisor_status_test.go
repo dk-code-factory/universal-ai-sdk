@@ -13,6 +13,8 @@ func TestSupervisorDuplicateStatusSuggestionRetainsEveryRequestResult(t *testing
 
 	for _, arrival := range []string{"pending", "completed"} {
 		t.Run(arrival, func(t *testing.T) {
+			t.Parallel()
+
 			reports := make(chan WorkReport, 2)
 			release := make(chan struct{})
 			var policyCalls atomic.Int32

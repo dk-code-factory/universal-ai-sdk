@@ -10,6 +10,8 @@ import (
 )
 
 func TestReplacementRetirementPeerReceiptCapacityIsAtomic(t *testing.T) {
+	t.Parallel()
+
 	for _, test := range []struct {
 		name            string
 		capacity, works int
@@ -27,6 +29,8 @@ func TestReplacementRetirementPeerReceiptCapacityIsAtomic(t *testing.T) {
 		{"partial_route_full_no_terminal", 1, 1, "a", []string{"a", "b"}, false, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
 			decisions := make(chan CoordinatorDecision, 8)
 			sessions := make(chan collaborationToolSession, 4)
 			release := make(chan struct{})
@@ -164,12 +168,21 @@ func TestReplacementRetirementPeerReceiptCapacityIsAtomic(t *testing.T) {
 			if recovered != candidate || candidate.Status().Closed || len(candidate.Results()) != 0 {
 				t.Fatal("borrowed candidate recovery changed")
 			}
-			once.Do(func() { close(release) })
 			if !test.reject {
 				for _, work := range snapshot.AssignedWork {
 					f.control <- CollaborationControl{CancelWorkID: work.WorkID}
 				}
+				// Cancel pending peer deliveries before releasing their physical owners.
+				collabEventually(t, func() bool {
+					for _, work := range f.h.Snapshot().AssignedWork {
+						if !work.CancellationRequested {
+							return false
+						}
+					}
+					return true
+				})
 			}
+			once.Do(func() { close(release) })
 			for i := 0; i < test.works; i++ {
 				if out := collabReceive(t, f.h.AssignedOutcomes()); !out.Work.Settled {
 					t.Fatal(out)
@@ -198,8 +211,12 @@ func TestReplacementRetirementPeerReceiptCapacityIsAtomic(t *testing.T) {
 }
 
 func TestReplacementLegacyRetirementPeerReceiptCapacity(t *testing.T) {
+	t.Parallel()
+
 	for _, capacity := range []int{1, 2} {
 		t.Run(fmt.Sprint(capacity), func(t *testing.T) {
+			t.Parallel()
+
 			decisions := make(chan CoordinatorDecision, 4)
 			sessions := make(chan collaborationToolSession, 1)
 			release := make(chan struct{})
@@ -268,6 +285,8 @@ func TestReplacementLegacyRetirementPeerReceiptCapacity(t *testing.T) {
 }
 
 func TestReplacementLivenessOverflowStopsAfterCompleteTransfer(t *testing.T) {
+	t.Parallel()
+
 	clock := manualClockForTest(t, time.Now())
 	decisions := make(chan CoordinatorDecision, 4)
 	sessions := make(chan collaborationToolSession, 4)

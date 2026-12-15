@@ -43,6 +43,8 @@ func TestQuestionAnswerValidation(t *testing.T) {
 		"canceled with answers": {Canceled: true, Answers: good.Answers},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
 			if !errors.Is(validateAnswers(request, response), ErrQuestionInvalid) {
 				t.Fatal(response)
 			}
@@ -194,6 +196,8 @@ func TestNativeQuestionWireMappings(t *testing.T) {
 		"annotations":         strings.TrimSuffix(string(claude), "}") + `,"annotations":{"Pick checks":{"notes":"secret"}}}`,
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
 			if _, err := parseClaudeQuestions(json.RawMessage(input)); err == nil {
 				t.Fatal("unsupported accepted")
 			}
@@ -307,6 +311,8 @@ func TestCodexQuestionChoiceNotesAndFreeform(t *testing.T) {
 		{"blank note omitted", QuestionAnswer{QuestionID: "choice", OptionIDs: []string{choice.Options[2].ID}, Notes: questionText(" ")}, `["None of the above"]`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
 			response := QuestionResponse{Answers: []QuestionAnswer{tc.answer, {QuestionID: "free", Text: questionText(" detail ")}}}
 			if err := validateAnswers(request, response); err != nil {
 				t.Fatal(err)
@@ -325,6 +331,8 @@ func TestCodexQuestionChoiceNotesAndFreeform(t *testing.T) {
 		"unknown option":                       {QuestionID: "choice", OptionIDs: []string{"missing"}, Notes: questionText("Custom")},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
 			if validateAnswers(request, QuestionResponse{Answers: []QuestionAnswer{answer, {QuestionID: "free", Text: questionText("detail")}}}) == nil {
 				t.Fatal("invalid answer accepted")
 			}

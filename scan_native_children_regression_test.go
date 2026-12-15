@@ -61,6 +61,8 @@ func TestNativeCodexAncestryRepairDoesNotInventLaunchOrigin(t *testing.T) {
 	for _, discovery := range []string{"spawn", "activity"} {
 		for _, parentFirst := range []bool{false, true} {
 			t.Run(discovery+map[bool]string{false: "/child-first", true: "/parent-first"}[parentFirst], func(t *testing.T) {
+				t.Parallel()
+
 				r := parserRouter(Codex)
 				s, err := r.begin(Request{TaskID: "host-task", Correlation: Correlation{WorkID: "work"}})
 				if err != nil {
@@ -119,6 +121,8 @@ func TestNativeChildrenReadFailureMarksCachedSnapshotLost(t *testing.T) {
 }
 
 func TestNativeChildTerminalPublicationSurvivesOriginRepair(t *testing.T) {
+	t.Parallel()
+
 	r := parserRouter(Codex)
 	s, err := r.begin(Request{TaskID: "host-task"})
 	if err != nil {
@@ -158,6 +162,8 @@ func TestNativeChildTerminalPublicationSurvivesOriginRepair(t *testing.T) {
 }
 
 func TestNativeChildOriginRepairCannotPublishAfterObservationLoss(t *testing.T) {
+	t.Parallel()
+
 	r := parserRouter(Codex)
 	closed := make(chan struct{})
 	close(closed)

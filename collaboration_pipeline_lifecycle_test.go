@@ -10,6 +10,8 @@ import (
 )
 
 func TestPipelineRuntimePartialUnusedCancellationHasImmutableSeal(t *testing.T) {
+	t.Parallel()
+
 	g := pipelineFanInFixture(PipelinePartial)
 	g.Stages[0].Join.Unused = PipelineUnusedCancel
 	f, input := pipelineFixture(t, g, true, pipelinePolicy, nil)
@@ -54,6 +56,8 @@ func TestPipelineRuntimePartialUnusedCancellationHasImmutableSeal(t *testing.T) 
 }
 
 func TestPipelineRuntimeOwnershipEpochRequiresReconciliationAndFreshTransform(t *testing.T) {
+	t.Parallel()
+
 	g := pipelineLinearFixture(false)
 	g.Limits.MaxAttempts = 2
 	g.Limits.MaxHistory = 21
@@ -114,6 +118,8 @@ func TestPipelineRuntimeOwnershipEpochRequiresReconciliationAndFreshTransform(t 
 }
 
 func TestPipelineRuntimeLivenessExactStageAndPhysicalPing(t *testing.T) {
+	t.Parallel()
+
 	clock, _ := NewManualCollaborationClock(time.Date(2040, 1, 1, 0, 0, 0, 0, time.UTC))
 	f, input := pipelineFixture(t, pipelineLinearFixture(true), true, pipelinePolicy, func(o *collaborationOptions) { o.WorkLiveness = livenessOptions(clock) })
 	pipelineSubmit(t, f, input, "ping")
@@ -181,6 +187,8 @@ func TestPipelineRuntimeLivenessExactStageAndPhysicalPing(t *testing.T) {
 }
 
 func TestPipelineRuntimeStagePolicyRetryReceiptAndConflict(t *testing.T) {
+	t.Parallel()
+
 	f, input := pipelineFixture(t, pipelineLinearFixture(false), true, rejectPipelinePolicy, nil)
 	pipelineSubmit(t, f, input, "retry-receipt")
 	first := collabReceive(t, f.sessions)

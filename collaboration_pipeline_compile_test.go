@@ -44,6 +44,8 @@ func pipelineCompilerFixture() PipelineGraph {
 }
 
 func TestPipelineCompileOrderingAndCopies(t *testing.T) {
+	t.Parallel()
+
 	input := pipelineCompilerFixture()
 	compiled, err := CompilePipelineGraph(input)
 	if err != nil {
@@ -79,6 +81,8 @@ func TestPipelineCompileOrderingAndCopies(t *testing.T) {
 }
 
 func TestPipelineCompileInvalidDeclarations(t *testing.T) {
+	t.Parallel()
+
 	maxInt := int(^uint(0) >> 1)
 	tests := []struct {
 		name string
@@ -169,6 +173,8 @@ func TestPipelineCompileInvalidDeclarations(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
 			g := pipelineCompilerFixture()
 			tc.edit(&g)
 			compiled, err := CompilePipelineGraph(g)
@@ -180,6 +186,8 @@ func TestPipelineCompileInvalidDeclarations(t *testing.T) {
 }
 
 func TestPipelineCompilePoliciesAndNoCallbacks(t *testing.T) {
+	t.Parallel()
+
 	var calls atomic.Int32
 	branch := func(context.Context, PipelineBranchInput) ([]string, error) { calls.Add(1); return nil, nil }
 	join := func(context.Context, PipelineJoinInput) ([]string, error) { calls.Add(1); return nil, nil }
@@ -234,6 +242,8 @@ func TestPipelineCompilePoliciesAndNoCallbacks(t *testing.T) {
 }
 
 func TestPipelineCompileInvalidPolicies(t *testing.T) {
+	t.Parallel()
+
 	selectBranch := func(context.Context, PipelineBranchInput) ([]string, error) { panic("compiler executed branch") }
 	selectJoin := func(context.Context, PipelineJoinInput) ([]string, error) { panic("compiler executed partial join") }
 	for _, tc := range []struct {
@@ -277,6 +287,8 @@ func TestPipelineCompileInvalidPolicies(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
 			g := pipelineCompilerFixture()
 			g.Stages[2].Branch = PipelineBranchPolicy{Mode: PipelineBranchSelect, MaxSelected: 1, Empty: PipelineEmptyReject, OnError: PipelineWaitDeadline, Select: selectBranch}
 			g.Stages[0].Join.Mode = PipelinePartial
@@ -291,6 +303,8 @@ func TestPipelineCompileInvalidPolicies(t *testing.T) {
 }
 
 func TestPipelineCompileCyclesAndUnselectedNodes(t *testing.T) {
+	t.Parallel()
+
 	for _, length := range []int{2, 3, 64} {
 		g := PipelineGraph{Input: PipelineValueContract{Kind: PipelineText, MaxBytes: 16}}
 		for i := 0; i < length; i++ {
@@ -339,6 +353,8 @@ type pipelineSchemaKey string
 func (pipelineSchemaKey) MarshalText() ([]byte, error) { panic("schema key callback executed") }
 
 func TestPipelineCompileStructuredSchemaAndCopies(t *testing.T) {
+	t.Parallel()
+
 	schema := map[string]any{"type": "object", "properties": map[string]any{"n": map[string]any{"type": "integer", "minimum": json.Number("9007199254740993")}}, "required": []string{"n"}, "additionalProperties": false}
 	g := pipelineStructuredFixture(schema)
 	c, err := CompilePipelineGraph(g)
@@ -377,6 +393,8 @@ func TestPipelineCompileStructuredSchemaAndCopies(t *testing.T) {
 }
 
 func TestPipelineCompileInvalidSchemas(t *testing.T) {
+	t.Parallel()
+
 	var calls atomic.Int32
 	cycle := map[string]any{}
 	cycle["cycle"] = cycle
@@ -407,6 +425,8 @@ func TestPipelineCompileInvalidSchemas(t *testing.T) {
 		{"schema aggregate bound", map[string]any{"title": strings.Repeat("x", 100)}, func(g *PipelineGraph) { g.Limits.MaxDescriptorBytes = 200 }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
 			g := pipelineStructuredFixture(tc.schema)
 			if tc.edit != nil {
 				tc.edit(&g)
@@ -422,6 +442,8 @@ func TestPipelineCompileInvalidSchemas(t *testing.T) {
 }
 
 func TestPipelineCompileConcurrentSnapshots(t *testing.T) {
+	t.Parallel()
+
 	g := pipelineStructuredFixture(map[string]any{"type": "object"})
 	c, err := CompilePipelineGraph(g)
 	if err != nil {
@@ -458,6 +480,8 @@ func TestPipelineCompileConcurrentSnapshots(t *testing.T) {
 }
 
 func TestPipelineCompileCapacityBoundaries(t *testing.T) {
+	t.Parallel()
+
 	g := pipelineCompilerFixture()
 	g.Limits = PipelineGraphLimits{MaxStages: 5, MaxEdges: 4, MaxDepth: 3, MaxFanOut: 2, MaxIDBytes: 10, MaxResponsibilityBytes: 24, MaxValueBytes: 256, MaxHistory: 94, MaxAttempts: 4, MaxWorkers: 1, CallbackTimeout: time.Nanosecond}
 	c, err := CompilePipelineGraph(g)
@@ -491,6 +515,8 @@ func TestPipelineCompileCapacityBoundaries(t *testing.T) {
 }
 
 func TestPipelineCompileLocalReferencesAndProjection(t *testing.T) {
+	t.Parallel()
+
 	schema := map[string]any{"$defs": map[string]any{"count": map[string]any{"type": "integer", "minimum": 2}}, "$ref": "#/$defs/count"}
 	c, err := CompilePipelineGraph(pipelineStructuredFixture(schema))
 	if err != nil {
@@ -529,6 +555,8 @@ func (*pipelineByteMarshaler) MarshalJSON() ([]byte, error) {
 }
 
 func TestPipelineCompileRejectsAddressableSchemaCallbacks(t *testing.T) {
+	t.Parallel()
+
 	for _, value := range []any{[]pipelinePointerMarshaler{"x"}, []pipelineByteMarshaler{1}} {
 		if c, err := CompilePipelineGraph(pipelineStructuredFixture(map[string]any{"const": value})); c != nil || !errors.Is(err, ErrPipelineGraph) {
 			t.Fatal(c, err)
@@ -537,6 +565,8 @@ func TestPipelineCompileRejectsAddressableSchemaCallbacks(t *testing.T) {
 }
 
 func TestPipelineCompileHistoryFloorAndGenerationBudget(t *testing.T) {
+	t.Parallel()
+
 	text := PipelineValueContract{Kind: PipelineText, MaxBytes: 256}
 	g := PipelineGraph{Input: text, Limits: PipelineGraphLimits{MaxStages: 5, MaxEdges: 4, MaxDepth: 5, MaxFanOut: 1, MaxHistory: 94, MaxAttempts: 4}}
 	ids := []string{"root", "middle1", "middle2", "middle3", "leaf"}

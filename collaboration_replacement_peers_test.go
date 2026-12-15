@@ -12,6 +12,8 @@ func TestReplacementPeerUnclaimedInvalidationAndClaimedRetention(t *testing.T) {
 
 	for _, claimFirst := range []bool{false, true} {
 		t.Run(fmt.Sprint(claimFirst), func(t *testing.T) {
+			t.Parallel()
+
 			f := newAssignedFixture(t, false, 3, rejectWorkPolicy, func(o *CollaborationOptions) {
 				ownershipOptions(o)
 				o.Peers = &PeerOptions{}

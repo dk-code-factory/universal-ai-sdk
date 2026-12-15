@@ -160,6 +160,8 @@ func TestPeerDirectedAndGroupExactApproval(t *testing.T) {
 
 	for _, prebound := range []bool{false, true} {
 		t.Run(fmt.Sprint(prebound), func(t *testing.T) {
+			t.Parallel()
+
 			f := newPeerFixture(t, 3, nil, prebound)
 			if err := f.h.SetPeerGroup("reviewers", "b", "c"); err != nil {
 				t.Fatal(err)
@@ -282,6 +284,8 @@ func TestPeerToolBoundaryAndFallbackClaims(t *testing.T) {
 
 	for _, claim := range []bool{true, false} {
 		t.Run(fmt.Sprint(claim), func(t *testing.T) {
+			t.Parallel()
+
 			f := newPeerFixture(t, 2, nil, false)
 			source := f.start(t, "chain", "a")
 			root := peerPropose(t, source, "root", "b")
@@ -469,6 +473,8 @@ func TestPeerCancellationAfterOriginalOutcomeAndPolicyClosure(t *testing.T) {
 
 	for _, action := range []string{"cancel", "policy-close", "close", "external-close", "timeout"} {
 		t.Run(action, func(t *testing.T) {
+			t.Parallel()
+
 			f := newPeerFixture(t, 1, nil, false)
 			source := f.start(t, "pending", "a")
 			peerPropose(t, source, "pending", "b")
@@ -514,6 +520,8 @@ func TestPeerBoundedOverflowRetainsTerminalRoutes(t *testing.T) {
 
 	for _, bound := range []string{"proposals", "pending", "history", "receipts", "deliveries", "decisions", "oversized-decision"} {
 		t.Run(bound, func(t *testing.T) {
+			t.Parallel()
+
 			f := newPeerFixture(t, 1, func(o *PeerOptions) {
 				switch bound {
 				case "proposals":

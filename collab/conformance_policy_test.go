@@ -151,12 +151,17 @@ func conformanceConcurrencyOne(t *testing.T, factory conformanceFactory) {
 	f.input.Seal()
 	conformanceWait(t, f.ctx, f.pattern.Done())
 	conformanceLedger(t, f, 2*conformanceInitialCount(factory)+1)
-	t.Run("supervisor", func(t *testing.T) { conformanceSupervisor(t, factory) })
+	t.Run("supervisor", func(t *testing.T) {
+		t.Parallel()
+		conformanceSupervisor(t, factory)
+	})
 }
 
 func conformanceSupervisor(t *testing.T, factory conformanceFactory) {
 	for _, concurrency := range []int{1, 2} {
 		t.Run(fmt.Sprint("native_slots_", concurrency), func(t *testing.T) {
+			t.Parallel()
+
 			if factory.Pipeline && concurrency == 1 {
 				conformancePipelineSupervisorOne(t, factory)
 				return
@@ -278,6 +283,8 @@ func conformanceSupervisor(t *testing.T, factory conformanceFactory) {
 func conformanceStale(t *testing.T, factory conformanceFactory) {
 	for _, change := range []string{"group", "grant", "policy", "cancel"} {
 		t.Run(change, func(t *testing.T) {
+			t.Parallel()
+
 			f := conformanceNew(t, factory, nil)
 			conformanceAdmit(t, f, conformanceBaseWork(factory, "stale", "a"))
 			initial := conformanceTurns(t, f, "stale", conformanceAliases(factory, "a")...)
@@ -337,6 +344,8 @@ func conformanceStale(t *testing.T, factory conformanceFactory) {
 	}
 
 	t.Run("delayed_host_policy", func(t *testing.T) {
+		t.Parallel()
+
 		var f *conformanceFixture
 		var gate *collabfixture.Barrier
 		f = conformanceNew(t, factory, func(s *conformanceSettings, _ *agents.Options) {
@@ -384,7 +393,10 @@ func conformanceStale(t *testing.T, factory conformanceFactory) {
 }
 
 func conformanceVisibility(t *testing.T, factory conformanceFactory) {
-	t.Run("interleaved", func(t *testing.T) { conformanceInterleavedStream(t, factory) })
+	t.Run("interleaved", func(t *testing.T) {
+		t.Parallel()
+		conformanceInterleavedStream(t, factory)
+	})
 	f := conformanceNew(t, factory, nil)
 	conformanceAdmit(t, f, conformanceBaseWork(factory, "view", "a"))
 	initial := conformanceTurns(t, f, "view", conformanceAliases(factory, "a")...)

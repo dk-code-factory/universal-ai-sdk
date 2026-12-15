@@ -75,6 +75,8 @@ func TestWorkLivenessExactReportsAndPendingNativeBoundary(t *testing.T) {
 
 	for _, prebound := range []bool{false, true} {
 		t.Run(map[bool]string{false: "bridge", true: "prebound"}[prebound], func(t *testing.T) {
+			t.Parallel()
+
 			clock := newCoordinatorClock()
 			f := newAssignedFixture(t, prebound, 3, rejectWorkPolicy, func(o *CollaborationOptions) { o.WorkLiveness = livenessOptions(clock) })
 			ss := f.start(t, "shared", true)
@@ -340,6 +342,8 @@ func TestWorkLivenessInternalGuardBothOrdersAndRejectedWorkload(t *testing.T) {
 
 	for _, invalidFirst := range []bool{true, false} {
 		t.Run(map[bool]string{true: "reset_wins", false: "claim_wins"}[invalidFirst], func(t *testing.T) {
+			t.Parallel()
+
 			clock := newCoordinatorClock()
 			f := newAssignedFixture(t, false, 2, rejectWorkPolicy, func(o *CollaborationOptions) { o.WorkLiveness = livenessOptions(clock) })
 			f.input <- AssignedWork{ID: "work", Goal: "goal", Assignments: []WorkAssignment{{Participant: "a", Responsibility: "implement"}}}
@@ -412,6 +416,8 @@ func TestWorkLivenessHandlerCancellationDrainAndOverflow(t *testing.T) {
 
 	for _, mode := range []string{"timeout", "close", "terminal", "external", "receipt_overflow", "escalation_overflow"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+
 			clock := newCoordinatorClock()
 			entered := make(chan struct{}, 1)
 			canceled := make(chan struct{}, 1)
@@ -664,6 +670,8 @@ func TestWorkLivenessHostTerminalAndInputClosure(t *testing.T) {
 
 	for _, terminalPolicy := range []bool{false, true} {
 		t.Run(map[bool]string{false: "closed_input_drains", true: "host_terminal"}[terminalPolicy], func(t *testing.T) {
+			t.Parallel()
+
 			clock := newCoordinatorClock()
 			policy := rejectWorkPolicy
 			if terminalPolicy {

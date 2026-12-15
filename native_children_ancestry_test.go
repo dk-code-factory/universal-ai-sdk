@@ -51,6 +51,8 @@ func TestNativeChildContradictoryAncestryNeverPublishesCycle(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
 			r := parserRouter(Codex)
 			edge := func(link [2]string) {
 				body, _ := json.Marshal(map[string]any{"thread": map[string]any{"id": link[0], "parentThreadId": link[1]}})

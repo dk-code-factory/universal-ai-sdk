@@ -12,6 +12,8 @@ import (
 )
 
 func TestReplacementNativeParent7To10Child3To500(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	release := filepath.Join(t.TempDir(), "child-release")
 	input := make(chan Work, 2)

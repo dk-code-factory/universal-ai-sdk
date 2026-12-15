@@ -141,6 +141,8 @@ func TestCoordinatorAtomicRouteStateAndHostValidation(t *testing.T) {
 
 	for _, prebound := range []bool{false, true} {
 		t.Run(fmt.Sprint(prebound), func(t *testing.T) {
+			t.Parallel()
+
 			entered, release := make(chan CoordinatorRequest, 1), make(chan struct{})
 			var h *Collaboration
 			f := newCoordinatorFixture(t, prebound, func(o *CoordinatorOptions) {
@@ -235,6 +237,8 @@ func TestCoordinatorStaleValidationAndNoPartialEffects(t *testing.T) {
 
 	for _, change := range []string{"group", "grant", "detach", "invalid-final-effect"} {
 		t.Run(change, func(t *testing.T) {
+			t.Parallel()
+
 			entered, release := make(chan struct{}, 1), make(chan struct{})
 			f := newCoordinatorFixture(t, false, func(o *CoordinatorOptions) {
 				o.ValidateGrants = func(ctx context.Context, _ CoordinatorRequest, _ CoordinatorDecision) error {
@@ -410,6 +414,8 @@ func TestCoordinatorClockTimeoutAndClosedInput(t *testing.T) {
 
 	for _, mode := range []string{"nil", "closed", "slow", "cancel-after-source"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+
 			clock := newCoordinatorClock()
 			entered := make(chan struct{}, 1)
 			f := newCoordinatorFixture(t, false, func(o *CoordinatorOptions) {
@@ -632,6 +638,8 @@ func TestCoordinatorHostGrantDenialAndSourceRevocation(t *testing.T) {
 
 	for _, mode := range []string{"missing", "denied", "source-revoked", "external-close"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+
 			entered, release := make(chan struct{}, 1), make(chan struct{})
 			f := newCoordinatorFixture(t, false, func(o *CoordinatorOptions) {
 				if mode != "missing" {
@@ -682,6 +690,8 @@ func TestCoordinatorBoundedOutputsWorkersAndDecisionHistory(t *testing.T) {
 
 	for _, mode := range []string{"requests", "results", "history", "workers"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+
 			entered := make(chan struct{}, 4)
 			f := newCoordinatorFixture(t, false, func(o *CoordinatorOptions) {
 				switch mode {
@@ -760,6 +770,8 @@ func TestCoordinatorConcurrentMetadataReadSetAndPolicyVersion(t *testing.T) {
 
 	for _, change := range []string{"metadata", "policy"} {
 		t.Run(change, func(t *testing.T) {
+			t.Parallel()
+
 			entered, release := make(chan struct{}, 1), make(chan struct{})
 			f := newCoordinatorFixture(t, false, func(o *CoordinatorOptions) {
 				o.ValidateGrants = func(ctx context.Context, _ CoordinatorRequest, _ CoordinatorDecision) error {
@@ -979,6 +991,8 @@ func TestCoordinatorInterruptOriginalIdentityAndSettlement(t *testing.T) {
 
 	for _, kind := range []string{"accept", "revise"} {
 		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+
 			b := newInterruptBackend()
 			runGate, controlGate := make(chan struct{}), make(chan struct{})
 			b.returnGate = runGate
@@ -1184,6 +1198,8 @@ func TestCoordinatorStateUsesIndependentCurrentGrant(t *testing.T) {
 
 	for _, prebound := range []bool{false, true} {
 		t.Run(fmt.Sprint(prebound), func(t *testing.T) {
+			t.Parallel()
+
 			f := newCoordinatorFixture(t, prebound, nil)
 			s := f.start(t, "independent-grant", "a")
 			if err := f.h.SetToolGrants("a", "coordinate"); err != nil {
@@ -1277,6 +1293,8 @@ func TestCoordinatorUnavailableDiagnosticMatchesState(t *testing.T) {
 
 	for _, mode := range []string{"work-stopped", "admission-stopped", "input-closed"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+
 			f := newCoordinatorFixture(t, false, nil)
 			s := f.start(t, "diagnostic", "a")
 			switch mode {

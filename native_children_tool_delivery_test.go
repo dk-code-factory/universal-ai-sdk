@@ -87,6 +87,8 @@ func TestNativeMainToolRunCallbackWithoutObserver(t *testing.T) {
 
 	for _, p := range []Provider{Claude, Codex, Antigravity} {
 		t.Run(string(p), func(t *testing.T) {
+			t.Parallel()
+
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			b := fixtureRuntime(t, p, "GEMINI_API_KEY=fixture-api-key")
@@ -118,6 +120,8 @@ func TestNativeMainToolObserverDeliversOnceWithoutWorkAssociation(t *testing.T) 
 
 	for _, p := range []Provider{Claude, Codex, Antigravity} {
 		t.Run(string(p), func(t *testing.T) {
+			t.Parallel()
+
 			ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 			defer cancel()
 			b := &forwardingNativeToolBackend{SDKRuntime: fixtureRuntime(t, p, "GEMINI_API_KEY=fixture-api-key")}
@@ -198,6 +202,8 @@ func TestNativeOlderChildToolDuringLaterTurnHasNoWorkAssociation(t *testing.T) {
 
 	for _, p := range []Provider{Claude, Codex} {
 		t.Run(string(p), func(t *testing.T) {
+			t.Parallel()
+
 			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 			defer cancel()
 			release := filepath.Join(t.TempDir(), "release")

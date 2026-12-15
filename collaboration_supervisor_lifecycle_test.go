@@ -82,6 +82,8 @@ func TestSupervisorRoleConfigurationAndAttachmentOrders(t *testing.T) {
 
 	for _, mode := range []string{"schema", "busy", "closed", "leased", "code-input", "alias", "same-name"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			bridge := mustBridge(t, CollaborationPeerOperation())
@@ -177,6 +179,8 @@ func TestSupervisorInjectedClockQueueTurnAndRootDeadlines(t *testing.T) {
 
 	for _, mode := range []string{"queue", "turn", "root"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+
 			clock := newCoordinatorClock()
 			f := newSupervisorFixture(t, 1, SupervisorOptions{TurnTimeout: time.Second}, func(o *CollaborationOptions) { o.Coordinator.Clock = clock })
 			source := f.start(t, "deadline")
@@ -231,6 +235,8 @@ func TestSupervisorFiniteRepairTurnPromptResponseAndOutputBounds(t *testing.T) {
 
 	for _, mode := range []string{"repairs", "root-turns", "turns", "requests", "pending", "prompt", "response", "output"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+
 			o := SupervisorOptions{}
 			switch mode {
 			case "root-turns":
@@ -340,6 +346,8 @@ func TestSupervisorSerializedQueueAndRepairsKeepAdmissionDeadline(t *testing.T) 
 
 	for _, mode := range []string{"queue", "repair", "stale-repair"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+
 			clock := newCoordinatorClock()
 			f := newSupervisorFixture(t, 2, SupervisorOptions{TurnTimeout: time.Second}, func(o *CollaborationOptions) {
 				o.Coordinator.Clock = clock
@@ -398,6 +406,8 @@ func TestSupervisorCallbackClosureReadSetsAndFIFOProcessing(t *testing.T) {
 
 	for _, mode := range []string{"validator-close", "fifo"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+
 			entered, release := make(chan struct{}), make(chan struct{})
 			var once sync.Once
 			unblock := func() { once.Do(func() { close(release) }) }
@@ -471,6 +481,8 @@ func TestSupervisorSeparateStatusReceiptsUnauthorizedStaleAndPolicyClosure(t *te
 
 	for _, mode := range []string{"unauthorized", "stale", "stale-room", "policy-close"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+
 			entered, release := make(chan struct{}), make(chan struct{})
 			var once sync.Once
 			unblock := func() { once.Do(func() { close(release) }) }

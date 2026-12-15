@@ -17,6 +17,8 @@ func TestConnectionRecipeReadinessBothCatalogOrders(t *testing.T) {
 
 	for _, prebound := range []bool{false, true} {
 		t.Run(fmt.Sprint(prebound), func(t *testing.T) {
+			t.Parallel()
+
 			f := connectionFixture(t, prebound, false, 2, nil)
 			if err := f.h.Detach("b"); err != nil {
 				t.Fatal(err)
@@ -54,6 +56,8 @@ func TestConnectionDirectedExchangeAndImmutablePair(t *testing.T) {
 
 	for _, prebound := range []bool{false, true} {
 		t.Run(fmt.Sprint(prebound), func(t *testing.T) {
+			t.Parallel()
+
 			f := connectionFixture(t, prebound, false, 2, func(o *CollaborationOptions) { o.Connection.ReviewRevise = nil })
 			ss := f.start(t, "direct", false)
 			start, results := make(chan struct{}), make(chan error, 2)
@@ -115,6 +119,8 @@ func TestConnectionC3OutsideLockReadSetAndPhysicalDrain(t *testing.T) {
 
 	for _, mutation := range []string{"artifact", "grant", "terminal"} {
 		t.Run(mutation, func(t *testing.T) {
+			t.Parallel()
+
 			entered, release := make(chan struct{}), make(chan struct{})
 			var once sync.Once
 			var h *Collaboration
@@ -182,6 +188,8 @@ func TestConnectionExactLastChildHostAcceptanceAndCopiedEvidence(t *testing.T) {
 
 	for _, cap := range []int{0, 1} {
 		t.Run(fmt.Sprint(cap), func(t *testing.T) {
+			t.Parallel()
+
 			f := connectionFixture(t, false, false, 2, func(o *CollaborationOptions) {
 				o.Connection.ReviewRevise.MaxRevisions = &cap
 				o.AssignedWork.StatusPolicy = func(_ context.Context, _ WorkReport, s AssignedWorkSnapshot) (WorkStatusDecision, error) {
@@ -564,6 +572,8 @@ func TestConnectionExplicitEpochContinuationKeepsOriginalRoot(t *testing.T) {
 
 	for _, cap := range []int{0, 1} {
 		t.Run(fmt.Sprint(cap), func(t *testing.T) {
+			t.Parallel()
+
 			f := connectionFixture(t, false, false, 2, func(o *CollaborationOptions) {
 				ownershipOptions(o)
 				o.Connection.ReviewRevise.MaxRevisions = &cap

@@ -12,6 +12,8 @@ func TestRoomConcurrentPeerGroupsAndExactWork(t *testing.T) {
 	for _, prebound := range []bool{false, true} {
 		for _, bounded := range []bool{false, true} {
 			t.Run(fmt.Sprint(prebound, "/", bounded), func(t *testing.T) {
+				t.Parallel()
+
 				decisions := make(chan CoordinatorDecision, 8)
 				f := roomFixture(t, prebound, bounded, 2, func(o *CollaborationOptions) {
 					o.Coordinator.Decisions = decisions
@@ -101,6 +103,8 @@ func TestRoomDelayedDecisionUsesCurrentCommonRevisions(t *testing.T) {
 
 	for _, change := range []string{"group", "grant", "policy", "membership"} {
 		t.Run(change, func(t *testing.T) {
+			t.Parallel()
+
 			decisions := make(chan CoordinatorDecision, 8)
 			f := roomFixture(t, false, false, 2, func(o *CollaborationOptions) { o.Coordinator.Decisions = decisions })
 			f.input <- roomOne("stale")

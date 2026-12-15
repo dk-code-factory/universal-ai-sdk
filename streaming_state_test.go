@@ -98,6 +98,8 @@ func TestClaudeCompletedBlocksRetained(t *testing.T) {
 	for _, enabled := range []bool{false, true} {
 		for _, mode := range []string{"singleton", "full"} {
 			t.Run(strconv.FormatBool(enabled)+"/"+mode, func(t *testing.T) {
+				t.Parallel()
+
 				var mu sync.Mutex
 				var events []Event
 				team := streamingTeam(t, Claude, enabled, func(e Event) { mu.Lock(); events = append(events, e); mu.Unlock() })
@@ -136,6 +138,8 @@ func TestClaudeCompletedBlockSnapshots(t *testing.T) {
 
 	for _, indexed := range []bool{false, true} {
 		t.Run(strconv.FormatBool(indexed), func(t *testing.T) {
+			t.Parallel()
+
 			var events []Event
 			c := newClaudeOutput(func(e Event) { events = append(events, e) })
 			var consumeErr error

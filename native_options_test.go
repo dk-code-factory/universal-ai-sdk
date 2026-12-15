@@ -68,6 +68,8 @@ func TestNativeOptionDiagnosticsPreserveTrustedReasons(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
 			// Invalid options reject before environment setup. Exercise both the local
 			// validator and the public Start boundary that performs a second safe wrap.
 			for _, check := range []func() error{
@@ -122,8 +124,12 @@ func TestNativeConstructorCategoryParity(t *testing.T) {
 		{"invalid billing", AgentConfig{Provider: Codex, Billing: "secret-credential"}, ErrUnsupportedFeature, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
 			for _, entry := range []string{"New", "Start"} {
 				t.Run(entry, func(t *testing.T) {
+					t.Parallel()
+
 					ctx, cancel := contentTestContext(t)
 					runtime := &SDKRuntime{}
 					var err error

@@ -8,6 +8,8 @@ import (
 )
 
 func TestReplacementEnableConcurrentWorkTransaction(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	for i := 0; i < 64; i++ {
@@ -52,6 +54,8 @@ func TestReplacementEnableConcurrentWorkTransaction(t *testing.T) {
 }
 
 func TestReplacementMoneyCheckpointFailureCompletesReservedSupervisor(t *testing.T) {
+	t.Parallel()
+
 	want := errors.New("host rejected financial-domain replacement")
 	var owner *replacementMoneyOwner
 	err := spendingSupervisorCancelledAfterReservation(t, func(f *supervisorFixture) error {
@@ -73,9 +77,15 @@ func TestReplacementMoneyCheckpointFailureCompletesReservedSupervisor(t *testing
 }
 
 func TestReplacementMoneyCoverageUsesRegisteredFamilyAndNestedScenario(t *testing.T) {
+	t.Parallel()
+
 	t.Run("renamed-wrapper", func(t *testing.T) {
+		t.Parallel()
+
 		replacementMoneyRunFamily(t, func(t *testing.T) {
 			t.Run("nested-scenario", func(t *testing.T) {
+				t.Parallel()
+
 				options := Options{Backend: backendFunc(func(context.Context, Request, func(Event)) (Response, error) { return Response{}, nil }), Agents: map[string]AgentConfig{"same": {Provider: Codex}}}
 				team, _ := spendingFamilyTeam(t, options)
 				replacementMoneyCheckpoint(t, team)

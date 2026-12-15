@@ -281,6 +281,8 @@ func TestCollaborationOutputOverflowRecovery(t *testing.T) {
 
 	for _, output := range []string{"admission", "outcome", "event"} {
 		t.Run(output, func(t *testing.T) {
+			t.Parallel()
+
 			started := make(chan struct{}, 4)
 			_, a := collaborationFixture(t, backendFunc(func(ctx context.Context, r Request, _ func(Event)) (Response, error) {
 				started <- struct{}{}
@@ -399,6 +401,8 @@ func TestCollaborationExternalCloseAndShutdownRunning(t *testing.T) {
 
 	for _, mode := range []string{"external", "shutdown"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+
 			started := make(chan struct{}, 1)
 			_, a := collaborationFixture(t, backendFunc(func(ctx context.Context, r Request, _ func(Event)) (Response, error) {
 				started <- struct{}{}
@@ -927,6 +931,8 @@ func TestCollaborationOverflowCancelsRunningAndQueued(t *testing.T) {
 
 	for _, output := range []string{"admission", "outcome", "event"} {
 		t.Run(output, func(t *testing.T) {
+			t.Parallel()
+
 			entered := make(chan struct{})
 			emitOverflow := make(chan struct{})
 			var calls atomic.Int32

@@ -28,8 +28,12 @@ func (c *failurePublicationContext) Err() error {
 }
 
 func TestNativeClaudeProtocolFailurePrecedesObserverPublication(t *testing.T) {
+	t.Parallel()
+
 	for _, mode := range []string{"missing-session", "foreign-session"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			b := fixtureRuntime(t, Claude)
 			req := Request{AgentID: "publication-instance", TaskID: "publication-task", Agent: AgentConfig{Provider: Claude, Model: "test"}, Prompt: "claude-result-" + mode}

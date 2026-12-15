@@ -34,9 +34,13 @@ func publicPipelinePolicy(_ context.Context, r agents.PipelineWorkReport, s agen
 	return d, nil
 }
 func TestPipelinePublicPersistentRunAndBothOrders(t *testing.T) {
+	t.Parallel()
+
 	for _, bounded := range []bool{false, true} {
 		for _, prebound := range []bool{false, true} {
 			t.Run(fmt.Sprint(bounded, "/", prebound), func(t *testing.T) {
+				t.Parallel()
+
 				ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 				var p *collab.Pipeline
 				var team *agents.Orchestrator
@@ -199,6 +203,8 @@ func checkPipelineConstructor(t *testing.T, build func(context.Context) (*collab
 }
 
 func TestPipelinePublicConstructionGuards(t *testing.T) {
+	t.Parallel()
+
 	g := publicPipelineGraph(t)
 	valid := func() collab.PipelineOptions {
 		return collab.PipelineOptions{
@@ -209,9 +215,13 @@ func TestPipelinePublicConstructionGuards(t *testing.T) {
 	// Positive controls establish that neither graph, policy nor other options
 	// independently reject the inputs used to isolate each guard below.
 	t.Run("valid-persistent", func(t *testing.T) {
+		t.Parallel()
+
 		checkPipelineConstructor(t, func(ctx context.Context) (*collab.Pipeline, error) { return collab.NewPipeline(ctx, valid()) }, nil)
 	})
 	t.Run("valid-run", func(t *testing.T) {
+		t.Parallel()
+
 		checkPipelineConstructor(t, func(ctx context.Context) (*collab.Pipeline, error) {
 			return collab.RunPipeline(ctx, collab.RunPipelineOptions{PipelineOptions: valid(), MaxAdmittedWork: 1, MaxElapsed: time.Second})
 		}, nil)
@@ -229,6 +239,8 @@ func TestPipelinePublicConstructionGuards(t *testing.T) {
 		}},
 	} {
 		t.Run("conflict/"+tc.name, func(t *testing.T) {
+			t.Parallel()
+
 			o := valid()
 			tc.conflict(&o.Collaboration)
 			checkPipelineConstructor(t, func(ctx context.Context) (*collab.Pipeline, error) { return collab.NewPipeline(ctx, o) }, agents.ErrPipeline)
@@ -243,6 +255,8 @@ func TestPipelinePublicConstructionGuards(t *testing.T) {
 		{"negative-elapsed", 1, -time.Nanosecond}, {"zero-elapsed", 1, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
 			checkPipelineConstructor(t, func(ctx context.Context) (*collab.Pipeline, error) {
 				return collab.RunPipeline(ctx, collab.RunPipelineOptions{PipelineOptions: valid(), MaxAdmittedWork: tc.count, MaxElapsed: tc.elapsed})
 			}, agents.ErrPipeline)
@@ -251,9 +265,13 @@ func TestPipelinePublicConstructionGuards(t *testing.T) {
 }
 
 func TestPipelinePublicMandatoryCompanionPolicy(t *testing.T) {
+	t.Parallel()
+
 	g := publicPipelineGraph(t)
 	for _, bounded := range []bool{false, true} {
 		t.Run(fmt.Sprint("bounded=", bounded), func(t *testing.T) {
+			t.Parallel()
+
 			checkPipelineConstructor(t, func(ctx context.Context) (*collab.Pipeline, error) {
 				o := collab.PipelineOptions{Graph: g, Collaboration: agents.CollaborationOptions{Coordinator: &agents.CoordinatorOptions{Decisions: make(chan agents.CoordinatorDecision)}}}
 				if bounded {

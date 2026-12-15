@@ -40,6 +40,8 @@ func runPatternOfflineProviderReuseAndLoss(t *testing.T, connection bool) {
 		for _, prebound := range []bool{false, true} {
 			for _, mode := range []string{"idle", "settled", "input", "count", "cancel", "overflow"} {
 				t.Run(fmt.Sprint(provider, "/", prebound, "/", mode), func(t *testing.T) {
+					t.Parallel()
+
 					native := fixtureRuntime(t, provider, "GEMINI_API_KEY=fixture-api-key")
 					ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 					var team *Orchestrator

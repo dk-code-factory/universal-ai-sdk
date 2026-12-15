@@ -75,6 +75,8 @@ func TestContentValidationAndRedactedErrors(t *testing.T) {
 		"block-count":           make([]ContentBlock, MaxContentBlocks+1),
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
 			_, err := snapshotContent(context.Background(), "", blocks)
 			if !errors.Is(err, ErrInvalidContent) {
 				t.Fatal("expected invalid input", err)
@@ -420,6 +422,8 @@ func TestCustomContentValidatorErrorsStayOpaque(t *testing.T) {
 		{"panicking error methods", panickingContentError{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
 			ctx, cancel := contentTestContext(t)
 			var calls atomic.Int32
 			backend := contentBackend{backendFunc: func(_ context.Context, r Request, _ func(Event)) (Response, error) {

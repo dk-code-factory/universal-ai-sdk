@@ -50,9 +50,13 @@ func pipelineSubmit(t *testing.T, f *assignedFixture, input chan PipelineWork, i
 	}
 }
 func TestPipelineRuntimeLinearAndSameAliasBothOrders(t *testing.T) {
+	t.Parallel()
+
 	for _, same := range []bool{false, true} {
 		for _, prebound := range []bool{false, true} {
 			t.Run(fmt.Sprint(same, "/", prebound), func(t *testing.T) {
+				t.Parallel()
+
 				f, input := pipelineFixture(t, pipelineLinearFixture(same), prebound, pipelinePolicy, nil)
 				pipelineSubmit(t, f, input, "linear")
 				close(input)
@@ -99,6 +103,8 @@ func TestPipelineRuntimeLinearAndSameAliasBothOrders(t *testing.T) {
 	}
 }
 func TestPipelineRuntimeHostRefusalDoesNotExecuteTarget(t *testing.T) {
+	t.Parallel()
+
 	f, input := pipelineFixture(t, pipelineLinearFixture(false), true, rejectPipelinePolicy, nil)
 	pipelineSubmit(t, f, input, "refused")
 	first := collabReceive(t, f.sessions)
@@ -191,8 +197,12 @@ func pipelineWaitAccepted(t *testing.T, f *assignedFixture, stage string) {
 	})
 }
 func TestPipelineRuntimeFanInParallelOrderedAndPartialFreeze(t *testing.T) {
+	t.Parallel()
+
 	for _, mode := range []PipelineJoinMode{PipelineAllSuccessful, PipelineAllSettled, PipelinePartial} {
 		t.Run(string(mode), func(t *testing.T) {
+			t.Parallel()
+
 			f, input := pipelineFixture(t, pipelineFanInFixture(mode), true, pipelinePolicy, nil)
 			pipelineSubmit(t, f, input, "fan-in")
 			close(input)
@@ -256,6 +266,8 @@ func TestPipelineRuntimeFanInParallelOrderedAndPartialFreeze(t *testing.T) {
 	}
 }
 func TestPipelineRuntimeSourceRouteAndFutureTargetReject(t *testing.T) {
+	t.Parallel()
+
 	f, input := pipelineFixture(t, pipelineLinearFixture(false), true, pipelinePolicy, nil)
 	pipelineSubmit(t, f, input, "route")
 	close(input)
@@ -303,6 +315,8 @@ func TestPipelineRuntimeSourceRouteAndFutureTargetReject(t *testing.T) {
 	collabDone(t, f.h.Done())
 }
 func TestPipelineRuntimeCountSealAndAdmissionErrors(t *testing.T) {
+	t.Parallel()
+
 	f, input := pipelineFixture(t, pipelineLinearFixture(false), true, pipelinePolicy, func(o *collaborationOptions) {
 		o.Pipeline.MaxAdmittedWork = 1
 		o.Pipeline.MaxElapsed = 7 * time.Second
@@ -329,6 +343,8 @@ func TestPipelineRuntimeCountSealAndAdmissionErrors(t *testing.T) {
 }
 
 func TestPipelineRuntimeOverlappingRootsKeepExactAssignmentAuthority(t *testing.T) {
+	t.Parallel()
+
 	// The first target remains native-active while a second root uses its source
 	// participant. Each root still owns only its original activation token.
 	f, input := pipelineFixture(t, pipelineLinearFixture(false), false, pipelinePolicy, func(o *collaborationOptions) {

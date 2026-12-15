@@ -32,6 +32,8 @@ func TestNativeChildrenCancellationAndProtocolLoss(t *testing.T) {
 	for _, p := range []Provider{Claude, Codex} {
 		for _, mode := range []string{"cancel", "protocol"} {
 			t.Run(string(p)+"/"+mode, func(t *testing.T) {
+				t.Parallel()
+
 				ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 				defer cancel()
 				release := filepath.Join(t.TempDir(), "release")

@@ -11,8 +11,12 @@ import (
 )
 
 func TestPipelineRuntimeInstalledStructuredContractAndPrecision(t *testing.T) {
+	t.Parallel()
+
 	for _, mode := range []string{"structured", "text_json", "schema_invalid", "schema_missing"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+
 			schema := map[string]any{"type": "object", "properties": map[string]any{"n": map[string]any{"type": "integer"}}, "required": []string{"n"}, "additionalProperties": false}
 			graph := pipelineLinearFixture(false)
 			contract := PipelineValueContract{Kind: PipelineStructured, MaxBytes: 256, Schema: schema}

@@ -19,6 +19,8 @@ func conformanceReplacementBoundaries(t *testing.T, factory conformanceFactory) 
 	modes := []string{"reject", "malformed", "stale_revision", "unapproved_expiry", "nil_candidate", "factory_error", "candidate_error", "factory_cancel_late", "factory_expire_late", "validator_cancel_late", "validator_expire_late", "validator_denied", "stale_groups", "stale_grants", "stale_work_policy", "stale_coordinator_policy", "cancel_work", "close_decisions", "close_factory_late", "candidate_close", "material_bounds", "exact_retry", "all_live_overlap"}
 	for _, mode := range modes {
 		t.Run("boundaries_"+mode, func(t *testing.T) {
+			t.Parallel()
+
 			f := conformanceNew(t, factory, func(s *conformanceSettings, _ *agents.Options) {
 				s.Common.WorkOwnership = &agents.WorkOwnershipOptions{Validate: func(context.Context, agents.WorkTransaction, agents.WorkOwnershipSnapshot) error { return nil }}
 			})
@@ -295,6 +297,8 @@ func conformanceReplacementRequiredProtocols(t *testing.T, factory conformanceFa
 				name = mode + "_live"
 			}
 			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+
 				f := conformanceNew(t, factory, func(s *conformanceSettings, _ *agents.Options) {
 					s.Common.WorkOwnership = &agents.WorkOwnershipOptions{Validate: func(context.Context, agents.WorkTransaction, agents.WorkOwnershipSnapshot) error { return nil }}
 				})

@@ -8,6 +8,8 @@ import (
 )
 
 func TestPipelineRuntimeExhaustedCallbackRevisionFailsBeforeInvocation(t *testing.T) {
+	t.Parallel()
+
 	g := pipelineLinearFixture(false)
 	called := make(chan struct{}, 1)
 	g.Stages[0].Input.Mode = PipelineTransform
@@ -47,6 +49,8 @@ func TestPipelineRuntimeExhaustedCallbackRevisionFailsBeforeInvocation(t *testin
 }
 
 func TestPipelineRuntimeIndependentHeldCallbackClaims(t *testing.T) {
+	t.Parallel()
+
 	g := pipelineLinearFixture(false)
 	g.Edges = nil
 	g.Stages = g.Stages[:1]
@@ -107,8 +111,12 @@ func TestPipelineRuntimeIndependentHeldCallbackClaims(t *testing.T) {
 }
 
 func TestPipelineRuntimeUnusedReturnDoesNotInvalidateFrozenTransform(t *testing.T) {
+	t.Parallel()
+
 	for _, unused := range []PipelineUnusedBranchPolicy{PipelineUnusedSettle, PipelineUnusedCancel} {
 		t.Run(string(unused), func(t *testing.T) {
+			t.Parallel()
+
 			g := pipelineFanInFixture(PipelinePartial)
 			g.Stages[0].Join.Unused = unused
 			entered, release := make(chan struct{}), make(chan struct{})
@@ -164,6 +172,8 @@ func TestPipelineRuntimeUnusedReturnDoesNotInvalidateFrozenTransform(t *testing.
 }
 
 func TestPipelineRuntimeInitiallyClosedAuthorityDoesNotInvokeCallback(t *testing.T) {
+	t.Parallel()
+
 	g := pipelineLinearFixture(false)
 	called := make(chan struct{}, 1)
 	g.Stages[1].Input.Mode = PipelineTransform
@@ -202,6 +212,8 @@ func TestPipelineRuntimeInitiallyClosedAuthorityDoesNotInvokeCallback(t *testing
 }
 
 func TestPipelineRuntimeFrozenDependencyRequiresExactCurrentCertificate(t *testing.T) {
+	t.Parallel()
+
 	g := pipelineLinearFixture(false)
 	entered, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
@@ -263,6 +275,8 @@ func TestPipelineRuntimeFrozenDependencyRequiresExactCurrentCertificate(t *testi
 }
 
 func TestPipelineRuntimeCallbackRevisionAdmissionOnlyNearMaximum(t *testing.T) {
+	t.Parallel()
+
 	g := pipelineLinearFixture(false)
 	g.Edges = nil
 	g.Stages = g.Stages[:1]

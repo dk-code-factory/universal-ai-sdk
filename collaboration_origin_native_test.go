@@ -117,6 +117,8 @@ func runCollaborationNativeOrigin(t *testing.T, recipe bool) {
 	for _, provider := range []Provider{Codex, Claude, Antigravity} {
 		for _, generic := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/generic=%v", provider, generic), func(t *testing.T) {
+				t.Parallel()
+
 				backend := fixtureRuntime(t, provider, "GEMINI_API_KEY=fixture-api-key")
 				ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 				defer cancel()

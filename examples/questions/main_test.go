@@ -206,6 +206,8 @@ func TestTerminalActiveCancellationReleasesOwnership(t *testing.T) {
 
 	for _, stage := range []string{"selection", "notes"} {
 		t.Run(stage, func(t *testing.T) {
+			t.Parallel()
+
 			e := newTerminalFixture(t)
 			activeCtx, cancel := context.WithCancel(e.ctx)
 			defer cancel()

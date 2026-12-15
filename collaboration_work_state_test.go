@@ -203,6 +203,8 @@ func TestAssignedWorkReportsRemainSeparateFromHostStatus(t *testing.T) {
 
 	for _, prebound := range []bool{false, true} {
 		t.Run(fmt.Sprint(prebound), func(t *testing.T) {
+			t.Parallel()
+
 			f := newAssignedFixture(t, prebound, 3, rejectWorkPolicy, nil)
 			ss := f.start(t, "shared", true)
 			for alias, s := range ss {
@@ -291,6 +293,8 @@ func TestAssignedWorkDifferentPolicies(t *testing.T) {
 
 	for _, accept := range []bool{false, true} {
 		t.Run(fmt.Sprint(accept), func(t *testing.T) {
+			t.Parallel()
+
 			policy := rejectWorkPolicy
 			if accept {
 				policy = acceptWorkPolicy
@@ -352,6 +356,8 @@ func TestAssignedWorkPolicyOutsideLocksAndStaleReadSet(t *testing.T) {
 
 	for _, change := range []string{"report", "room", "native"} {
 		t.Run(change, func(t *testing.T) {
+			t.Parallel()
+
 			entered := make(chan struct{}, 1)
 			release := make(chan struct{})
 			var once sync.Once
@@ -656,6 +662,8 @@ func TestAssignedWorkBackpressureTimeoutAndInputClosure(t *testing.T) {
 	t.Parallel()
 
 	t.Run("reports", func(t *testing.T) {
+		t.Parallel()
+
 		f := newAssignedFixture(t, false, 2, rejectWorkPolicy, func(o *CollaborationOptions) { o.AssignedWork.MaxReports = 1 })
 		ss := f.start(t, "full", false)
 		if _, err := assignedReport(t, ss["a"], "progress", "one"); err != nil {
@@ -671,6 +679,8 @@ func TestAssignedWorkBackpressureTimeoutAndInputClosure(t *testing.T) {
 		}
 	})
 	t.Run("abandoned_results", func(t *testing.T) {
+		t.Parallel()
+
 		f := newAssignedFixture(t, false, 2, rejectWorkPolicy, func(o *CollaborationOptions) { o.AssignedWork.ResultCapacity = 1 })
 		ss := f.start(t, "outputs", false)
 		if _, err := assignedReport(t, ss["a"], "progress", "one"); err != nil {
@@ -686,6 +696,8 @@ func TestAssignedWorkBackpressureTimeoutAndInputClosure(t *testing.T) {
 		}
 	})
 	t.Run("worker_bound", func(t *testing.T) {
+		t.Parallel()
+
 		entered := make(chan struct{}, 1)
 		policy := func(ctx context.Context, _ WorkReport, _ AssignedWorkSnapshot) (WorkStatusDecision, error) {
 			entered <- struct{}{}
@@ -704,6 +716,8 @@ func TestAssignedWorkBackpressureTimeoutAndInputClosure(t *testing.T) {
 		collabDone(t, f.h.Done())
 	})
 	t.Run("policy_timeout", func(t *testing.T) {
+		t.Parallel()
+
 		policy := func(ctx context.Context, _ WorkReport, _ AssignedWorkSnapshot) (WorkStatusDecision, error) {
 			<-ctx.Done()
 			return WorkStatusDecision{}, nil
@@ -721,8 +735,12 @@ func TestAssignedWorkBackpressureTimeoutAndInputClosure(t *testing.T) {
 		}
 	})
 	t.Run("drain_until_work_deadline", func(t *testing.T) {
+		t.Parallel()
+
 		for _, observeAfterExpiry := range []bool{false, true} {
 			t.Run(fmt.Sprintf("observe_after_expiry_%t", observeAfterExpiry), func(t *testing.T) {
+				t.Parallel()
+
 				f := newAssignedFixture(t, false, 2, rejectWorkPolicy, func(o *CollaborationOptions) { o.WorkTimeout = time.Second })
 				ss := f.start(t, "deadline", false)
 				finishPeerSession(ss["a"])
@@ -776,6 +794,8 @@ func TestAssignedWorkBackpressureTimeoutAndInputClosure(t *testing.T) {
 		}
 	})
 	t.Run("drain_until_caller_cancellation", func(t *testing.T) {
+		t.Parallel()
+
 		f := newAssignedFixture(t, false, 2, rejectWorkPolicy, nil)
 		w := assignedInput("deadline", false)
 		ctx, cancel := context.WithCancel(context.Background())
@@ -804,6 +824,8 @@ func TestAssignedWorkBackpressureTimeoutAndInputClosure(t *testing.T) {
 		}
 	})
 	t.Run("external_close", func(t *testing.T) {
+		t.Parallel()
+
 		f := newAssignedFixture(t, false, 2, rejectWorkPolicy, nil)
 		f.start(t, "external", false)
 		done := make(chan error, 1)
@@ -1028,6 +1050,8 @@ func TestAssignedWorkRejectsInvalidPolicyTransitionsAndRevisionExhaustion(t *tes
 
 	for _, status := range []WorkStatus{WorkPending, "unknown"} {
 		t.Run(string(status), func(t *testing.T) {
+			t.Parallel()
+
 			policy := func(_ context.Context, _ WorkReport, s AssignedWorkSnapshot) (WorkStatusDecision, error) {
 				return WorkStatusDecision{Revision: s.Revision, Status: status}, nil
 			}
@@ -1045,6 +1069,8 @@ func TestAssignedWorkRejectsInvalidPolicyTransitionsAndRevisionExhaustion(t *tes
 		})
 	}
 	t.Run("revision_exhaustion", func(t *testing.T) {
+		t.Parallel()
+
 		f := newAssignedFixture(t, false, 2, rejectWorkPolicy, nil)
 		ss := f.start(t, "exhausted", false)
 		f.h.mu.Lock()
@@ -1067,6 +1093,8 @@ func TestAssignedWorkParticipantProjectionPreservesCompletedNativeErrors(t *test
 	for _, prebound := range []bool{false, true} {
 		for _, mode := range participantProjectionErrorModes() {
 			t.Run(fmt.Sprintf("%t/%s", prebound, mode), func(t *testing.T) {
+				t.Parallel()
+
 				observed := make(chan string, 64)
 				var f *assignedFixture
 				backend := backendFunc(func(ctx context.Context, r Request, emit func(Event)) (Response, error) {
@@ -1180,6 +1208,8 @@ func TestAssignedWorkPolicyErrorReceiptsRetainSafeClassification(t *testing.T) {
 	for _, prebound := range []bool{false, true} {
 		for _, mode := range append(participantProjectionErrorModes(), "work-errors") {
 			t.Run(fmt.Sprintf("%t/%s", prebound, mode), func(t *testing.T) {
+				t.Parallel()
+
 				var f *assignedFixture
 				observed := make(chan string, 64)
 				cause := func() error {

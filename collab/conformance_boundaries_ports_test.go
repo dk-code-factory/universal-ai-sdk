@@ -11,6 +11,8 @@ import (
 
 func conformanceBoundaryPorts(t *testing.T, factory conformanceFactory) {
 	t.Run("closed_decision_report_inputs", func(t *testing.T) {
+		t.Parallel()
+
 		f, turns := conformanceBoundaryStart(t, factory, "ports", nil)
 		r := conformanceBoundaryState(t, f, turns["a"], "closed", agents.CoordinatorEffects{Metadata: []agents.CoordinatorMetadata{{Participant: "a", Values: map[string]string{"request": "closed input"}}}})
 		close(f.decisions)
@@ -32,6 +34,8 @@ func conformanceBoundaryPorts(t *testing.T, factory conformanceFactory) {
 		conformanceDrainClosed(t, "closed W1 results", f.pattern.Core().WorkStatusResults())
 	})
 	t.Run("pending_capacity", func(t *testing.T) {
+		t.Parallel()
+
 		f, first := conformanceBoundaryStart(t, factory, "active", func(s *conformanceSettings, _ *agents.Options) {
 			s.Common.MaxPending = 1
 			s.Common.Delivery = &agents.WorkDeliveryOptions{Mode: agents.WorkDeliveryFIFO, MaxActive: 1}
@@ -54,6 +58,8 @@ func conformanceBoundaryPorts(t *testing.T, factory conformanceFactory) {
 		conformanceBoundaryComplete(t, f, "pending", second, 2*conformanceInitialCount(factory))
 	})
 	t.Run("retained_work_and_text", func(t *testing.T) {
+		t.Parallel()
+
 		f := conformanceNew(t, factory, func(s *conformanceSettings, _ *agents.Options) {
 			s.Common.MaxWork = 2
 			s.MaxAdmittedWork = 2

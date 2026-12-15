@@ -24,6 +24,8 @@ func conformanceBoundaryReport(t *testing.T, f *conformanceFixture, turn conform
 func conformanceBoundaryLifetime(t *testing.T, factory conformanceFactory) {
 	for _, mode := range []string{"report_retry", "report_limit", "worker_limit", "status_output", "intent_bytes", "total_attempts", "claim_records"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+
 			var gate *collabfixture.Barrier
 			var f *conformanceFixture
 			f = conformanceNew(t, factory, func(s *conformanceSettings, _ *agents.Options) {
@@ -173,6 +175,8 @@ func conformanceBoundaryLifetime(t *testing.T, factory conformanceFactory) {
 func conformanceBoundaryTerminal(t *testing.T, factory conformanceFactory) {
 	for _, mode := range []string{"external_close", "exhaustion", "overflow"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+
 			var f *conformanceFixture
 			var gate *collabfixture.Barrier
 			f, turns := conformanceBoundaryStart(t, factory, "terminal", func(s *conformanceSettings, _ *agents.Options) {

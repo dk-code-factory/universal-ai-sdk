@@ -13,6 +13,8 @@ func TestReplacementFinalPermissionInvalidationBothFeatureOrders(t *testing.T) {
 
 	for _, features := range []bool{false, true} {
 		t.Run(fmt.Sprint(features), func(t *testing.T) {
+			t.Parallel()
+
 			clock := manualClockForTest(t, time.Now())
 			f := newAssignedFixture(t, false, 2, rejectWorkPolicy, func(o *CollaborationOptions) {
 				ownershipOptions(o)

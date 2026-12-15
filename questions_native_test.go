@@ -174,6 +174,8 @@ func TestNativeTypedQuestionsAndRedaction(t *testing.T) {
 
 	for _, provider := range []Provider{Codex, Claude} {
 		t.Run(string(provider), func(t *testing.T) {
+			t.Parallel()
+
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			runtime := fixtureRuntime(t, provider)
@@ -232,6 +234,8 @@ func TestNativeQuestionsInvalidUnavailableAndCanceled(t *testing.T) {
 				continue
 			}
 			t.Run(string(provider)+"/"+mode, func(t *testing.T) {
+				t.Parallel()
+
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				defer cancel()
 				config := AgentConfig{Provider: provider}
@@ -278,6 +282,8 @@ func TestNativeQuestionWithdrawalAndLateCompletion(t *testing.T) {
 
 	for _, mode := range []string{"questions-withdraw", "questions-late"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+
 			ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 			defer cancel()
 			dir := t.TempDir()
@@ -504,6 +510,8 @@ func TestCodexResolvedQuestionCancelsOnlyMatchingRequest(t *testing.T) {
 
 	for _, mode := range []string{"questions-resolved-number", "questions-resolved-string", "questions-resolved-escaped"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+
 			ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 			defer cancel()
 			dir := t.TempDir()
@@ -631,6 +639,8 @@ func TestCanceledQuestionReplyQueuedBehindWriter(t *testing.T) {
 		cancel   string
 	}{{Codex, "request-resolution"}, {Codex, "message-completion"}, {Claude, "native-withdrawal"}, {Claude, "message-completion"}} {
 		t.Run(string(test.provider)+"/"+test.cancel, func(t *testing.T) {
+			t.Parallel()
+
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
 			message, cancelMessage := context.WithCancel(ctx)
@@ -794,6 +804,8 @@ func TestQuestionReplyParentCancellationBeforeChildPropagation(t *testing.T) {
 	t.Parallel()
 	for _, phase := range []string{"handler_cancelled", "queued_writer"} {
 		t.Run(phase, func(t *testing.T) {
+			t.Parallel()
+
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
 			message := &questionCancellationParent{Context: context.Background(), done: make(chan struct{})}

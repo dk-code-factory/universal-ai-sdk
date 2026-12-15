@@ -33,6 +33,8 @@ func TestExecutionLimitsInitialGuardExpiryTerminalOrdering(t *testing.T) {
 
 	for _, order := range []string{"execute-first", "core-first"} {
 		t.Run(order, func(t *testing.T) {
+			t.Parallel()
+
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			core := &limitCoreWaitBarrier{Context: ctx, entered: make(chan struct{}), release: make(chan struct{})}
 			var coreOnce sync.Once
@@ -312,6 +314,8 @@ func TestExecutionLimitsLivenessNearestTimerBothModes(t *testing.T) {
 
 	for _, limited := range []bool{false, true} {
 		t.Run(map[bool]string{false: "legacy", true: "limits"}[limited], func(t *testing.T) {
+			t.Parallel()
+
 			clock := manualClockForTest(t, time.Now().UTC())
 			entered := make(chan context.Context, 1)
 			release := make(chan struct{})

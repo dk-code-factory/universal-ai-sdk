@@ -48,6 +48,8 @@ func conformanceBoundarySupervisorFinish(t *testing.T, f *conformanceFixture, tu
 func conformanceBoundarySupervisor(t *testing.T, factory conformanceFactory) {
 	for _, mode := range []string{"malformed", "text", "envelope", "semantic", "failed_valid", "failed_invalid", "cancel", "external_close", "root_cap", "response_cap"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+
 			options := agents.SupervisorOptions{}
 			if mode == "root_cap" {
 				options.MaxTurnsPerRoot = 1
@@ -165,6 +167,8 @@ func conformanceBoundarySupervisor(t *testing.T, factory conformanceFactory) {
 func conformanceBoundarySupervisorBounds(t *testing.T, factory conformanceFactory) {
 	for _, mode := range []string{"prompt", "pending", "requests", "turns", "output"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+
 			options := agents.SupervisorOptions{}
 			switch mode {
 			case "prompt":

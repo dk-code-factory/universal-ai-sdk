@@ -19,6 +19,8 @@ func TestBindingReportsVerifyARM64AndPreserveKnownMismatches(t *testing.T) {
 	t.Parallel()
 	for _, arm := range []string{"valid", "mismatch", "unavailable"} {
 		t.Run(arm, func(t *testing.T) {
+			t.Parallel()
+
 			var m manifest
 			if err := json.Unmarshal([]byte(`{"bindings":{
 				"codex":{"version":"1","releaseMetadata":"https://fixture/codex","artifacts":{"linux/amd64":{"url":"codex","digest":"sha256:expected"}}},
@@ -79,6 +81,8 @@ func TestContractCaptureRequiresMatchingSuccessfulInitialization(t *testing.T) {
 		{"control-success", "claude", `{"type":"control_response","response":{"subtype":"success","request_id":"1","response":{"commands":[]}}}`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
 			script := filepath.Join(t.TempDir(), "candidate.sh")
 			body := "#!/bin/sh\ncase \"$1\" in\n--version|--help) printf 'fixture\\n';;\n*) printf '%s\\n' '" + tc.frame + "';;\nesac\n"
 			if err := os.WriteFile(script, []byte(body), 0700); err != nil {

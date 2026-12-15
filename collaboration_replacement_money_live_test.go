@@ -112,8 +112,12 @@ func (f *replacementLiveMoneyFixture) assertOriginal(t *testing.T, out WorkOutco
 }
 
 func TestReplacementLiveMoneyBackendSchemaAndPersistenceFailures(t *testing.T) {
+	t.Parallel()
+
 	for _, mode := range []string{"backend", "schema", "persistence"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+
 			entered, release := make(chan Request, 1), make(chan struct{})
 			var once sync.Once
 			t.Cleanup(func() { once.Do(func() { close(release) }) })
@@ -184,8 +188,12 @@ func TestReplacementLiveMoneyBackendSchemaAndPersistenceFailures(t *testing.T) {
 }
 
 func TestReplacementLiveMoneyCancellationBeforeAndAfterInvocation(t *testing.T) {
+	t.Parallel()
+
 	for _, mode := range []string{"before_invoke", "after_invoke"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+
 			entered, release := make(chan Request, 1), make(chan struct{})
 			started := make(chan Event, 1)
 			var once sync.Once
@@ -248,6 +256,8 @@ func TestReplacementLiveMoneyCancellationBeforeAndAfterInvocation(t *testing.T) 
 }
 
 func TestReplacementLiveMoneySettledPolicyBeforeSlowLedgerPublication(t *testing.T) {
+	t.Parallel()
+
 	entered, release := make(chan Request, 1), make(chan struct{})
 	var once sync.Once
 	limit := budgetLimit(1, 1)
@@ -285,6 +295,8 @@ func TestReplacementLiveMoneySettledPolicyBeforeSlowLedgerPublication(t *testing
 }
 
 func TestReplacementLiveMoneyAcceptedQueueDenialAndPreacceptRejection(t *testing.T) {
+	t.Parallel()
+
 	queued := make(chan Event, 2)
 	release := make(chan struct{})
 	var once sync.Once
@@ -368,6 +380,8 @@ func TestReplacementLiveMoneyAcceptedQueueDenialAndPreacceptRejection(t *testing
 }
 
 func TestReplacementLiveMoneyCumulativeAndNoCallBaseline(t *testing.T) {
+	t.Parallel()
+
 	makeUsage := func(parent, child float64) *NativeAccounting {
 		row := func(n float64) json.RawMessage {
 			data, _ := json.Marshal(map[string]float64{"inputTokens": n * 1e6, "outputTokens": 0, "cacheReadInputTokens": 0, "cacheCreationInputTokens": 0, "webSearchRequests": 0})
@@ -427,8 +441,12 @@ func TestReplacementLiveMoneyCumulativeAndNoCallBaseline(t *testing.T) {
 }
 
 func TestReplacementLiveMoneyAdmissionCancelCloseAndGrantRace(t *testing.T) {
+	t.Parallel()
+
 	for _, mode := range []string{"cancel_before_grant", "grant_cancel_race", "close_before_grant"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+
 			holderEntered := make(chan Request, 1)
 			release := make(chan struct{})
 			var once sync.Once
@@ -515,6 +533,8 @@ func TestReplacementLiveMoneyAdmissionCancelCloseAndGrantRace(t *testing.T) {
 }
 
 func TestReplacementLiveMoneyReportedCumulativeResetRemainsUnknown(t *testing.T) {
+	t.Parallel()
+
 	entered, release := make(chan Request, 1), make(chan struct{})
 	var once sync.Once
 	var calls atomic.Int32

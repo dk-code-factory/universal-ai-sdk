@@ -28,10 +28,14 @@ func (b pipelineNativeFixtureBackend) Run(ctx context.Context, r Request, emit f
 	return b.SDKRuntime.Run(ctx, r, emit)
 }
 func TestPipelineOfflineProviderReuseAndLoss(t *testing.T) {
+	t.Parallel()
+
 	for _, provider := range []Provider{Codex, Claude, Antigravity} {
 		for _, prebound := range []bool{false, true} {
 			for _, mode := range []string{"idle", "settled", "input", "count", "cancel", "overflow"} {
 				t.Run(fmt.Sprint(provider, "/", prebound, "/", mode), func(t *testing.T) {
+					t.Parallel()
+
 					native := fixtureRuntime(t, provider, "GEMINI_API_KEY=fixture-api-key")
 					ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 					var h *Collaboration

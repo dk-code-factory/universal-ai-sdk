@@ -12,6 +12,8 @@ func TestRoomCoreClaimsFencesAndExplicitContinuation(t *testing.T) {
 
 	for _, prebound := range []bool{false, true} {
 		t.Run(fmt.Sprint(prebound), func(t *testing.T) {
+			t.Parallel()
+
 			f := roomFixture(t, prebound, true, 2, func(o *CollaborationOptions) {
 				o.Coordinator.Decisions = make(chan CoordinatorDecision)
 				ownershipOptions(o)

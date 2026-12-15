@@ -219,6 +219,8 @@ func TestNativeStreaming(t *testing.T) {
 				name += "/default"
 			}
 			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+
 				var mu sync.Mutex
 				var events []Event
 				team := streamingTeam(t, p, enabled, func(e Event) { mu.Lock(); events = append(events, e); mu.Unlock() })
@@ -337,6 +339,8 @@ func TestNativeStreamingPartialFailure(t *testing.T) {
 
 	for _, p := range []Provider{Codex, Claude, Antigravity} {
 		t.Run(string(p), func(t *testing.T) {
+			t.Parallel()
+
 			team := streamingTeam(t, p, true, nil)
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
@@ -368,6 +372,8 @@ func TestNativeStreamingBlockedCancellation(t *testing.T) {
 
 	for _, p := range []Provider{Codex, Claude, Antigravity} {
 		t.Run(string(p), func(t *testing.T) {
+			t.Parallel()
+
 			entered, release := make(chan struct{}), make(chan struct{})
 			var once sync.Once
 			team := streamingTeam(t, p, true, func(e Event) {
@@ -426,6 +432,8 @@ func TestNativeStreamingDeliveryFailures(t *testing.T) {
 
 	for _, scenario := range []string{"overflow", "panic"} {
 		t.Run(scenario, func(t *testing.T) {
+			t.Parallel()
+
 			team := streamingTeam(t, Codex, true, func(e Event) {
 				if scenario == "panic" && e.Type == EventOutputDelta {
 					panic("secret-panic")
@@ -501,6 +509,8 @@ func TestStreamingPreservesStructuredFollowups(t *testing.T) {
 
 	for _, p := range []Provider{Codex, Claude} {
 		t.Run(string(p), func(t *testing.T) {
+			t.Parallel()
+
 			rt := fixtureRuntime(t, p, "FIXTURE_EXPECT_PARTIAL=1")
 			var mu sync.Mutex
 			events := map[string][]Event{}
@@ -650,6 +660,8 @@ func TestClaudeSyntheticErrorsDoNotBecomeAnswers(t *testing.T) {
 
 	for _, partial := range []bool{false, true} {
 		t.Run(strconv.FormatBool(partial), func(t *testing.T) {
+			t.Parallel()
+
 			var mu sync.Mutex
 			var events []Event
 			team := streamingTeam(t, Claude, true, func(e Event) { mu.Lock(); events = append(events, e); mu.Unlock() })
@@ -688,6 +700,8 @@ func TestClaudeSyntheticErrorsDoNotBecomeAnswers(t *testing.T) {
 	// failure canceling queued callbacks before they can be observed.
 	for _, kind := range []string{"authentication_failed", "oauth_org_not_allowed", "account_on_hold", "verification_required", "billing_error", "rate_limit", "overloaded", "invalid_request", "model_not_found", "server_error", "unknown", "max_output_tokens", "cloud_credential_error"} {
 		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+
 			var events []Event
 			c := newClaudeOutput(func(e Event) { events = append(events, e) })
 			c.output.output(EventOutputDelta, "safe", 0, "Safe partial", "")
@@ -759,6 +773,8 @@ func TestACPToolContentDoesNotBreakConversation(t *testing.T) {
 
 	for _, enabled := range []bool{false, true} {
 		t.Run(strconv.FormatBool(enabled), func(t *testing.T) {
+			t.Parallel()
+
 			var mu sync.Mutex
 			var events []Event
 			team := streamingTeam(t, Antigravity, enabled, func(e Event) { mu.Lock(); events = append(events, e); mu.Unlock() })
@@ -814,6 +830,8 @@ func TestClaudeFailedSuccessResultText(t *testing.T) {
 			for _, variant := range []string{"result", "result-only", "result-unchecked"} {
 				name := strconv.FormatBool(enabled) + "/" + strconv.FormatBool(partial) + "/" + variant
 				t.Run(name, func(t *testing.T) {
+					t.Parallel()
+
 					marker := t.TempDir() + "/native-runs"
 					var mu sync.Mutex
 					var events []Event
@@ -865,6 +883,8 @@ func TestClaudeUncheckedDenialPreservesModelResult(t *testing.T) {
 	for _, enabled := range []bool{false, true} {
 		for _, suffix := range []string{"", "-no-verdict", "-after-error", "-result-only"} {
 			t.Run(strconv.FormatBool(enabled)+suffix, func(t *testing.T) {
+				t.Parallel()
+
 				marker := t.TempDir() + "/native-runs"
 				var mu sync.Mutex
 				var events []Event

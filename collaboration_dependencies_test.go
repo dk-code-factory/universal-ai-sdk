@@ -65,6 +65,8 @@ func TestCollaborationDependencyRejectsWholeBatch(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
 			// Spare capacity and a sentinel catch an append into the prior backing
 			// array, including mutation beyond the receiver's visible length.
 			storage := make([]collaborationDependencyEdge, len(tt.prior)+8)
@@ -178,6 +180,8 @@ func TestCollaborationDependencyExactBounds(t *testing.T) {
 	}
 	for _, field := range []string{"nodes", "edges", "bytes", "traversal"} {
 		t.Run(field, func(t *testing.T) {
+			t.Parallel()
+
 			limits := exact
 			switch field {
 			case "nodes":

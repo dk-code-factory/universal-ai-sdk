@@ -74,6 +74,8 @@ func pipelineTeamFixture(t *testing.T, g PipelineGraph, teamOptions Options) (*a
 }
 
 func TestPipelineRuntimeSoleSpendingOwnerAndSameNamedInstances(t *testing.T) {
+	t.Parallel()
+
 	limit := SpendingLimit{LimitUSD: 1, ReservationUSD: .25, Valuation: ReportedValuation, UnknownCost: DenyUnknownCost}
 	f, input := pipelineTeamFixture(t, pipelineLinearFixture(false), Options{Backend: backendFunc(func(context.Context, Request, func(Event)) (Response, error) {
 		return Response{Text: "result", Accounting: &NativeAccounting{Provider: Codex, ReportedUSD: USD(.25)}}, nil
@@ -96,6 +98,8 @@ func TestPipelineRuntimeSoleSpendingOwnerAndSameNamedInstances(t *testing.T) {
 }
 
 func TestPipelineRuntimeNativeChildObservationsDoNotCreateTasksOrCharges(t *testing.T) {
+	t.Parallel()
+
 	backend := newChildBackend()
 	f, input := pipelineTeamFixture(t, pipelineLinearFixture(true), Options{Backend: backend, Prices: testPrices()})
 	pipelineSubmit(t, f, input, "children")

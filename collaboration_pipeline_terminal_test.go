@@ -9,6 +9,8 @@ import (
 )
 
 func TestPipelineRuntimeTerminalRaceRetainsActualPolicyAndReservedHistory(t *testing.T) {
+	t.Parallel()
+
 	entered, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
 	defer once.Do(func() { close(release) })
@@ -77,6 +79,8 @@ func TestPipelineRuntimeTerminalRaceRetainsActualPolicyAndReservedHistory(t *tes
 }
 
 func TestPipelineRuntimeReadinessRevokedGrantZeroTask(t *testing.T) {
+	t.Parallel()
+
 	f, input := pipelineFixture(t, pipelineLinearFixture(false), true, pipelinePolicy, nil)
 	if err := f.h.SetToolGrants("b", "peer"); err != nil {
 		t.Fatal(err)
@@ -94,8 +98,12 @@ func TestPipelineRuntimeReadinessRevokedGrantZeroTask(t *testing.T) {
 }
 
 func TestPipelineRuntimeMalformedBranchAndJoinSelectorOnce(t *testing.T) {
+	t.Parallel()
+
 	for _, kind := range []string{"branch-unknown", "branch-duplicate", "join-unknown", "join-duplicate"} {
 		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+
 			var calls int
 			g := pipelineFanInFixture(PipelinePartial)
 			if kind == "branch-unknown" || kind == "branch-duplicate" {
@@ -169,8 +177,12 @@ func TestPipelineRuntimeMalformedBranchAndJoinSelectorOnce(t *testing.T) {
 }
 
 func TestPipelineRuntimeScopedCallbackRelevantMembershipCancellation(t *testing.T) {
+	t.Parallel()
+
 	for _, mode := range []string{"source-close", "target-close", "root-cancel"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+
 			entered, release := make(chan struct{}), make(chan struct{})
 			var once sync.Once
 			defer once.Do(func() { close(release) })

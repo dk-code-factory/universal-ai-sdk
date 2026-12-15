@@ -11,9 +11,13 @@ import (
 )
 
 func TestPipelineRuntimePartialFailureViability(t *testing.T) {
+	t.Parallel()
+
 	for _, kind := range []string{"required", "threshold", "viable-threshold", "viable-required"} {
 		for _, failure := range []PipelineFailurePolicy{PipelineFailureCancel, PipelineFailureWait} {
 			t.Run(fmt.Sprint(kind, "/", failure), func(t *testing.T) {
+				t.Parallel()
+
 				g := pipelineFanInFixture(PipelinePartial)
 				j := g.Stages[0].Join
 				j.Failure, j.Unsatisfied = failure, PipelineCancelStage
@@ -122,9 +126,13 @@ func TestPipelineRuntimePartialFailureViability(t *testing.T) {
 }
 
 func TestPipelineRuntimeParticipantExactRevisionProtocol(t *testing.T) {
+	t.Parallel()
+
 	for _, prebound := range []bool{false, true} {
 		for _, ownership := range []bool{false, true} {
 			t.Run(fmt.Sprint(prebound, "/", ownership), func(t *testing.T) {
+				t.Parallel()
+
 				policy := ParticipantOptions{MetadataVisibility: map[string]ParticipantVisibility{"status": {Self: true}}, SelfUpdates: map[string]RestrictedSelfUpdatePolicy{"a": {Keys: []string{"status"}, MaxValueBytes: 32, MaxUses: 2, MaxLifetime: time.Minute}}}
 				decisions := make(chan CoordinatorDecision, 8)
 				f, input := pipelineFixture(t, pipelineLinearFixture(false), prebound, pipelinePolicy, func(o *collaborationOptions) {
@@ -278,6 +286,8 @@ func TestPipelineRuntimeParticipantExactRevisionProtocol(t *testing.T) {
 }
 
 func TestPipelineRuntimePartialPendingFailureOnlyEdge(t *testing.T) {
+	t.Parallel()
+
 	g := pipelineFanInFixture(PipelinePartial)
 	j := g.Stages[0].Join
 	j.MinimumSuccessful, j.Failure, j.Unsatisfied = 2, PipelineFailureCancel, PipelineCancelStage

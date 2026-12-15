@@ -82,8 +82,12 @@ func replacementReviewEnable(t *testing.T, f *replacementLiveMoneyFixture) {
 }
 
 func TestReplacementReviewNoCoordinatorGenuineTool(t *testing.T) {
+	t.Parallel()
+
 	for _, prebound := range []bool{false, true} {
 		t.Run(fmt.Sprint(prebound), func(t *testing.T) {
+			t.Parallel()
+
 			f, sessions := replacementReviewLegacy(t, CollaborationOptions{}, nil, prebound)
 			f.admit(t, "no-coordinator")
 			native := collabReceive(t, sessions)
@@ -103,8 +107,12 @@ func TestReplacementReviewNoCoordinatorGenuineTool(t *testing.T) {
 }
 
 func TestReplacementReviewDefaultAcceptedLegacyIdentity(t *testing.T) {
+	t.Parallel()
+
 	for _, prebound := range []bool{false, true} {
 		t.Run(fmt.Sprint(prebound), func(t *testing.T) {
+			t.Parallel()
+
 			queued := make(chan Event, 2)
 			entered := make(chan Request, 1)
 			release := make(chan struct{})
@@ -187,8 +195,12 @@ func TestReplacementReviewDefaultAcceptedLegacyIdentity(t *testing.T) {
 }
 
 func TestReplacementReviewLegacyReconciliationDeadlineAndPhysicalOwner(t *testing.T) {
+	t.Parallel()
+
 	for _, expire := range []bool{false, true} {
 		t.Run(fmt.Sprint(expire), func(t *testing.T) {
+			t.Parallel()
+
 			release := make(chan struct{})
 			var once sync.Once
 			entered := make(chan Request, 1)
@@ -254,8 +266,12 @@ func TestReplacementReviewLegacyReconciliationDeadlineAndPhysicalOwner(t *testin
 }
 
 func TestReplacementReviewCoordinatorEnvelopeBound(t *testing.T) {
+	t.Parallel()
+
 	for _, limit := range []int{1024, 8192} {
 		t.Run(fmt.Sprint(limit), func(t *testing.T) {
+			t.Parallel()
+
 			f, _ := replacementReviewLegacy(t, CollaborationOptions{Peers: &PeerOptions{}, Coordinator: &CoordinatorOptions{MaxBytes: limit}}, nil, true)
 			var calls atomic.Int32
 			if err := f.h.EnableReplacements(ReplacementOptions{Factory: func(context.Context, ReplacementPreparation) (*Agent, error) { calls.Add(1); return f.candidate, nil }, Validate: func(context.Context, ReplacementCandidate) error { return nil }}); err != nil {
@@ -290,6 +306,8 @@ func TestReplacementReviewCoordinatorEnvelopeBound(t *testing.T) {
 }
 
 func TestReplacementReviewLegacyReminderUsesOutcomeContract(t *testing.T) {
+	t.Parallel()
+
 	clock := manualClockForTest(t, time.Now())
 	f, sessions := replacementReviewLegacy(t, CollaborationOptions{Peers: &PeerOptions{}, Coordinator: &CoordinatorOptions{Clock: clock}, WorkLiveness: livenessOptions(clock)}, nil, true)
 	replacementReviewEnable(t, f)
@@ -321,8 +339,12 @@ func TestReplacementReviewLegacyReminderUsesOutcomeContract(t *testing.T) {
 }
 
 func TestReplacementReviewGlobalPendingDecisionIdentity(t *testing.T) {
+	t.Parallel()
+
 	for _, variant := range []string{"replacement-replace", "replacement-reject", "replacement-state", "state-replacement"} {
 		t.Run(variant, func(t *testing.T) {
+			t.Parallel()
+
 			entered, release := make(chan struct{}, 2), make(chan struct{})
 			var once sync.Once
 			f := newAssignedFixture(t, false, 2, rejectWorkPolicy, func(o *CollaborationOptions) {
@@ -428,6 +450,8 @@ func TestReplacementReviewGlobalPendingDecisionIdentity(t *testing.T) {
 }
 
 func TestReplacementReviewLegacyReconciliationRetainsActualCallback(t *testing.T) {
+	t.Parallel()
+
 	entered, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
 	var validations atomic.Int32

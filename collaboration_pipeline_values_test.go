@@ -30,6 +30,8 @@ func pipelineValuesFixture(t *testing.T, root, input PipelineValueContract) *Com
 }
 
 func TestPipelineValuesTextBoundaries(t *testing.T) {
+	t.Parallel()
+
 	for _, allowEmpty := range []bool{false, true} {
 		contract := PipelineValueContract{Kind: PipelineText, MaxBytes: 4, AllowEmpty: allowEmpty}
 		g := pipelineValuesFixture(t, contract, contract)
@@ -54,6 +56,8 @@ func TestPipelineValuesTextBoundaries(t *testing.T) {
 			{"unknown kind", PipelineValue{Kind: "other", Text: "ok"}, false},
 		} {
 			t.Run(fmt.Sprint(allowEmpty, "/", tc.name), func(t *testing.T) {
+				t.Parallel()
+
 				for _, validate := range []func(PipelineValue) (PipelineValue, error){
 					func(v PipelineValue) (PipelineValue, error) { return pipelineRootValue(g, v) },
 					func(v PipelineValue) (PipelineValue, error) { return pipelineStageInputValue(g, 0, v) },
@@ -73,6 +77,8 @@ func TestPipelineValuesTextBoundaries(t *testing.T) {
 }
 
 func TestPipelineValuesStructuredValidation(t *testing.T) {
+	t.Parallel()
+
 	contract := PipelineValueContract{Kind: PipelineStructured, MaxBytes: 128, Schema: map[string]any{
 		"type": "object", "required": []string{"n"}, "additionalProperties": false,
 		"properties": map[string]any{"n": map[string]any{"$ref": "#/$defs/precise"}},
@@ -104,6 +110,8 @@ func TestPipelineValuesStructuredValidation(t *testing.T) {
 		{"mixed", PipelineValue{Kind: PipelineStructured, Text: "private-secret", Structured: json.RawMessage(`{"n":9007199254740993}`)}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
 			for _, validate := range []func(PipelineValue) (PipelineValue, error){
 				func(v PipelineValue) (PipelineValue, error) { return pipelineRootValue(g, v) },
 				func(v PipelineValue) (PipelineValue, error) { return pipelineStageInputValue(g, 0, v) },
@@ -122,6 +130,8 @@ func TestPipelineValuesStructuredValidation(t *testing.T) {
 }
 
 func TestPipelineValuesStructuredByteAndKindBoundaries(t *testing.T) {
+	t.Parallel()
+
 	for _, tc := range []struct {
 		name, raw, want string
 		max             int
@@ -138,6 +148,8 @@ func TestPipelineValuesStructuredByteAndKindBoundaries(t *testing.T) {
 		{"oversize whitespace", strings.Repeat(" ", 17) + `null`, "", 16},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
 			contract := PipelineValueContract{Kind: PipelineStructured, MaxBytes: tc.max, Schema: map[string]any{}}
 			g := pipelineValuesFixture(t, contract, contract)
 			got, err := pipelineRootValue(g, PipelineValue{Kind: PipelineStructured, Structured: json.RawMessage(tc.raw)})
@@ -166,6 +178,8 @@ func TestPipelineValuesStructuredByteAndKindBoundaries(t *testing.T) {
 }
 
 func TestPipelineValuesEnvelopeExactLimits(t *testing.T) {
+	t.Parallel()
+
 	var controls strings.Builder
 	for b := byte(0); b < 0x80; b++ {
 		controls.WriteByte(b)
@@ -209,6 +223,8 @@ func TestPipelineValuesEnvelopeExactLimits(t *testing.T) {
 }
 
 func TestPipelineValuesInvalidCompiledBoundaries(t *testing.T) {
+	t.Parallel()
+
 	contract := PipelineValueContract{Kind: PipelineText, MaxBytes: 16}
 	g := pipelineValuesFixture(t, contract, contract)
 	value := PipelineValue{Kind: PipelineText, Text: "ok"}
@@ -236,6 +252,8 @@ func TestPipelineValuesInvalidCompiledBoundaries(t *testing.T) {
 }
 
 func TestPipelineValuesCopyIsolationAndConcurrentReads(t *testing.T) {
+	t.Parallel()
+
 	contract := PipelineValueContract{Kind: PipelineStructured, MaxBytes: 128, Schema: map[string]any{}}
 	g := pipelineValuesFixture(t, contract, contract)
 	input := PipelineValue{Kind: PipelineStructured, Structured: json.RawMessage(`{"n":9007199254740993}`)}

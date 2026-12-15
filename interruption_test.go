@@ -162,6 +162,8 @@ func TestInterruptCapabilityGatesLeaveTurnUntouched(t *testing.T) {
 		kind      error
 	}{{"unsupported", SupportUnsupported, AvailabilityUnknown, ErrUnsupportedFeature}, {"unavailable", SupportSupported, AvailabilityUnavailable, ErrUnavailable}, {"unknown", SupportUnknown, AvailabilityUnknown, ErrUnavailable}} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
 			b := newInterruptBackend()
 			b.capability.Support, b.capability.Availability = tc.support, tc.available
 			_, a, ctx := interruptTestTeam(t, b, nil)
@@ -212,6 +214,8 @@ func TestInterruptInvalidOrUncertainReceiptNeverResumes(t *testing.T) {
 
 	for _, mode := range []string{"wrong-task", "ack-only", "timeout", "bare-interrupted"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+
 			b := newInterruptBackend()
 			b.control = func(ctx context.Context, r InterruptRequest, s *interruptSession) (InterruptResult, error) {
 				if mode == "timeout" {

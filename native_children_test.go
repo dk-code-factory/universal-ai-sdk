@@ -130,6 +130,8 @@ func TestNativeChildrenBetweenTurns(t *testing.T) {
 
 	for _, p := range []Provider{Claude, Codex} {
 		t.Run(string(p), func(t *testing.T) {
+			t.Parallel()
+
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
 			release := filepath.Join(t.TempDir(), "release")

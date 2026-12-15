@@ -9,8 +9,12 @@ import (
 )
 
 func TestPipelineRuntimeTransitiveSkippedInput(t *testing.T) {
+	t.Parallel()
+
 	for _, revoke := range []bool{false, true} {
 		t.Run(map[bool]string{false: "accepted", true: "source-grant-revoked"}[revoke], func(t *testing.T) {
+			t.Parallel()
+
 			g := pipelineLinearFixture(false)
 			g.Stages[0].Branch = PipelineBranchPolicy{Mode: PipelineBranchSelect, MaxSelected: 1, Empty: PipelineEmptyAllow, OnError: PipelineCancelWork, Select: func(context.Context, PipelineBranchInput) ([]string, error) { return nil, nil }}
 			g.Stages[1].Join.Unsatisfied = PipelineCancelStage
@@ -84,6 +88,8 @@ func TestPipelineRuntimeTransitiveSkippedInput(t *testing.T) {
 }
 
 func TestPipelineRuntimeUnusedTransformReturnHasNoObsoletePolicyEffect(t *testing.T) {
+	t.Parallel()
+
 	g := pipelineFanInFixture(PipelinePartial)
 	g.Stages[0].Join.Unused = PipelineUnusedCancel
 	entered, release := make(chan struct{}), make(chan struct{})
@@ -154,6 +160,8 @@ func TestPipelineRuntimeUnusedTransformReturnHasNoObsoletePolicyEffect(t *testin
 }
 
 func TestPipelineRuntimeRetiredTransformReturnCannotCancelSuccessor(t *testing.T) {
+	t.Parallel()
+
 	g := pipelineLinearFixture(false)
 	g.Edges = nil
 	g.Stages = g.Stages[:1]
@@ -209,6 +217,8 @@ func TestPipelineRuntimeRetiredTransformReturnCannotCancelSuccessor(t *testing.T
 }
 
 func TestPipelineRuntimeTerminalCallbackOnlyPhysicalSeal(t *testing.T) {
+	t.Parallel()
+
 	g := pipelineLinearFixture(false)
 	g.Edges = nil
 	g.Stages = g.Stages[:1]

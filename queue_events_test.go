@@ -137,6 +137,8 @@ func TestQueueCallbackCompletesBeforeExecutionAndShutdown(t *testing.T) {
 
 	for _, action := range []string{"execute", "cancel", "agent close", "team close"} {
 		t.Run(action, func(t *testing.T) {
+			t.Parallel()
+
 			var events queueEventLog
 			entered := make(chan Event, 1)
 			release := make(chan struct{})
@@ -248,6 +250,8 @@ func TestQueueEventsConcurrentSubmissionShutdownRace(t *testing.T) {
 
 	for _, closeTeam := range []bool{false, true} {
 		t.Run(fmt.Sprintf("team=%t", closeTeam), func(t *testing.T) {
+			t.Parallel()
+
 			var events queueEventLog
 			team, ctx := workloadTeam(t, Options{Agents: map[string]AgentConfig{"a": {Provider: Codex}},
 				Backend: backendFunc(func(ctx context.Context, _ Request, _ func(Event)) (Response, error) {

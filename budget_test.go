@@ -35,6 +35,8 @@ func TestSpendingConcurrentRunAndNamedReservations(t *testing.T) {
 
 	for _, scope := range []string{"run", "name", "both"} {
 		t.Run(scope, func(t *testing.T) {
+			t.Parallel()
+
 			limit := budgetLimit(1, 1)
 			limits := &SpendingLimits{}
 			if scope != "name" {
@@ -219,6 +221,8 @@ func TestSpendingUnknownPoliciesPreservePartialValues(t *testing.T) {
 	partial := &NativeAccounting{Provider: Codex, Model: "test", Usage: json.RawMessage(`{"input_tokens":1000000,"cached_input_tokens":0,"cache_write_input_tokens":0}`)}
 	for _, policy := range []UnknownCostPolicy{DenyUnknownCost, ReserveUnknownCost} {
 		t.Run(string(policy), func(t *testing.T) {
+			t.Parallel()
+
 			limit := SpendingLimit{LimitUSD: 3, ReservationUSD: 1, Valuation: EstimatedValuation, UnknownCost: policy}
 			team, ctx := spendingFamilyTeam(t, Options{SpendingLimits: &SpendingLimits{Run: &limit}, Prices: PriceBook{Codex: {"test": {Input: .25, Output: 1}}},
 				Agents: map[string]AgentConfig{"a": {Provider: Codex, Billing: Subscription}},
@@ -291,6 +295,8 @@ func TestSpendingEstimatedAndReportedValuesAreIndependent(t *testing.T) {
 		{"large finite estimate", EstimatedValuation, Response{Accounting: testAccounting()}, PriceBook{Codex: {"test": {Input: math.MaxFloat64, Output: 1}}}, math.MaxFloat64 * (85.0 / 1e6), true},
 	} {
 		t.Run(fixture.name, func(t *testing.T) {
+			t.Parallel()
+
 			limit := budgetLimit(2, 1)
 			limit.Valuation = fixture.valuation
 			team, ctx := spendingFamilyTeam(t, Options{SpendingLimits: &SpendingLimits{Run: &limit}, Prices: fixture.prices,
@@ -378,6 +384,8 @@ func TestSpendingBackendAndSchemaFailuresStillSettle(t *testing.T) {
 
 	for _, schema := range []bool{false, true} {
 		t.Run(map[bool]string{false: "backend", true: "schema"}[schema], func(t *testing.T) {
+			t.Parallel()
+
 			limit := budgetLimit(1, 1)
 			config := AgentConfig{Provider: Codex}
 			if schema {

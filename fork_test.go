@@ -183,6 +183,8 @@ func TestNativeForkAdmissionGates(t *testing.T) {
 
 	for _, name := range []string{"missing_authorization", "capability_revoke", "denied", "wrong_instance", "foreign_owner", "cross_provider", "unsupported", "unknown", "unavailable", "closed", "leased", "busy", "authorization_error"} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
 			b := newForkTestBackend()
 			o, a, ctx := forkTestTeam(t, b, nil)
 			options := allowFork(a)
@@ -321,6 +323,8 @@ func TestNativeForkCancellationAndPartialCleanup(t *testing.T) {
 
 	for _, boundary := range []string{"capability_close", "final_capability_close", "authorize_close", "authorize_cancel", "native_cancel", "native_partial", "native_bad_receipt", "orchestrator_close"} {
 		t.Run(boundary, func(t *testing.T) {
+			t.Parallel()
+
 			b := newForkTestBackend()
 			o, a, ctx := forkTestTeam(t, b, nil)
 			forkCtx, cancel := context.WithCancel(ctx)
@@ -382,6 +386,8 @@ func TestNativeForkCloseDuringChildInitialization(t *testing.T) {
 
 	for _, wholeTeam := range []bool{false, true} {
 		t.Run(fmt.Sprint(wholeTeam), func(t *testing.T) {
+			t.Parallel()
+
 			b := newForkTestBackend()
 			o, a, ctx := forkTestTeam(t, b, nil)
 			entered := make(chan struct{})

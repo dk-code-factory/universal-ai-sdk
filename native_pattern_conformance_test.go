@@ -428,6 +428,8 @@ func patternNativeLedger(t *testing.T, f *patternNativeFixture, count int) {
 }
 
 func TestPatternNativeReuseAndLoss(t *testing.T) {
+	t.Parallel()
+
 	for _, provider := range []agents.Provider{agents.Codex, agents.Claude, agents.Antigravity} {
 		for _, profile := range patternNativeProfiles() {
 			modes := []string{"idle", "settled", "input", "cancel", "overflow"}
@@ -436,6 +438,8 @@ func TestPatternNativeReuseAndLoss(t *testing.T) {
 			}
 			for _, mode := range modes {
 				t.Run(string(provider)+"/"+profile.name()+"/"+mode, func(t *testing.T) {
+					t.Parallel()
+
 					entered := make(chan struct{}, 1)
 					s := patternNativeSettings{tools: func(_ string, tools []agents.Tool) []agents.Tool {
 						return append(tools, agents.Tool{Name: "add", InputSchema: map[string]any{"type": "object"}, Execute: func(ctx context.Context, _ json.RawMessage) (any, error) {
@@ -568,9 +572,13 @@ func TestPatternNativeReuseAndLoss(t *testing.T) {
 }
 
 func TestPatternNativeOrigin(t *testing.T) {
+	t.Parallel()
+
 	for _, provider := range []agents.Provider{agents.Codex, agents.Claude, agents.Antigravity} {
 		for _, profile := range patternNativeProfiles() {
 			t.Run(string(provider)+"/"+profile.name(), func(t *testing.T) {
+				t.Parallel()
+
 				var ordinary, privileged atomic.Int32
 				extra := agents.CollaborationOperation{Name: "report", InputSchema: map[string]any{"type": "object"}, Execute: func(context.Context, agents.CollaborationInvocation, json.RawMessage) (any, error) {
 					privileged.Add(1)
@@ -652,8 +660,12 @@ func TestPatternNativeOrigin(t *testing.T) {
 }
 
 func TestPatternNativeCumulativeChildren(t *testing.T) {
+	t.Parallel()
+
 	for _, profile := range patternNativeProfiles() {
 		t.Run(profile.name(), func(t *testing.T) {
+			t.Parallel()
+
 			release := filepath.Join(t.TempDir(), "child-release")
 			type childCallback struct {
 				info agents.NativeToolExecution

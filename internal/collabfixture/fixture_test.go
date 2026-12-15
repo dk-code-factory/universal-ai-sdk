@@ -16,6 +16,8 @@ import (
 )
 
 func TestBackendCapacityAndScriptResult(t *testing.T) {
+	t.Parallel()
+
 	scriptErr := errors.New("synthetic script failure")
 	for _, limit := range []int{-1, 0} {
 		if _, err := collabfixture.NewBackend(limit, func(context.Context, agents.Request, func(agents.Event)) (agents.Response, error) {
@@ -57,6 +59,8 @@ func TestBackendCapacityAndScriptResult(t *testing.T) {
 }
 
 func TestBackendConcurrentCapacity(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	var invoked atomic.Int32
@@ -97,6 +101,8 @@ func TestBackendConcurrentCapacity(t *testing.T) {
 }
 
 func TestBarrierCancellationAndRelease(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	barrier := collabfixture.NewBarrier()
 	results := make(chan error, 2)
@@ -136,6 +142,8 @@ func TestBarrierCancellationAndRelease(t *testing.T) {
 }
 
 func TestBarrierRequiresFiniteContext(t *testing.T) {
+	t.Parallel()
+
 	barrier := collabfixture.NewBarrier()
 	defer barrier.Release()
 	for _, ctx := range []context.Context{nil, context.Background()} {
@@ -155,6 +163,8 @@ func TestBarrierRequiresFiniteContext(t *testing.T) {
 }
 
 func TestPublicAgentQueueIdentityAndAccounting(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	gate := collabfixture.NewBarrier()
 	var team *agents.Orchestrator
@@ -266,6 +276,8 @@ func TestPublicAgentQueueIdentityAndAccounting(t *testing.T) {
 }
 
 func TestPublicAgentCancellationPreservesPartial(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	turnCtx, cancelTurn := context.WithCancel(ctx)
 	gate := collabfixture.NewBarrier()
@@ -319,12 +331,16 @@ func TestPublicAgentCancellationPreservesPartial(t *testing.T) {
 }
 
 func TestExecutePreparedToolUsesActualRunContext(t *testing.T) {
+	t.Parallel()
+
 	for _, generic := range []bool{false, true} {
 		name := "prebound"
 		if generic {
 			name = "generic"
 		}
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			work := make(chan agents.Work, 1)
 			var handle *agents.Collaboration
@@ -419,6 +435,8 @@ func TestExecutePreparedToolUsesActualRunContext(t *testing.T) {
 }
 
 func TestExecuteToolMissingAndHandlerError(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	handlerErr := errors.New("synthetic handler failure")

@@ -12,6 +12,8 @@ import (
 )
 
 func TestPipelineRuntimeCallbackClockActualReturnAndOnce(t *testing.T) {
+	t.Parallel()
+
 	graph := pipelineLinearFixture(false)
 	entered, observedCancel, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	var releaseOnce sync.Once
@@ -64,6 +66,8 @@ func TestPipelineRuntimeCallbackClockActualReturnAndOnce(t *testing.T) {
 	}
 }
 func TestPipelineRuntimeCallbackStaleGrantAndCopy(t *testing.T) {
+	t.Parallel()
+
 	graph := pipelineLinearFixture(false)
 	entered, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
@@ -105,8 +109,12 @@ func TestPipelineRuntimeCallbackStaleGrantAndCopy(t *testing.T) {
 	}
 }
 func TestPipelineRuntimeTransformBoundaryFailures(t *testing.T) {
+	t.Parallel()
+
 	for _, mode := range []string{"kind", "empty", "bytes", "utf8", "error", "prompt"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+
 			graph := pipelineLinearFixture(false)
 			graph.Stages[1].Input.Mode = PipelineTransform
 			graph.Stages[1].Input.Apply = func(context.Context, PipelineTransformInput) (PipelineValue, error) {
@@ -143,8 +151,12 @@ func TestPipelineRuntimeTransformBoundaryFailures(t *testing.T) {
 	}
 }
 func TestPipelineRuntimeNilRejectedAbsoluteClock(t *testing.T) {
+	t.Parallel()
+
 	for _, rejected := range []bool{false, true} {
 		t.Run(strings.Repeat("rejected", map[bool]int{true: 1, false: 0}[rejected]), func(t *testing.T) {
+			t.Parallel()
+
 			clock, _ := NewManualCollaborationClock(time.Date(2040, 1, 1, 0, 0, 0, 0, time.UTC))
 			f, input := pipelineFixture(t, pipelineLinearFixture(false), true, pipelinePolicy, func(o *collaborationOptions) {
 				o.Limits = &CollaborationLimits{Clock: clock}
@@ -172,7 +184,11 @@ func TestPipelineRuntimeNilRejectedAbsoluteClock(t *testing.T) {
 	}
 }
 func TestPipelineRuntimeW5AttemptsAndExplicitPolicyRevision(t *testing.T) {
+	t.Parallel()
+
 	t.Run("attempts", func(t *testing.T) {
+		t.Parallel()
+
 		f, input := pipelineFixture(t, pipelineLinearFixture(false), true, pipelinePolicy, func(o *collaborationOptions) { o.Limits = &CollaborationLimits{MaxNativeAttempts: 1} })
 		pipelineSubmit(t, f, input, "attempts")
 		close(input)
@@ -185,6 +201,8 @@ func TestPipelineRuntimeW5AttemptsAndExplicitPolicyRevision(t *testing.T) {
 		}
 	})
 	t.Run("policy_revision", func(t *testing.T) {
+		t.Parallel()
+
 		var accept atomic.Bool
 		policy := func(ctx context.Context, r PipelineWorkReport, s PipelineWorkSnapshot) (PipelineStatusDecision, error) {
 			if !accept.Load() {
@@ -220,6 +238,8 @@ func TestPipelineRuntimeW5AttemptsAndExplicitPolicyRevision(t *testing.T) {
 }
 
 func TestPipelineRuntimeBranchSelectionOnceAndUnusedHistory(t *testing.T) {
+	t.Parallel()
+
 	graph := pipelineLinearFixture(false)
 	unused := graph.Stages[1]
 	unused.ID = "unused"
@@ -269,6 +289,8 @@ func TestPipelineRuntimeBranchSelectionOnceAndUnusedHistory(t *testing.T) {
 	}
 }
 func TestPipelineRuntimeExactSameAliasInboxFallback(t *testing.T) {
+	t.Parallel()
+
 	graph := pipelineLinearFixture(true)
 	graph.Edges = nil
 	first := graph.Stages[0]
@@ -375,9 +397,13 @@ func TestPipelineRuntimeExactSameAliasInboxFallback(t *testing.T) {
 }
 
 func TestPipelineRuntimeAllSettledLabeledPartialAndUnknownCost(t *testing.T) {
+	t.Parallel()
+
 	for _, state := range []PipelineDependencyState{PipelineFailed, PipelineCancelled} {
 		for _, omit := range []bool{false, true} {
 			t.Run(string(state)+"/"+map[bool]string{false: "include", true: "omit"}[omit], func(t *testing.T) {
+				t.Parallel()
+
 				graph := pipelineFanInFixture(PipelineAllSettled)
 				if omit {
 					graph.Stages[0].Join.PartialData = PipelinePartialDataOmit
@@ -486,6 +512,8 @@ func TestPipelineRuntimeAllSettledLabeledPartialAndUnknownCost(t *testing.T) {
 }
 
 func TestPipelineRuntimeGoalIncludedAndTargetPromptOverflow(t *testing.T) {
+	t.Parallel()
+
 	g := pipelineLinearFixture(false)
 	g.Stages[1].Responsibility = strings.Repeat("r", 500)
 	f, input := pipelineFixture(t, g, true, pipelinePolicy, func(o *collaborationOptions) { o.Delivery = &WorkDeliveryOptions{MaxIntentBytes: 1024} })
