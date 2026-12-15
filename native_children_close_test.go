@@ -181,6 +181,8 @@ func TestNativeChildrenFinalHandoffFailureAndFrozenRecovery(t *testing.T) {
 
 	for _, failure := range []bool{false, true} {
 		t.Run(map[bool]string{false: "quiescent", true: "failed"}[failure], func(t *testing.T) {
+			t.Parallel()
+
 			b := &finalChildBackend{childBackend: newChildBackend(), final: NativeChildSnapshot{Support: SupportSupported, Availability: AvailabilityAvailable, Children: []NativeChild{{ChildID: "a-terminal", RunID: "run", State: NativeChildCompleted, Terminal: true}, {ChildID: "b-pending", State: NativeChildRunning}}}}
 			if failure {
 				b.closeErr = context.DeadlineExceeded
@@ -246,6 +248,8 @@ func TestNativeChildrenLegacyCloseUsesLastAvailableSnapshot(t *testing.T) {
 
 	for _, hide := range []bool{false, true} {
 		t.Run(map[bool]string{false: "available", true: "unavailable"}[hide], func(t *testing.T) {
+			t.Parallel()
+
 			b := &legacyChildCloseBackend{childBackend: newChildBackend(), hideFinal: hide}
 			_, a := collaborationFixture(t, b)
 			defer runtime.KeepAlive(a)

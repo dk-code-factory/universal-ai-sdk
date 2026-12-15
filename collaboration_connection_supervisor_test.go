@@ -70,6 +70,8 @@ func TestConnectionSupervisorFrozenViewRejectsChangesDuringEvaluation(t *testing
 
 	for _, schema := range []bool{false, true} {
 		t.Run(map[bool]string{false: "model", true: "schema-retry"}[schema], func(t *testing.T) {
+			t.Parallel()
+
 			f, release, queued := connectionQueuedSupervisor(t, nil, nil)
 			original := queueConnectionArtifact(t, f, queued)
 			release()
@@ -119,6 +121,8 @@ func TestConnectionSupervisorExecutionPromptGrowthBounds(t *testing.T) {
 
 	for _, bound := range []string{"prompt", "intent", "exact"} {
 		t.Run(bound, func(t *testing.T) {
+			t.Parallel()
+
 			f, release, queued := connectionQueuedSupervisor(t, nil, func(_ *supervisorFixture, o *Options, _ *SupervisorOptions) {
 				inner := o.Backend
 				o.Backend = backendFunc(func(ctx context.Context, r Request, e func(Event)) (Response, error) {
@@ -203,6 +207,8 @@ func TestConnectionSupervisorStatusRetainsPhysicalPolicyAndExactReadSet(t *testi
 
 	for _, mode := range []string{"accept", "refuse", "stale", "cancel"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+
 			entered := make(chan struct{}, 1)
 			policyGate := make(chan struct{})
 			var once sync.Once
@@ -306,6 +312,8 @@ func TestConnectionSupervisorConfiguredGrowthDeniesBeforeModel(t *testing.T) {
 
 	for _, bound := range []string{"prompt", "aggregate-intent"} {
 		t.Run(bound, func(t *testing.T) {
+			t.Parallel()
+
 			f, release, queued := connectionQueuedSupervisor(t, func(o *CollaborationOptions) {
 				if bound == "aggregate-intent" {
 					o.Delivery = &WorkDeliveryOptions{MaxIntentBytes: 8192}

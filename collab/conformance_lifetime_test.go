@@ -14,9 +14,14 @@ import (
 )
 
 func conformanceReadiness(t *testing.T, factory conformanceFactory) {
-	t.Run("prepared_instance", func(t *testing.T) { conformancePreparation(t, factory) })
+	t.Run("prepared_instance", func(t *testing.T) {
+		t.Parallel()
+		conformancePreparation(t, factory)
+	})
 	for _, missing := range []string{"member", "policy", "coordinator", "grant", "counterfeit"} {
 		t.Run(missing, func(t *testing.T) {
+			t.Parallel()
+
 			if factory.Pipeline && missing == "policy" {
 				conformancePipelineMissingPolicy(t, factory)
 				return
@@ -202,6 +207,8 @@ func conformanceCleanupContext(t *testing.T) context.Context {
 func conformanceOwnershipEnd(t *testing.T, factory conformanceFactory) {
 	for _, action := range []string{"cancel", "external", "stop", "close"} {
 		t.Run(action, func(t *testing.T) {
+			t.Parallel()
+
 			f := conformanceNew(t, factory, nil)
 			conformanceAdmit(t, f, conformanceBaseWork(factory, "end", "a"))
 			initial := conformanceTurns(t, f, "end", conformanceAliases(factory, "a")...)
@@ -290,6 +297,8 @@ func conformanceOwnershipEnd(t *testing.T, factory conformanceFactory) {
 func conformanceInputOutput(t *testing.T, factory conformanceFactory) {
 	for _, output := range []string{"events", "admissions", "outcomes", "coordinator", "requests"} {
 		t.Run(output, func(t *testing.T) {
+			t.Parallel()
+
 			f := conformanceNew(t, factory, func(s *conformanceSettings, _ *agents.Options) {
 				switch output {
 				case "events":
@@ -397,6 +406,8 @@ func conformanceInputOutput(t *testing.T, factory conformanceFactory) {
 	}
 	if factory.Bounded {
 		t.Run("count_seal", func(t *testing.T) {
+			t.Parallel()
+
 			f := conformanceNew(t, factory, func(s *conformanceSettings, _ *agents.Options) { s.MaxAdmittedWork = 1 })
 			conformanceAdmit(t, f, conformanceBaseWork(factory, "count", "a"))
 			for _, id := range []string{"extra1", "extra2"} {
@@ -422,6 +433,8 @@ func conformanceInputOutput(t *testing.T, factory conformanceFactory) {
 	}
 
 	t.Run("nil_input_closed_control", func(t *testing.T) {
+		t.Parallel()
+
 		f := conformanceNew(t, factory, func(s *conformanceSettings, _ *agents.Options) { s.NilWork = true; s.MaxElapsed = time.Minute })
 		close(f.input.Control)
 		if factory.Bounded {
@@ -441,6 +454,8 @@ func conformanceInputOutput(t *testing.T, factory conformanceFactory) {
 	})
 	if factory.Bounded {
 		t.Run("rejected_only_original_deadline", func(t *testing.T) {
+			t.Parallel()
+
 			f := conformanceNew(t, factory, func(s *conformanceSettings, _ *agents.Options) { s.MaxAdmittedWork = 1; s.MaxElapsed = time.Minute })
 			var rejected agents.AssignedWorkAdmission
 			if factory.Pipeline {
@@ -468,9 +483,14 @@ func conformanceInputOutput(t *testing.T, factory conformanceFactory) {
 }
 
 func conformanceResources(t *testing.T, factory conformanceFactory) {
-	t.Run("configuration_bounds", func(t *testing.T) { conformanceConfigurationBounds(t, factory) })
+	t.Run("configuration_bounds", func(t *testing.T) {
+		t.Parallel()
+		conformanceConfigurationBounds(t, factory)
+	})
 	for _, kind := range []string{"attempt", "lifetime"} {
 		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+
 			f := conformanceNew(t, factory, func(s *conformanceSettings, _ *agents.Options) {
 				s.Common.Limits.MaxNativeAttempts = conformanceInitialCount(factory)
 				s.Common.WorkTimeout = time.Minute
@@ -551,9 +571,14 @@ func conformanceResources(t *testing.T, factory conformanceFactory) {
 }
 
 func conformancePartial(t *testing.T, factory conformanceFactory) {
-	t.Run("financial_admission", func(t *testing.T) { conformanceSpendingDenial(t, factory) })
+	t.Run("financial_admission", func(t *testing.T) {
+		t.Parallel()
+		conformanceSpendingDenial(t, factory)
+	})
 	for _, failure := range []bool{false, true} {
 		t.Run(map[bool]string{false: "partial_unknown", true: "failed_known"}[failure], func(t *testing.T) {
+			t.Parallel()
+
 			f := conformanceNew(t, factory, func(s *conformanceSettings, _ *agents.Options) {
 				s.ParticipantSchema = map[string]any{"type": "object", "properties": map[string]any{"partial": map[string]any{"type": "boolean"}}, "required": []string{"partial"}, "additionalProperties": false}
 			})
@@ -665,6 +690,8 @@ type conformancePolicyHold struct {
 func conformancePreparation(t *testing.T, factory conformanceFactory) {
 	for _, state := range []string{"unprepared", "busy", "closed"} {
 		t.Run(state, func(t *testing.T) {
+			t.Parallel()
+
 			f := conformanceNew(t, factory, nil)
 			if e := f.pattern.Detach("b"); e != nil {
 				t.Fatal(e)
@@ -774,6 +801,8 @@ func conformanceConfigurationBounds(t *testing.T, factory conformanceFactory) {
 	}
 	for _, v := range variants {
 		t.Run(v.name, func(t *testing.T) {
+			t.Parallel()
+
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
 			s := conformanceSettings{Members: []string{"a", "b"}, MaxAdmittedWork: 1, MaxElapsed: time.Second}
@@ -816,6 +845,8 @@ func conformanceConfigurationBounds(t *testing.T, factory conformanceFactory) {
 
 func conformanceSpendingDenial(t *testing.T, factory conformanceFactory) {
 	t.Run("before_acceptance", func(t *testing.T) {
+		t.Parallel()
+
 		f := conformanceNew(t, factory, func(_ *conformanceSettings, o *agents.Options) {
 			o.SpendingLimits = &agents.SpendingLimits{Run: &agents.SpendingLimit{LimitUSD: 0, ReservationUSD: 1, Valuation: agents.ReportedValuation, UnknownCost: agents.DenyUnknownCost}}
 		})
@@ -825,6 +856,8 @@ func conformanceSpendingDenial(t *testing.T, factory conformanceFactory) {
 		}
 	})
 	t.Run("after_acceptance", func(t *testing.T) {
+		t.Parallel()
+
 		var f *conformanceFixture
 		var gate *collabfixture.Barrier
 		queued := make(chan agents.Event, 2)

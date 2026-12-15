@@ -418,6 +418,8 @@ func TestCorrelationUnicodeRoundTrip(t *testing.T) {
 			name = "content"
 		}
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
 			ctx, cancel := contentTestContext(t)
 			path := filepath.Join(t.TempDir(), "unicode.jsonl")
 			ledger, err := OpenLedger(path)

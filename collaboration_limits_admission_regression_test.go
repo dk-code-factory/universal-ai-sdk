@@ -143,6 +143,8 @@ func TestExecutionLimitsAdmissionParentAndConfigurationControls(t *testing.T) {
 	for _, kind := range []string{"work", "assigned"} {
 		for _, mode := range []string{"live", "earlier-expired", "invalid-timeout", "calendar-overflow"} {
 			t.Run(kind+"/"+mode, func(t *testing.T) {
+				t.Parallel()
+
 				initial := manualClockTestTime
 				if mode == "calendar-overflow" {
 					initial = time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC)

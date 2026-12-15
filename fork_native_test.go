@@ -207,6 +207,8 @@ func TestOfflineNativeForkPinnedSuccess(t *testing.T) {
 
 	for _, p := range []Provider{Codex, Claude} {
 		t.Run(string(p), func(t *testing.T) {
+			t.Parallel()
+
 			o, a, b, ctx, log := nativeForkTeam(t, p, "success")
 			if p == Claude {
 				if s, e := a.Capabilities(); e != nil || s.Lookup(FeatureFork).Availability != AvailabilityUnknown {
@@ -272,6 +274,8 @@ func TestOfflineNativeForkFailureAndCancellation(t *testing.T) {
 				continue
 			}
 			t.Run(string(p)+"/"+mode, func(t *testing.T) {
+				t.Parallel()
+
 				o, a, b, ctx, log := nativeForkTeam(t, p, mode)
 				forkTurn(t, ctx, a)
 				forkCtx, cancel := context.WithCancel(ctx)
@@ -330,6 +334,8 @@ func TestNativeForkRuntimePendingStartClose(t *testing.T) {
 
 	for _, p := range []Provider{Codex, Claude} {
 		t.Run(string(p), func(t *testing.T) {
+			t.Parallel()
+
 			ready := filepath.Join(t.TempDir(), "ready")
 			b := fixtureRuntime(t, p, "FIXTURE_FORK=1", "FIXTURE_FORK_START_HANG=1", "FIXTURE_FORK_READY="+ready)
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -381,6 +387,8 @@ func TestNativeForkRuntimePendingCloseLostRecovery(t *testing.T) {
 
 	for _, expired := range []bool{false, true} {
 		t.Run(fmt.Sprintf("expired=%v", expired), func(t *testing.T) {
+			t.Parallel()
+
 			b := fixtureRuntime(t, Codex, "FIXTURE_FORK=1")
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			startup, cancelStartup := context.WithCancel(ctx)
@@ -474,6 +482,8 @@ func TestNativeForkRuntimeIdentityAndBusyGuards(t *testing.T) {
 		{"cross_provider", NativeForkRequest{SourceAgentID: id, AgentID: newID(), Agent: AgentConfig{Provider: Claude}, Authorized: true}, ErrUnsupportedFeature},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			// These guards must finish before the parent closes their shared source agent.
+
 			if _, e := b.ForkAgent(ctx, tc.r); !errors.Is(e, tc.kind) {
 				t.Fatal(e)
 			}

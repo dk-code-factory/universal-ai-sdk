@@ -172,6 +172,8 @@ func TestSupervisorEveryDecisionUsesC3(t *testing.T) {
 
 	for _, kind := range []string{"accept", "reject", "redirect", "revise", "update", "stop"} {
 		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+
 			f := newSupervisorFixture(t, 1, SupervisorOptions{}, nil)
 			source := f.start(t, "variants")
 			if kind == "update" {
@@ -232,6 +234,8 @@ func TestSupervisorSchemaAndEnvelopeRepair(t *testing.T) {
 
 	for _, mode := range []string{"malformed", "unknown", "text", "wrong-request", "wrong-root", "wrong-parent", "wrong-work", "wrong-proposal", "wrong-attempt", "wrong-revision", "wrong-deadline", "wrong-root-deadline", "finalize"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+
 			f := newSupervisorFixture(t, 1, SupervisorOptions{}, nil)
 			source := f.start(t, "repair")
 			peerPropose(t, source, "proposal", "b")
@@ -303,6 +307,8 @@ func TestSupervisorNativeFailureCannotRepairOrApprove(t *testing.T) {
 
 	for _, valid := range []bool{false, true} {
 		t.Run(fmt.Sprint(valid), func(t *testing.T) {
+			t.Parallel()
+
 			f := newSupervisorFixture(t, 1, SupervisorOptions{}, nil)
 			source := f.start(t, "native-failure")
 			peerPropose(t, source, "proposal", "b")
@@ -334,6 +340,8 @@ func TestSupervisorStaleDecisionAndHostGrantDenial(t *testing.T) {
 
 	for _, mode := range []string{"stale", "grant"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+
 			f := newSupervisorFixture(t, 1, SupervisorOptions{}, nil)
 			source := f.start(t, "denied")
 			peerPropose(t, source, "proposal", "b")
@@ -366,6 +374,8 @@ func TestSupervisorStatusSuggestionsRemainHostPolicy(t *testing.T) {
 
 	for _, approve := range []bool{false, true} {
 		t.Run(fmt.Sprint(approve), func(t *testing.T) {
+			t.Parallel()
+
 			reports := make(chan WorkReport, 1)
 			f := newSupervisorFixture(t, 2, SupervisorOptions{AllowStatusSuggestions: true}, func(o *CollaborationOptions) {
 				o.Work = nil
@@ -420,6 +430,8 @@ func TestSupervisorFailureCancellationAndOwnership(t *testing.T) {
 
 	for _, mode := range []string{"failure", "cancel", "external-close", "close"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+
 			f := newSupervisorFixture(t, 1, SupervisorOptions{}, nil)
 			if _, err := f.supervisor.Message(context.Background(), "unrelated"); !errors.Is(err, ErrAgentLeased) {
 				t.Fatal(err)

@@ -73,6 +73,8 @@ func TestParticipantPolicyReplacementReservesOnlyActiveTerminals(t *testing.T) {
 
 	for _, kind := range []string{"grant", "permit"} {
 		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+
 			policy := ParticipantOptions{MaxHistory: 2, SelfUpdates: map[string]RestrictedSelfUpdatePolicy{"a": {Keys: []string{"status"}, MaxUses: 1, MaxValueBytes: 32, MaxLifetime: time.Second}}}
 			op := scopedTestOperation(t, func(context.Context, CollaborationInvocation, json.RawMessage) (any, error) { return nil, nil })
 			f := newParticipantFixture(t, false, policy, func(o *CoordinatorOptions) {
@@ -150,6 +152,8 @@ func TestParticipantWrappedValidatorContextsReachProjectedHistory(t *testing.T) 
 
 	for _, mode := range participantProjectionErrorModes() {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+
 			observed := make(chan string, 32)
 			var f *participantFixture
 			op := scopedTestOperation(t, func(context.Context, CollaborationInvocation, json.RawMessage) (any, error) { return nil, nil })
@@ -220,6 +224,8 @@ func TestParticipantProposalRetryKeepsOriginalReceipt(t *testing.T) {
 
 	for _, terminal := range []string{"updated", "rejected", "expired"} {
 		t.Run(terminal, func(t *testing.T) {
+			t.Parallel()
+
 			f := newParticipantFixture(t, false, ParticipantOptions{}, nil)
 			source := f.start(t, "retry-"+terminal, "a")
 			input := map[string]any{"action": "propose", "key": "once", "revision": f.h.Snapshot().Coordinator.Revision, "effects": CoordinatorEffects{Patches: []ParticipantPatch{{Participant: "a", Set: map[string]string{"status": "value"}}}}}
@@ -298,6 +304,8 @@ func TestParticipantCompletedWorkContextsReachProjectedRequests(t *testing.T) {
 	for _, prebound := range []bool{false, true} {
 		for _, mode := range participantProjectionErrorModes() {
 			t.Run(fmt.Sprintf("%v/%s", prebound, mode), func(t *testing.T) {
+				t.Parallel()
+
 				observed := make(chan string, 64)
 				var f *participantFixture
 				f = newParticipantFixtureBackend(t, prebound, ParticipantOptions{}, nil, func(sessions chan<- collaborationToolSession) Backend {
@@ -476,6 +484,8 @@ func TestParticipantSafeErrorClassificationPreservesSDKMatches(t *testing.T) {
 	}
 	for i, target := range targets {
 		t.Run(fmt.Sprint(i), func(t *testing.T) {
+			t.Parallel()
+
 			raw := fmt.Errorf("private-wrapper: %w", errors.Join(target, context.Canceled, context.DeadlineExceeded))
 			safe := classifyParticipantError(raw)
 			for _, match := range targets {
@@ -490,6 +500,8 @@ func TestParticipantSafeErrorClassificationPreservesSDKMatches(t *testing.T) {
 	}
 	for _, kind := range participantProjectionKinds() {
 		t.Run(string(kind), func(t *testing.T) {
+			t.Parallel()
+
 			raw := &Error{Kind: kind, Provider: "private-provider", Operation: "private-operation", message: "private-message", cause: errors.New("private-cause")}
 			safe := classifyParticipantError(fmt.Errorf("private-wrapper: %w", raw))
 			var projected *Error

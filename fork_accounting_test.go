@@ -112,6 +112,8 @@ func TestNativeForkCapabilityErrorsAreTypedAndRedacted(t *testing.T) {
 	for _, read := range []int{1, 2} {
 		for _, kind := range []error{ErrNativeFailure, ErrUnavailable, context.Canceled, context.DeadlineExceeded} {
 			t.Run(fmt.Sprintf("read%d/%s", read, kind), func(t *testing.T) {
+				t.Parallel()
+
 				b := newForkTestBackend()
 				o, source, ctx := forkTestTeam(t, b, nil)
 				forkCtx, cancel := context.WithCancel(ctx)
@@ -159,6 +161,8 @@ func TestNativeForkAbsentAccountingRetainsUnknownModels(t *testing.T) {
 	}
 	for _, inherited := range []bool{true, false} {
 		t.Run(fmt.Sprintf("fork=%v", inherited), func(t *testing.T) {
+			t.Parallel()
+
 			steps := []struct {
 				name       string
 				accounting *NativeAccounting

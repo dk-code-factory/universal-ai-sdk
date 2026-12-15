@@ -86,6 +86,8 @@ func TestCollaborationLimitStateNormalization(t *testing.T) {
 	}
 	for _, field := range counts {
 		t.Run(field.name, func(t *testing.T) {
+			t.Parallel()
+
 			for _, n := range []int{-1, 0, 1, math.MaxInt} {
 				input := CollaborationLimits{}
 				field.set(&input, n)
@@ -238,6 +240,8 @@ func TestCollaborationLimitStateInvalidationRetainsUncertainty(t *testing.T) {
 
 	for _, retire := range []bool{false, true} {
 		t.Run(fmt.Sprint(retire), func(t *testing.T) {
+			t.Parallel()
+
 			s, target := limitTestState(t, CollaborationLimits{MaxNativeAttempts: 2})
 			c := limitTestReserve(t, s, target)
 			changed := target
@@ -497,6 +501,8 @@ func TestCollaborationLimitStateElapsedBoundaries(t *testing.T) {
 
 	for _, delta := range []time.Duration{-1, 0, 1} {
 		t.Run(fmt.Sprint(delta), func(t *testing.T) {
+			t.Parallel()
+
 			s, target := limitTestState(t, CollaborationLimits{})
 			deadline := s.works["work"].row.Deadline
 			c, err := s.reserveNativeLocked("work", target, deadline.Add(delta))

@@ -13,6 +13,8 @@ import (
 func conformanceBoundaryOwnership(t *testing.T, factory conformanceFactory) {
 	for _, mode := range []string{"denied", "grant_changed", "cancelled"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+
 			var f *conformanceFixture
 			var gate *collabfixture.Barrier
 			refusal := errors.New("host W3 refusal")

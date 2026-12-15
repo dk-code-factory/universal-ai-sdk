@@ -120,7 +120,10 @@ func conformancePipelineRun(t *testing.T, factory conformanceFactory) {
 		{"S16_replacement", conformanceReplacement},
 		{"S15_W3_C4_physical", func(t *testing.T, f conformanceFactory) {
 			for _, mode := range []string{"accept", "refuse", "stale", "cancel"} {
-				t.Run(mode, func(t *testing.T) { conformanceConnectionSupervisorPolicy(t, f, mode) })
+				t.Run(mode, func(t *testing.T) {
+					t.Parallel()
+					conformanceConnectionSupervisorPolicy(t, f, mode)
+				})
 			}
 		}},
 		{"S07_boundaries_authority", conformanceBoundaryAuthority}, {"S13_boundaries_visibility", conformanceBoundaryVisibility},
@@ -131,12 +134,17 @@ func conformancePipelineRun(t *testing.T, factory conformanceFactory) {
 		{"S09_boundaries_ports", conformanceBoundaryPorts}, {"S10_boundaries_history", conformanceBoundaryHistory}, {"S13_boundaries_projections", conformanceBoundaryProjections},
 	}
 	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) { c.run(t, factory) })
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			c.run(t, factory)
+		})
 	}
 }
 func conformancePipelineInput(t *testing.T, factory conformanceFactory) {
 	for _, mode := range []string{"zero_members", "schema_mismatch"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+
 			g := conformancePipelineRoots(nil)
 			f := conformanceNew(t, factory, func(s *conformanceSettings, _ *agents.Options) {
 				if mode == "schema_mismatch" {
@@ -200,6 +208,8 @@ func conformancePipelineInput(t *testing.T, factory conformanceFactory) {
 func conformancePipelinePorts(t *testing.T, factory conformanceFactory) {
 	conformanceInputOutput(t, factory)
 	t.Run("closed_input", func(t *testing.T) {
+		t.Parallel()
+
 		f := conformanceNew(t, factory, nil)
 		f.input.Seal()
 		conformanceWait(t, f.ctx, f.pattern.Done())
@@ -215,6 +225,8 @@ func conformancePipelineLimits(t *testing.T, factory conformanceFactory) {
 	conformanceConfigurationBounds(t, factory)
 	for _, mode := range []string{"native_attempts", "work_deadline", "rejected_only"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+
 			f := conformanceNew(t, factory, func(s *conformanceSettings, _ *agents.Options) {
 				s.Common.WorkTimeout = time.Second
 				s.Common.Limits.MaxNativeAttempts = 2

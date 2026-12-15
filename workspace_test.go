@@ -143,6 +143,8 @@ func TestNativeWorkspaceCapabilitiesGateCreation(t *testing.T) {
 		{"no version", func(b *workspaceBackend) { b.capability.Version = "" }, ErrUnsupportedFeature},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
 			b := nativeWorkspaceBackend()
 			tc.mutate(b)
 			root := workspaceTempDir(t)
@@ -168,6 +170,8 @@ func TestNativeWorkspaceCleanModifiedAndPreservePolicies(t *testing.T) {
 		{"clean", RemoveCleanWorkspace, false, "removed", 1}, {"modified", RemoveCleanWorkspace, true, "preserved_modified", 0}, {"explicit preserve", PreserveWorkspace, false, "preserved", 0}, {"default preserve", "", false, "preserved", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
 			b := nativeWorkspaceBackend()
 			w := prepareTestWorkspace(t, b, tc.policy)
 			s := w.Snapshot()
@@ -207,6 +211,8 @@ func TestNativeWorkspaceFailureAndCancellationRetainOwnership(t *testing.T) {
 
 	for _, cancel := range []bool{false, true} {
 		t.Run(map[bool]string{true: "canceled", false: "failed"}[cancel], func(t *testing.T) {
+			t.Parallel()
+
 			b := nativeWorkspaceBackend()
 			ctx, stop := context.WithCancel(context.Background())
 			defer stop()
@@ -248,6 +254,8 @@ func TestNativeWorkspaceUncertainReceiptAndEscapesPreserved(t *testing.T) {
 
 	for _, tc := range []string{"wrong-token", "escape", "no-receipt", "symlink"} {
 		t.Run(tc, func(t *testing.T) {
+			t.Parallel()
+
 			b := nativeWorkspaceBackend()
 			outside := workspaceTempDir(t)
 			if err := os.WriteFile(filepath.Join(outside, "keep"), []byte("keep"), 0600); err != nil {
@@ -316,6 +324,8 @@ func TestWorkspacePathValidationAndReplacement(t *testing.T) {
 	}
 	for _, swap := range []string{"directory", "container", "root", "source"} {
 		t.Run(swap, func(t *testing.T) {
+			t.Parallel()
+
 			b := nativeWorkspaceBackend()
 			w := prepareTestWorkspace(t, b, RemoveCleanWorkspace)
 			s := w.Snapshot()
@@ -578,6 +588,8 @@ func TestNativeWorkspaceGitFixturePreservesIgnoredChangesAndCommits(t *testing.T
 	base := workspaceGit(t, ctx, repo, "rev-parse", "HEAD")
 	for _, kind := range []string{"clean", "untracked", "ignored", "committed"} {
 		t.Run(kind, func(t *testing.T) {
+			// Cases share Git worktree metadata and the parent's deferred context cancellation.
+
 			b := nativeWorkspaceBackend()
 			b.create = func(ctx context.Context, r NativeWorkspaceRequest) (NativeWorkspaceReceipt, error) {
 				if r.SourceDirectory != repo {
@@ -731,6 +743,8 @@ func TestWorkspaceBindRejectsInvalidConfigurationWithoutChangingOwnership(t *tes
 		{"tool malformed type", AgentConfig{Tools: tool(map[string]any{"type": 17})}, ErrUnsupportedFeature},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
 			b := nativeWorkspaceBackend()
 			w := prepareTestWorkspace(t, b, PreserveWorkspace)
 			before := w.Snapshot()
@@ -842,6 +856,8 @@ func TestWorkspaceBindPreservesValidLargeOutputSchemaNumbers(t *testing.T) {
 
 	for _, maximum := range []json.Number{"9007199254740993", "1e400"} {
 		t.Run(string(maximum), func(t *testing.T) {
+			t.Parallel()
+
 			b := nativeWorkspaceBackend()
 			original := AgentConfig{Provider: Claude, OutputSchema: map[string]any{"type": "number", "maximum": maximum}}
 			baseline, err := New(Options{Backend: b, Agents: map[string]AgentConfig{"worker": original}})

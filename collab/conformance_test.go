@@ -4,6 +4,8 @@ import "testing"
 
 // These entries are actual public factories only. All three delivered patterns join this runner through actual public factories.
 func TestPatternConformance(t *testing.T) {
+	t.Parallel()
+
 	var factories []conformanceFactory
 	for _, bounded := range []bool{false, true} {
 		for _, prebound := range []bool{false, true} {
@@ -15,6 +17,8 @@ func TestPatternConformance(t *testing.T) {
 func conformanceRun(t *testing.T, factories []conformanceFactory) {
 	for _, factory := range factories {
 		t.Run(factory.Name, func(t *testing.T) {
+			t.Parallel()
+
 			if factory.Pipeline {
 				conformancePipelineRun(t, factory)
 				return
@@ -46,7 +50,10 @@ func conformanceRun(t *testing.T, factories []conformanceFactory) {
 				{"S13_boundaries_projections", conformanceBoundaryProjections},
 			}
 			for _, c := range cases {
-				t.Run(c.name, func(t *testing.T) { c.run(t, factory) })
+				t.Run(c.name, func(t *testing.T) {
+					t.Parallel()
+					c.run(t, factory)
+				})
 			}
 		})
 	}

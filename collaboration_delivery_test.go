@@ -298,6 +298,8 @@ func TestWorkDeliveryExplicitOverlapReportsKeepExactWork(t *testing.T) {
 
 	for _, prebound := range []bool{false, true} {
 		t.Run(fmt.Sprint(prebound), func(t *testing.T) {
+			t.Parallel()
+
 			f := newAssignedFixture(t, prebound, 1, rejectWorkPolicy, func(o *CollaborationOptions) { o.Delivery = &WorkDeliveryOptions{MaxActive: 2} })
 			for _, id := range []string{"one", "two"} {
 				f.input <- AssignedWork{ID: id, Goal: id, Assignments: []WorkAssignment{{Participant: "a", Responsibility: id}}}
@@ -587,6 +589,8 @@ func TestWorkDeliveryPendingBoundsOverflowAndExternalClosure(t *testing.T) {
 
 	for _, mode := range []string{"pending-bound", "output-overflow", "external-close", "intent-overflow"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+
 			started := make(chan Request, 2)
 			o, a := collaborationFixture(t, backendFunc(func(ctx context.Context, r Request, _ func(Event)) (Response, error) {
 				started <- r
@@ -720,6 +724,8 @@ func TestWorkDeliveryNilLegacyLargeGoalCompatibility(t *testing.T) {
 	goal := strings.Repeat("x", (16<<20)+1)
 	for _, configured := range []bool{false, true} {
 		t.Run(fmt.Sprint(configured), func(t *testing.T) {
+			t.Parallel()
+
 			started := make(chan Request, 1)
 			o, a := collaborationFixture(t, backendFunc(func(_ context.Context, r Request, _ func(Event)) (Response, error) {
 				started <- r
@@ -777,6 +783,8 @@ func TestWorkDeliveryLegacyQuotaWhileRoutePending(t *testing.T) {
 
 	for _, mode := range []string{"nil", "fifo", "overlap"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+
 			sessions := make(chan collaborationToolSession, 8)
 			bridge := mustBridge(t, CollaborationPeerOperation())
 			o, ctx := workloadTeam(t, Options{Concurrency: 1, Agents: map[string]AgentConfig{"same": {Provider: Codex, Tools: []Tool{bridge.Tool()}}}, Backend: toolSessionBackend(sessions)})

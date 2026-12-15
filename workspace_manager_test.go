@@ -233,6 +233,9 @@ func TestManagedWorkspaceDefaultWithSymlinkedTempDirectory(t *testing.T) {
 
 func TestManagedWorkspaceTempRootHelper(t *testing.T) {
 	if os.Getenv("SDK_WORKSPACE_TEMP_HELPER") != "1" {
+		// The active subprocess owns process-wide state or its harness protocol.
+		t.Parallel()
+
 		return
 	}
 	o, ctx := managedTeam(t, &lifecycleBackend{}, nil, "")
@@ -264,6 +267,9 @@ func TestManagedWorkspaceDeepCleanupWithLowDescriptorLimit(t *testing.T) {
 func TestManagedWorkspaceLowDescriptorHelper(t *testing.T) {
 	root := os.Getenv("SDK_WORKSPACE_LOW_FD_ROOT")
 	if root == "" {
+		// The active subprocess owns process-wide state or its harness protocol.
+		t.Parallel()
+
 		return
 	}
 	var limit syscall.Rlimit
@@ -420,8 +426,12 @@ func TestManagedWorkspaceCleanupFollowsBackendAndRunningWork(t *testing.T) {
 }
 
 func TestManagedWorkspaceFailureCleanupAndErrorPropagation(t *testing.T) {
+	t.Parallel()
+
 	for _, phase := range []string{"create", "start", "invalid-directory", "nil-handle"} {
 		t.Run(phase, func(t *testing.T) {
+			t.Parallel()
+
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			failure := errors.New("startup failure")
@@ -536,11 +546,15 @@ func TestManagedWorkspaceCleanupFailureReachesTeamClose(t *testing.T) {
 }
 
 func TestManagedWorkspaceGitWorktreeAndPreserve(t *testing.T) {
+	t.Parallel()
+
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git is required for the worktree fixture")
 	}
 	for _, preserve := range []bool{false, true} {
 		t.Run(map[bool]string{false: "remove", true: "preserve"}[preserve], func(t *testing.T) {
+			t.Parallel()
+
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
 			source := workspaceTempDir(t)
@@ -697,6 +711,9 @@ func TestManagedWorkspaceRecoveryAndLiveLease(t *testing.T) {
 func TestManagedWorkspaceCrashHelper(t *testing.T) {
 	root := os.Getenv("SDK_WORKSPACE_CRASH_ROOT")
 	if root == "" {
+		// The active subprocess owns process-wide state or its harness protocol.
+		t.Parallel()
+
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -757,6 +774,9 @@ func TestManagedWorkspaceInheritedLeaseProtectsSurvivingHarness(t *testing.T) {
 
 func TestManagedWorkspaceLeaseHarness(t *testing.T) {
 	if os.Getenv("SDK_WORKSPACE_LEASE_HARNESS") != "1" {
+		// The active subprocess owns process-wide state or its harness protocol.
+		t.Parallel()
+
 		return
 	}
 	lease := os.NewFile(3, "workspace-lease")

@@ -99,6 +99,8 @@ func TestWorkOwnershipFirstReceiptSlicesAreCallerOwned(t *testing.T) {
 
 	for _, rejected := range []bool{false, true} {
 		t.Run(fmt.Sprint(rejected), func(t *testing.T) {
+			t.Parallel()
+
 			f := newAssignedFixture(t, false, 2, rejectWorkPolicy, func(o *CollaborationOptions) {
 				ownershipOptions(o)
 				o.WorkOwnership.Validate = func(_ context.Context, tx WorkTransaction, _ WorkOwnershipSnapshot) error {
@@ -155,6 +157,8 @@ func TestWorkOwnershipColonLabelsInAtomicBatches(t *testing.T) {
 	for _, prebound := range []bool{false, true} {
 		for _, coordinator := range []bool{false, true} {
 			t.Run(fmt.Sprint(prebound, coordinator), func(t *testing.T) {
+				t.Parallel()
+
 				f, _ := newOwnershipRegressionFixture(t, prebound, []string{"c", "b:c", "source"}, CollaborationOperation{}, nil)
 				admitOwnershipWork(t, f, ownershipWork("source-work", "source"))
 				source := collabReceive(t, f.sessions)
@@ -208,6 +212,8 @@ func TestWorkOwnershipUnwrappedCallbackReturnInvalidatesValidator(t *testing.T) 
 	for _, prebound := range []bool{false, true} {
 		for _, coordinator := range []bool{false, true} {
 			t.Run(fmt.Sprint(prebound, coordinator), func(t *testing.T) {
+				t.Parallel()
+
 				entered, release := make(chan struct{}), make(chan struct{})
 				validating, releaseValidation := make(chan struct{}), make(chan struct{})
 				var releaseOnce, validationOnce sync.Once
@@ -303,6 +309,8 @@ func TestWorkDependenciesLegacyCallbackRetainsSettlementAndClose(t *testing.T) {
 	for _, prebound := range []bool{false, true} {
 		for _, closing := range []bool{false, true} {
 			t.Run(fmt.Sprint(prebound, closing), func(t *testing.T) {
+				t.Parallel()
+
 				entered, release := make(chan struct{}), make(chan struct{})
 				var once sync.Once
 				op := testOperation(func(context.Context, CollaborationInvocation, json.RawMessage) (any, error) {
@@ -382,6 +390,8 @@ func TestWorkDependenciesKnownFailureBeyondUnresolvedEdge(t *testing.T) {
 	for _, status := range []WorkStatus{WorkFailed, WorkCancelled} {
 		for _, unresolvedFirst := range []bool{false, true} {
 			t.Run(fmt.Sprint(status, unresolvedFirst), func(t *testing.T) {
+				t.Parallel()
+
 				f := newAssignedFixture(t, false, 1, func(_ context.Context, _ WorkReport, s AssignedWorkSnapshot) (WorkStatusDecision, error) {
 					return WorkStatusDecision{Revision: s.Revision, Status: status}, nil
 				}, ownershipOptions)
@@ -430,6 +440,8 @@ func TestWorkOwnershipProtocolHandoffRetainsAdmission(t *testing.T) {
 
 	for _, prebound := range []bool{false, true} {
 		t.Run(fmt.Sprint(prebound), func(t *testing.T) {
+			t.Parallel()
+
 			f, legacy := newOwnershipRegressionFixture(t, prebound, []string{"a"}, CollaborationOperation{}, nil)
 			legacy <- Work{ID: "legacy", Goal: "protocol source", Assignee: "a"}
 			collabReceive(t, f.h.Admissions())
@@ -482,6 +494,8 @@ func TestWorkOwnershipChangedStampCannotRelinquishForeignTicket(t *testing.T) {
 
 	for _, prebound := range []bool{false, true} {
 		t.Run(fmt.Sprint(prebound), func(t *testing.T) {
+			t.Parallel()
+
 			original, firstInput := newOwnershipRegressionFixture(t, prebound, []string{"a"}, CollaborationOperation{}, nil)
 			foreign, secondInput := newOwnershipRegressionFixture(t, prebound, []string{"a"}, CollaborationOperation{}, nil)
 			firstInput <- Work{ID: "source", Goal: "first actual source", Assignee: "a"}
@@ -561,6 +575,8 @@ func TestWorkOwnershipClaimedSubmissionBeforeQueuedIdentity(t *testing.T) {
 	for _, prebound := range []bool{false, true} {
 		for _, features := range []bool{false, true} {
 			t.Run(fmt.Sprintf("prebound=%t/features=%t", prebound, features), func(t *testing.T) {
+				t.Parallel()
+
 				f, request, first := ownershipSubmittingFixture(t, prebound, features)
 				queued, release := make(chan Event, 1), make(chan struct{})
 				var once sync.Once
@@ -695,6 +711,8 @@ func TestWorkOwnershipClaimedSubmissionDefinitiveQueueRejection(t *testing.T) {
 	for _, prebound := range []bool{false, true} {
 		for _, features := range []bool{false, true} {
 			t.Run(fmt.Sprintf("prebound=%t/features=%t", prebound, features), func(t *testing.T) {
+				t.Parallel()
+
 				f, request, first := ownershipSubmittingFixture(t, prebound, features)
 				// Hold one real controller-accepted filler before its publication ends.
 				// Even if dequeued, it cannot acquire execution/clear Queued until then.
@@ -806,6 +824,8 @@ func TestWorkOwnershipRetainedCallbackReturnInvalidatesUnrelatedValidator(t *tes
 		for _, owner := range []string{"c3", "w4"} {
 			for _, authority := range []string{"direct", "c3"} {
 				t.Run(fmt.Sprintf("prebound=%t/owner=%s/authority=%s", prebound, owner, authority), func(t *testing.T) {
+					t.Parallel()
+
 					oldEntered, oldRelease := make(chan struct{}), make(chan struct{})
 					probeEntered, probeRelease := make(chan struct{}), make(chan struct{})
 					var oldOnce, probeOnce sync.Once

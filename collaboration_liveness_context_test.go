@@ -84,6 +84,8 @@ func TestWorkLivenessAcceptedContextForwarding(t *testing.T) {
 
 	for _, mode := range []string{"backend", "native_input"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+
 			queued := make(chan Event, 16)
 			auxTurns := make(chan livenessForwardTurn, 2)
 			auxCanceled := make(chan Request, 2)

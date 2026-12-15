@@ -32,6 +32,8 @@ func TestConnectionFailureSchedulingIsBounded(t *testing.T) {
 	}
 }
 func TestCanceledConnectionStopsFrameDispatch(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	c := &connection{ctx: ctx, cancel: cancel, callbacks: make(map[string]context.CancelFunc), closeDone: make(chan struct{}), events: make(chan wireFrame, 1), done: make(chan struct{}), maximum: 1 << 20}

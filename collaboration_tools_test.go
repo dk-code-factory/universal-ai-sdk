@@ -125,6 +125,8 @@ func TestCollaborationToolsConstructionOrdersAndImmutableCatalog(t *testing.T) {
 
 	for _, generic := range []bool{false, true} {
 		t.Run(fmt.Sprint("generic=", generic), func(t *testing.T) {
+			t.Parallel()
+
 			sessions := make(chan collaborationToolSession, 2)
 			calls := make(chan CollaborationInvocation, 4)
 			operation := testOperation(func(ctx context.Context, inv CollaborationInvocation, input json.RawMessage) (any, error) {
@@ -280,6 +282,8 @@ func TestCollaborationToolsIdentityAndOperationValidation(t *testing.T) {
 
 	for _, generic := range []bool{false, true} {
 		t.Run(fmt.Sprint(generic), func(t *testing.T) {
+			t.Parallel()
+
 			var count atomic.Int32
 			op := testOperation(func(context.Context, CollaborationInvocation, json.RawMessage) (any, error) {
 				count.Add(1)
@@ -556,6 +560,8 @@ func TestCollaborationToolReadinessAndTemplateFailures(t *testing.T) {
 		{"schema", func(tool *Tool) { tool.InputSchema["additionalProperties"] = true }},
 	} {
 		t.Run("altered_"+test.name, func(t *testing.T) {
+			t.Parallel()
+
 			tool := bridge.Tool()
 			test.mutate(&tool)
 			team, err := New(Options{Backend: backend, Agents: map[string]AgentConfig{"same": {Provider: Codex, Tools: []Tool{tool}}}})

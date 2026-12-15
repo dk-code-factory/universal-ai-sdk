@@ -161,6 +161,8 @@ func TestExecutionLimitsClockConfigurationCompatibility(t *testing.T) {
 		{"real_manual_conflict", CollaborationOptions{Limits: &CollaborationLimits{Clock: manual}, WorkLiveness: &WorkLivenessOptions{Clock: collaborationClock{}}}, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			h, err := NewCollaboration(ctx, test.options)
@@ -187,6 +189,8 @@ func TestExecutionLimitsFiveHundredTurnsSharedMoneyAndCount(t *testing.T) {
 
 	for _, money := range []bool{true, false} {
 		t.Run(fmt.Sprint(money), func(t *testing.T) {
+			t.Parallel()
+
 			var calls atomic.Int64
 			f := newExecutionLimitFixture(t, backendFunc(func(context.Context, Request, func(Event)) (Response, error) {
 				calls.Add(1)
@@ -257,6 +261,8 @@ func TestExecutionLimitsPendingLifetimeWithLivenessDisabled(t *testing.T) {
 
 	for _, disabled := range []bool{false, true} {
 		t.Run(fmt.Sprint(disabled), func(t *testing.T) {
+			t.Parallel()
+
 			clock := manualClockForTest(t, manualClockTestTime)
 			sessions := make(chan Request, 4)
 			f := newExecutionLimitFixture(t, backendFunc(func(ctx context.Context, r Request, emit func(Event)) (Response, error) {
@@ -316,6 +322,8 @@ func TestExecutionLimitsFinalClockGuardBothOrders(t *testing.T) {
 	for _, cause := range []string{"clock", "terminal"} {
 		for _, permissionFirst := range []bool{false, true} {
 			t.Run(fmt.Sprint(cause, permissionFirst), func(t *testing.T) {
+				t.Parallel()
+
 				clock := manualClockForTest(t, manualClockTestTime)
 				f := newAssignedFixture(t, false, 1, rejectWorkPolicy, func(o *CollaborationOptions) { o.Limits = &CollaborationLimits{Clock: clock} })
 				f.input <- AssignedWork{ID: "work", Goal: "goal", Assignments: []WorkAssignment{{Participant: "a", Responsibility: "implement"}}}
@@ -469,6 +477,8 @@ func TestExecutionLimitsSupervisorAndParticipantRepairsShareRoot(t *testing.T) {
 		budget            int
 	}{{"schema", false, 1}, {"shared-denial", true, 1}, {"shared-admission", true, 2}} {
 		t.Run(scenario.name, func(t *testing.T) {
+			t.Parallel()
+
 			participantRepair := scenario.participantRepair
 			clock := manualClockForTest(t, manualClockTestTime)
 			f := newSupervisorFixture(t, 1, SupervisorOptions{}, func(o *CollaborationOptions) {
@@ -537,6 +547,8 @@ func TestExecutionLimitsReminderResetRetainsPhysicalAttempt(t *testing.T) {
 
 	for _, prebound := range []bool{false, true} {
 		t.Run(fmt.Sprint(prebound), func(t *testing.T) {
+			t.Parallel()
+
 			clock := manualClockForTest(t, manualClockTestTime)
 			f := newAssignedFixture(t, prebound, 1, rejectWorkPolicy, func(o *CollaborationOptions) {
 				o.Limits = &CollaborationLimits{Clock: clock, MaxNativeAttempts: 2}
@@ -615,6 +627,8 @@ func TestExecutionLimitsPartialSpendingBothRoles(t *testing.T) {
 			policy = ReserveUnknownCost
 		}
 		t.Run(fmt.Sprint(reserve), func(t *testing.T) {
+			t.Parallel()
+
 			f := newExecutionLimitFixture(t, backendFunc(func(context.Context, Request, func(Event)) (Response, error) {
 				return Response{Text: "incurred partial", Accounting: partialLimitAccounting()}, errors.New("native failure")
 			}), func(_ *CollaborationOptions, o *Options) {
@@ -647,6 +661,8 @@ func TestExecutionLimitsPartialSpendingBothRoles(t *testing.T) {
 		})
 	}
 	t.Run("supervisor", func(t *testing.T) {
+		t.Parallel()
+
 		f := newSupervisorFixture(t, 1, SupervisorOptions{}, func(o *CollaborationOptions) { o.Limits = &CollaborationLimits{} }, func(_ *supervisorFixture, o *Options, _ *SupervisorOptions) {
 			o.Prices = PriceBook{Codex: {"test": {Input: .25, Output: 1}}}
 			limit := partialLimitPolicy(ReserveUnknownCost)
@@ -896,6 +912,8 @@ func TestExecutionLimitsCancellationKeepsPartialFinanceOnce(t *testing.T) {
 
 	for _, mode := range []string{"work", "close", "external", "deadline"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+
 			clock := manualClockForTest(t, manualClockTestTime)
 			started := make(chan struct{}, 1)
 			f := newExecutionLimitFixture(t, backendFunc(func(ctx context.Context, _ Request, _ func(Event)) (Response, error) {
@@ -992,6 +1010,8 @@ func TestExecutionLimitsPeerFallbackAndSameWorkInbox(t *testing.T) {
 	t.Parallel()
 
 	t.Run("fallback", func(t *testing.T) {
+		t.Parallel()
+
 		sessions := make(chan collaborationToolSession, 8)
 		decisions := make(chan PeerDecision, 4)
 		f := newExecutionLimitFixture(t, toolSessionBackend(sessions), func(o *CollaborationOptions, _ *Options) {
@@ -1035,6 +1055,8 @@ func TestExecutionLimitsPeerFallbackAndSameWorkInbox(t *testing.T) {
 		}
 	})
 	t.Run("same-work-inbox", func(t *testing.T) {
+		t.Parallel()
+
 		decisions := make(chan PeerDecision, 4)
 		f := newAssignedFixture(t, false, 2, rejectWorkPolicy, func(o *CollaborationOptions) {
 			o.Limits = &CollaborationLimits{MaxNativeAttempts: 2}
@@ -1311,6 +1333,8 @@ func TestExecutionLimitsHistoryAndAbandonedOutputRecovery(t *testing.T) {
 	t.Parallel()
 
 	t.Run("claim-history", func(t *testing.T) {
+		t.Parallel()
+
 		f := newExecutionLimitFixture(t, backendFunc(func(context.Context, Request, func(Event)) (Response, error) { return reportedLimitResponse(1), nil }), func(o *CollaborationOptions, _ *Options) { o.Limits.MaxClaimRecords = 1 }, false)
 		if a := f.admit(t, "one"); !a.Admitted {
 			t.Fatal(a)
@@ -1330,6 +1354,8 @@ func TestExecutionLimitsHistoryAndAbandonedOutputRecovery(t *testing.T) {
 		}
 	})
 	t.Run("events", func(t *testing.T) {
+		t.Parallel()
+
 		f := newExecutionLimitFixture(t, backendFunc(func(ctx context.Context, _ Request, emit func(Event)) (Response, error) {
 			emit(Event{Type: "answer.delta"})
 			<-ctx.Done()

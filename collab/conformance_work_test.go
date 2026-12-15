@@ -13,9 +13,14 @@ import (
 )
 
 func conformanceDelivery(t *testing.T, factory conformanceFactory) {
-	t.Run("same_participant_overlap", func(t *testing.T) { conformanceSameParticipant(t, factory) })
+	t.Run("same_participant_overlap", func(t *testing.T) {
+		t.Parallel()
+		conformanceSameParticipant(t, factory)
+	})
 	for _, mode := range []agents.WorkDeliveryMode{agents.WorkDeliveryFIFO, agents.WorkDeliveryOverlap} {
 		t.Run(string(mode), func(t *testing.T) {
+			t.Parallel()
+
 			f := conformanceNew(t, factory, func(s *conformanceSettings, _ *agents.Options) {
 				active := 2
 				if mode == agents.WorkDeliveryFIFO {
@@ -188,8 +193,13 @@ func conformanceLiveness(t *testing.T, factory conformanceFactory) {
 }
 
 func conformanceOwnership(t *testing.T, factory conformanceFactory) {
-	t.Run("scoped_effect", func(t *testing.T) { conformanceScopedEffect(t, factory) })
+	t.Run("scoped_effect", func(t *testing.T) {
+		t.Parallel()
+		conformanceScopedEffect(t, factory)
+	})
 	t.Run("dependencies", func(t *testing.T) {
+		t.Parallel()
+
 		f := conformanceNew(t, factory, func(s *conformanceSettings, _ *agents.Options) {
 			s.Common.WorkOwnership = &agents.WorkOwnershipOptions{Validate: func(context.Context, agents.WorkTransaction, agents.WorkOwnershipSnapshot) error { return nil }}
 		})
@@ -238,6 +248,8 @@ func conformanceOwnership(t *testing.T, factory conformanceFactory) {
 		conformanceLedger(t, f, 2*conformanceInitialCount(factory))
 	})
 	t.Run("claims_fences", func(t *testing.T) {
+		t.Parallel()
+
 		if factory.Pair != nil {
 			conformanceConnectionEpochs(t, factory)
 			return

@@ -11,8 +11,12 @@ import (
 )
 
 func TestPipelineCycle3InvalidFailedPayloadBoundary(t *testing.T) {
+	t.Parallel()
+
 	for _, raw := range []string{string([]byte{255}), strings.Repeat("x", 257), "", "valid partial"} {
 		t.Run(fmt.Sprintf("valid=%t/bytes=%d", utf8.ValidString(raw) && len(raw) > 0 && len(raw) <= 256, len(raw)), func(t *testing.T) {
+			t.Parallel()
+
 			graph := pipelineFanInFixture(PipelineAllSettled)
 			received := make(chan PipelineTransformInput, 1)
 			graph.Stages[0].Input.Apply = func(_ context.Context, in PipelineTransformInput) (PipelineValue, error) {
@@ -73,6 +77,8 @@ func TestPipelineCycle3InvalidFailedPayloadBoundary(t *testing.T) {
 }
 
 func TestPipelineCycle3PolicyIsExplicitCompanionAuthority(t *testing.T) {
+	t.Parallel()
+
 	g, err := CompilePipelineGraph(pipelineLinearFixture(false))
 	if err != nil {
 		t.Fatal(err)
@@ -89,6 +95,8 @@ func TestPipelineCycle3PolicyIsExplicitCompanionAuthority(t *testing.T) {
 }
 
 func TestPipelineCycle3CompanionPolicyAndParticipantProjection(t *testing.T) {
+	t.Parallel()
+
 	observed := make(chan PipelineWorkReport, 8)
 	policy := func(ctx context.Context, r PipelineWorkReport, s PipelineWorkSnapshot) (PipelineStatusDecision, error) {
 		observed <- r

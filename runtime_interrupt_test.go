@@ -230,6 +230,8 @@ func TestNativeInterruptFailureAndCompletionRaces(t *testing.T) {
 
 	for _, mode := range []string{"normal", "terminal-first", "eof", "rpc-error", "bad-ack", "wrong-thread", "wrong-turn", "missing-thread", "timeout"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+
 			r, _, a, ctx := interruptNativeTeam(t, mode)
 			defer runtime.KeepAlive(a)
 			task, err := a.Message(ctx, "first")
@@ -287,6 +289,8 @@ func TestNativeInterruptUnsupportedProviders(t *testing.T) {
 
 	for _, p := range []Provider{Claude, Antigravity} {
 		t.Run(string(p), func(t *testing.T) {
+			t.Parallel()
+
 			r := fixtureRuntime(t, p, "GEMINI_API_KEY=test")
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
@@ -314,6 +318,8 @@ func TestNativeInterruptPartialUnknownAndHardCancellation(t *testing.T) {
 
 	for _, mode := range []string{"terminal-first", "hard-cancel"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+
 			r, _, a, ctx := interruptNativeTeam(t, mode)
 			defer runtime.KeepAlive(a)
 			messageCtx, cancel := context.WithCancel(ctx)

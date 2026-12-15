@@ -16,6 +16,8 @@ func TestReplacementScopedEffectRetainsRealCallbackAndNoReplay(t *testing.T) {
 
 	for _, prebound := range []bool{false, true} {
 		t.Run(fmt.Sprint(prebound), func(t *testing.T) {
+			t.Parallel()
+
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			f := &assignedFixture{input: make(chan AssignedWork, 4), control: make(chan CollaborationControl, 4), sessions: make(chan collaborationToolSession, 8), cancel: cancel}
 			entered, release := make(chan struct{}), make(chan struct{})

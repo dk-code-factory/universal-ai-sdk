@@ -62,6 +62,8 @@ func conformanceReplacementCommit(t *testing.T, f *conformanceFixture, alias, ke
 func conformanceReplacementPeerClaims(t *testing.T, factory conformanceFactory) {
 	for _, claimed := range []bool{false, true} {
 		t.Run(map[bool]string{false: "unclaimed", true: "claimed"}[claimed], func(t *testing.T) {
+			t.Parallel()
+
 			f := conformanceNew(t, factory, func(s *conformanceSettings, _ *agents.Options) {
 				s.Common.WorkOwnership = &agents.WorkOwnershipOptions{Validate: func(context.Context, agents.WorkTransaction, agents.WorkOwnershipSnapshot) error { return nil }}
 			})

@@ -407,6 +407,8 @@ func TestNativeFixtureOutputSchemaPrecision(t *testing.T) {
 	for _, provider := range []Provider{Codex, Claude} {
 		for _, bound := range []string{"9007199254740993", "9007199254740992"} {
 			t.Run(string(provider)+"/"+bound, func(t *testing.T) {
+				t.Parallel()
+
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				defer cancel()
 				// Feed raw provider input to the subprocess, independently of the
@@ -566,6 +568,8 @@ func TestNativeProtocolsToolsFollowupsAndIsolation(t *testing.T) {
 
 	for _, p := range []Provider{Codex, Claude, Antigravity} {
 		t.Run(string(p), func(t *testing.T) {
+			t.Parallel()
+
 			runtime := fixtureRuntime(t, p)
 			var calls atomic.Int32
 			config := AgentConfig{Provider: p, Model: "test", Instructions: "Additional developer guidance", Tools: []Tool{{Name: "add", InputSchema: map[string]any{"type": "object", "properties": map[string]any{"a": map[string]any{"type": "number"}, "b": map[string]any{"type": "number"}}, "required": []string{"a", "b"}, "additionalProperties": false}, Execute: func(ctx context.Context, b json.RawMessage) (any, error) { calls.Add(1); return 42, ctx.Err() }}}, OnInput: func(context.Context, string) (string, error) { return "Go", nil }, OnApproval: func(context.Context, ApprovalRequest) (ApprovalDecision, error) { return AllowOnce, nil }}
@@ -648,6 +652,8 @@ func TestNativeFailuresNoReplayAndRedaction(t *testing.T) {
 
 	for _, prompt := range []string{"crash", "malformed", "hang"} {
 		t.Run(prompt, func(t *testing.T) {
+			t.Parallel()
+
 			r := fixtureRuntime(t, Codex)
 			var events []Event
 			var eventsMu sync.Mutex
@@ -801,6 +807,8 @@ func TestLoginReuseExpiryAndBillingConflicts(t *testing.T) {
 
 	for _, p := range []Provider{Codex, Claude} {
 		t.Run(string(p), func(t *testing.T) {
+			t.Parallel()
+
 			r := fixtureRuntime(t, p)
 			if err := r.Login(context.Background(), p, LoginOptions{Mode: LoginHeadless, Stdout: io.Discard, Stderr: io.Discard}); err != nil {
 				t.Fatal(err)
@@ -954,6 +962,8 @@ func TestUnhandledNativeApprovalsAreDenied(t *testing.T) {
 
 	for _, p := range []Provider{Codex, Claude, Antigravity} {
 		t.Run(string(p), func(t *testing.T) {
+			t.Parallel()
+
 			r := fixtureRuntime(t, p)
 			config := AgentConfig{Provider: p}
 			if p == Antigravity {

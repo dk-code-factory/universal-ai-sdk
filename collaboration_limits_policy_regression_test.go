@@ -27,6 +27,8 @@ func TestExecutionLimitsParticipantPolicyWakesDeadline(t *testing.T) {
 	for _, disabled := range []bool{false, true} {
 		for _, bound := range []string{"policy", "coordination", "work"} {
 			t.Run(fmt.Sprintf("disabled-%v/%s", disabled, bound), func(t *testing.T) {
+				t.Parallel()
+
 				clock := manualClockForTest(t, manualClockTestTime)
 				entered := make(chan context.Context, 1)
 				expired := make(chan struct{}, 1)
@@ -113,6 +115,8 @@ func TestExecutionLimitsPolicyDeadlineErrorCategory(t *testing.T) {
 	for _, domain := range []string{"manual", "real", "legacy"} {
 		for _, mode := range []string{"deadline", "wrapped", "host-error", "parent-first"} {
 			t.Run(domain+"/"+mode, func(t *testing.T) {
+				t.Parallel()
+
 				clock := manualClockForTest(t, manualClockTestTime)
 				entered := make(chan context.Context, 1)
 				rawErrors := make(chan error, 1)

@@ -65,6 +65,8 @@ func TestCachedCapabilityNegotiation(t *testing.T) {
 		{"absent", []string{"FIXTURE_NO_CONTENT_CAPS=1"}, AvailabilityUnknown},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
 			r := fixtureRuntime(t, Antigravity, append(tc.env, "GEMINI_API_KEY=test")...)
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
@@ -174,6 +176,8 @@ func TestCapabilityContentAdmissionAgreesWithRuntimeGate(t *testing.T) {
 	for _, feature := range []Feature{FeatureImages, FeatureResources} {
 		for _, advertisement := range []string{"true", "false", "absent"} {
 			t.Run(string(feature)+"/"+advertisement, func(t *testing.T) {
+				t.Parallel()
+
 				ctx, cancel := contentTestContext(t)
 				capture := filepath.Join(t.TempDir(), "capture")
 				env := []string{"FIXTURE_CONTENT_CAPTURE=" + capture}

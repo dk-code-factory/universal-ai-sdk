@@ -8,6 +8,8 @@ import (
 )
 
 func TestCheckpointJSONLexicalBounds(t *testing.T) {
+	t.Parallel()
+
 	l, _ := (checkpointReadLimits{MaxBytes: 4096, MaxStringBytes: 256, MaxDepth: 4, MaxValues: 32, MaxRecords: 16}).normalized()
 	tests := []struct {
 		name, raw string
@@ -20,6 +22,8 @@ func TestCheckpointJSONLexicalBounds(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
 			if err := checkpointScanJSON([]byte(tc.raw), l); !errors.Is(err, tc.kind) {
 				t.Fatalf("expected %v: %v", tc.kind, err)
 			}
@@ -33,6 +37,8 @@ func TestCheckpointJSONLexicalBounds(t *testing.T) {
 }
 
 func TestCheckpointJSONReadLimitNormalization(t *testing.T) {
+	t.Parallel()
+
 	defaults, err := (checkpointReadLimits{}).normalized()
 	if err != nil || defaults.MaxBytes != 16<<20 || defaults.MaxStringBytes != 64<<10 || defaults.MaxDepth != 32 || defaults.MaxValues != 1<<20 || defaults.MaxRecords != 65536 || defaults.MaxFeatures != 64 || defaults.MaxValidationBytes != 1<<30 {
 		t.Fatal("unexpected defaults", defaults, err)
@@ -53,6 +59,8 @@ func TestCheckpointJSONReadLimitNormalization(t *testing.T) {
 }
 
 func TestCheckpointJSONExactLexicalBoundaries(t *testing.T) {
+	t.Parallel()
+
 	limits, err := (checkpointReadLimits{}).normalized()
 	if err != nil {
 		t.Fatal(err)
@@ -68,6 +76,8 @@ func TestCheckpointJSONExactLexicalBoundaries(t *testing.T) {
 		{"values", func(l *checkpointReadLimits) { l.MaxValues = 3 }, []string{`[0]`, `[0,0]`, `[0,0,0]`}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
 			l := limits
 			tc.set(&l)
 			for i, raw := range tc.raw {
@@ -81,6 +91,8 @@ func TestCheckpointJSONExactLexicalBoundaries(t *testing.T) {
 }
 
 func TestCheckpointEnvelopeShapeCountsAndAliases(t *testing.T) {
+	t.Parallel()
+
 	limits, err := (checkpointReadLimits{MaxFeatures: 2}).normalized()
 	if err != nil {
 		t.Fatal(err)
@@ -119,6 +131,8 @@ func (checkpointJSONHostileError) Is(error) bool { panic("external Is called") }
 func (checkpointJSONHostileError) Unwrap() error { panic("external Unwrap called") }
 
 func TestCheckpointJSONSafeErrors(t *testing.T) {
+	t.Parallel()
+
 	for _, cause := range []error{checkpointJSONHostileError("private payload"), context.Canceled, context.DeadlineExceeded} {
 		err := checkpointBoundaryFailure(cause, errCheckpointInvalid, "json_boundary")
 		var typed *checkpointError
@@ -140,6 +154,8 @@ func TestCheckpointJSONSafeErrors(t *testing.T) {
 }
 
 func TestCheckpointEnvelopeArrayBoundsPrecedeElementParsing(t *testing.T) {
+	t.Parallel()
+
 	limits, err := (checkpointReadLimits{}).normalized()
 	if err != nil {
 		t.Fatal(err)

@@ -21,6 +21,8 @@ func TestPublicRuntimeInstallationPreflightDiagnostics(t *testing.T) {
 	for _, scenario := range []string{"missing-receipt", "malformed-receipt", "mismatched-receipt", "missing-binary", "corrupt-binary", "binary-receipt-mismatch", "missing-companion", "corrupt-companion", "missing-companion-receipt", "mismatched-companion-receipt"} {
 		for _, operation := range []string{"start", "login"} {
 			t.Run(scenario+"/"+operation, func(t *testing.T) {
+				t.Parallel()
+
 				r := fixtureRuntime(t, Codex)
 				cleanupFixtureAgent(t, r, "a") // registered before any unexpected Start success
 				b := bindings()[Codex]
@@ -143,6 +145,8 @@ func TestPublicRuntimeSetupInputDiagnostics(t *testing.T) {
 		{"invalid output schema", Request{AgentID: "a", Agent: AgentConfig{Provider: Codex, OutputSchema: map[string]any{"type": "secret-credential"}}}, ErrUnsupportedFeature, "invalid output schema", ErrInvalidOutputSchema},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
 			r := &SDKRuntime{}
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 			defer cancel()
@@ -158,6 +162,8 @@ func TestPublicRuntimeSetupInputDiagnostics(t *testing.T) {
 	}
 	for _, operation := range []string{"start", "login"} {
 		t.Run("private state conflict/"+operation, func(t *testing.T) {
+			t.Parallel()
+
 			r := fixtureRuntime(t, Codex, "CODEX_HOME=secret-credential")
 			cleanupFixtureAgent(t, r, "a")
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)

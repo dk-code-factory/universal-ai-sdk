@@ -25,6 +25,8 @@ func TestNativeForkCoordinatorMembershipReservation(t *testing.T) {
 
 	for _, phase := range []string{"authorization", "initialization", "grant_recheck"} {
 		t.Run(phase, func(t *testing.T) {
+			t.Parallel()
+
 			entered, release := make(chan struct{}), make(chan struct{})
 			validated, validateRelease := make(chan struct{}), make(chan struct{})
 			var releaseOnce, validateOnce, validatedOnce sync.Once

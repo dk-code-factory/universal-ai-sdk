@@ -12,6 +12,8 @@ import (
 func conformanceReplacementContinuity(t *testing.T, factory conformanceFactory) {
 	for _, mode := range []string{"partial_unknown", "same_domain", "separate_domain", "count_continuity", "original_deadline", "physical_ping", "retired_status_policy"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+
 			var f *conformanceFixture
 			entered, release := make(chan struct{}, 1), make(chan struct{})
 			f = conformanceNew(t, factory, func(s *conformanceSettings, o *agents.Options) {

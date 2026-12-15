@@ -187,19 +187,41 @@ func conformanceConnectionEpochs(t *testing.T, factory conformanceFactory) {
 }
 
 func TestPatternConformanceConnection(t *testing.T) {
+	t.Parallel()
+
 	for _, bounded := range []bool{false, true} {
 		for _, prebound := range []bool{false, true} {
 			factory := conformanceConnectionFactory(bounded, prebound)
 			t.Run(factory.Name, func(t *testing.T) {
-				t.Run("S02_pair_profile", func(t *testing.T) { conformanceConnectionProfile(t, factory) })
-				t.Run("S15_causal_repair", func(t *testing.T) { conformanceConnectionRepair(t, factory) })
+				t.Parallel()
+
+				t.Run("S02_pair_profile", func(t *testing.T) {
+					t.Parallel()
+					conformanceConnectionProfile(t, factory)
+				})
+				t.Run("S15_causal_repair", func(t *testing.T) {
+					t.Parallel()
+					conformanceConnectionRepair(t, factory)
+				})
 				for _, exhaustion := range []string{"cancel", "await_policy"} {
-					t.Run("S10_revision_"+exhaustion, func(t *testing.T) { conformanceConnectionExhaustion(t, factory, exhaustion) })
+					t.Run("S10_revision_"+exhaustion, func(t *testing.T) {
+						t.Parallel()
+						conformanceConnectionExhaustion(t, factory, exhaustion)
+					})
 				}
-				t.Run("S15_artifact_continuation", func(t *testing.T) { conformanceConnectionContinuation(t, factory) })
-				t.Run("S06_W3_C4_recipe", func(t *testing.T) { conformanceConnectionSupervisorRecipe(t, factory) })
+				t.Run("S15_artifact_continuation", func(t *testing.T) {
+					t.Parallel()
+					conformanceConnectionContinuation(t, factory)
+				})
+				t.Run("S06_W3_C4_recipe", func(t *testing.T) {
+					t.Parallel()
+					conformanceConnectionSupervisorRecipe(t, factory)
+				})
 				for _, mode := range []string{"accept", "refuse", "stale", "cancel"} {
-					t.Run("S06_W3_C4_policy_"+mode, func(t *testing.T) { conformanceConnectionSupervisorPolicy(t, factory, mode) })
+					t.Run("S06_W3_C4_policy_"+mode, func(t *testing.T) {
+						t.Parallel()
+						conformanceConnectionSupervisorPolicy(t, factory, mode)
+					})
 				}
 			})
 		}
@@ -482,6 +504,8 @@ func conformanceConnectionRepair(t *testing.T, factory conformanceFactory) {
 func conformanceConnectionExhaustion(t *testing.T, factory conformanceFactory, mode string) {
 	for _, cap := range []int{0, 1} {
 		t.Run(fmt.Sprint("cap_", cap), func(t *testing.T) {
+			t.Parallel()
+
 			f := conformanceNew(t, factory, func(s *conformanceSettings, _ *agents.Options) {
 				s.ConnectionRecipe.MaxRevisions = &cap
 				s.ConnectionRecipe.Exhaustion = mode
@@ -539,6 +563,8 @@ func conformanceConnectionExhaustion(t *testing.T, factory conformanceFactory, m
 func conformanceConnectionContinuation(t *testing.T, factory conformanceFactory) {
 	for _, cap := range []int{0, 1} {
 		t.Run(fmt.Sprint("cap_", cap), func(t *testing.T) {
+			t.Parallel()
+
 			var f *conformanceFixture
 			var gate *collabfixture.Barrier
 			selected := factory

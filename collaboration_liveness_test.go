@@ -377,6 +377,8 @@ func TestLivenessStateExhaustionAndCallbackError(t *testing.T) {
 
 	for _, which := range []string{"generation", "sequence", "escalation"} {
 		t.Run(which, func(t *testing.T) {
+			t.Parallel()
+
 			f := newLivenessStateFixture(t, func(o *WorkLivenessOptions) { o.MaxEscalations = 1 })
 			w, a := f.work(t, "work", "p", "instance")
 			f.l.announcedLocked(w, a, "initial")

@@ -13,8 +13,12 @@ import (
 )
 
 func TestReplacementRejectsEveryInvalidCandidate(t *testing.T) {
+	t.Parallel()
+
 	for _, mode := range []string{"source", "wrong_alias", "foreign_handle", "leased", "busy", "closed", "lost", "missing_catalog", "changed_binding"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+
 			f := replacementFixture(t, false)
 			alias := "a"
 			if mode == "wrong_alias" {
@@ -71,8 +75,12 @@ func TestReplacementRejectsEveryInvalidCandidate(t *testing.T) {
 	}
 }
 func TestReplacementCompleteReadsetRejectsWholeTransfer(t *testing.T) {
+	t.Parallel()
+
 	for _, mode := range []string{"membership", "groups", "grants", "ownership_policy", "coordinator_policy", "new_work", "cancel", "terminal", "graph", "metadata", "visibility", "host_policy", "reassign", "claim"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+
 			f := replacementFixture(t, false)
 			a := replacementCandidate(t, f, "a", false)
 			entered, release := make(chan struct{}), make(chan struct{})
@@ -163,6 +171,8 @@ func TestReplacementCompleteReadsetRejectsWholeTransfer(t *testing.T) {
 	}
 }
 func TestReplacementBoundsMaterialAndCopiedEvidence(t *testing.T) {
+	t.Parallel()
+
 	f := replacementFixture(t, false)
 	a := replacementCandidate(t, f, "a", false)
 	if err := f.h.EnableReplacements(ReplacementOptions{MaxRequests: 1, MaxArtifacts: 2, MaxBytes: 2048, Factory: func(context.Context, ReplacementPreparation) (*Agent, error) {
@@ -173,6 +183,8 @@ func TestReplacementBoundsMaterialAndCopiedEvidence(t *testing.T) {
 	}
 	for _, mode := range []string{"duplicate", "count", "digest", "utf8", "bytes", "nul"} {
 		t.Run(mode, func(t *testing.T) {
+			// Keep validation before the valid request fills this shared fixture's request quota.
+
 			r := replacementRequest(t, f.h, mode)
 			switch mode {
 			case "duplicate":
@@ -211,8 +223,12 @@ func TestReplacementBoundsMaterialAndCopiedEvidence(t *testing.T) {
 	}
 }
 func TestReplacementCounterExhaustionLeavesOldState(t *testing.T) {
+	t.Parallel()
+
 	for _, counter := range []string{"membership", "coordinator", "ownership", "candidate_grant"} {
 		t.Run(counter, func(t *testing.T) {
+			t.Parallel()
+
 			f := replacementFixture(t, false)
 			a := replacementCandidate(t, f, "a", false)
 			if err := f.h.EnableReplacements(ReplacementOptions{Factory: func(context.Context, ReplacementPreparation) (*Agent, error) { return a, nil }, Validate: func(context.Context, ReplacementCandidate) error { return nil }}); err != nil {
@@ -264,6 +280,8 @@ func TestReplacementCounterExhaustionLeavesOldState(t *testing.T) {
 	}
 }
 func TestReplacementAllLiveThreeWorkAtomicSnapshots(t *testing.T) {
+	t.Parallel()
+
 	f := replacementFixture(t, false)
 	a := replacementCandidate(t, f, "a", false)
 	entered, release := make(chan struct{}), make(chan struct{})
@@ -406,6 +424,8 @@ func TestReplacementAllLiveThreeWorkAtomicSnapshots(t *testing.T) {
 }
 
 func TestReplacementOutsideLocksAndNativePermitsAtConcurrencyOne(t *testing.T) {
+	t.Parallel()
+
 	f := newAssignedFixture(t, true, 1, rejectWorkPolicy, func(o *CollaborationOptions) {
 		ownershipOptions(o)
 		o.Peers = &PeerOptions{}
@@ -499,6 +519,8 @@ func TestReplacementOutsideLocksAndNativePermitsAtConcurrencyOne(t *testing.T) {
 }
 
 func TestReplacementAlreadyUsedIdleDifferentCatalogAndCopiedSchema(t *testing.T) {
+	t.Parallel()
+
 	f := replacementFixture(t, false)
 	bridge := mustBridge(t, CollaborationWorkOperation(), CollaborationReplacementOperation())
 	team, err := New(Options{Backend: toolSessionBackend(f.sessions), Agents: map[string]AgentConfig{"used": {Provider: Codex, Tools: []Tool{bridge.Tool()}}}})
@@ -548,6 +570,8 @@ func TestReplacementAlreadyUsedIdleDifferentCatalogAndCopiedSchema(t *testing.T)
 }
 
 func TestReplacementGenuineRetryKeepsOriginalIdentityWithoutNewAuthority(t *testing.T) {
+	t.Parallel()
+
 	f := replacementFixture(t, false)
 	calls := 0
 	if err := f.h.EnableReplacements(ReplacementOptions{Factory: func(context.Context, ReplacementPreparation) (*Agent, error) { calls++; return nil, nil }, Validate: func(context.Context, ReplacementCandidate) error { return nil }}); err != nil {

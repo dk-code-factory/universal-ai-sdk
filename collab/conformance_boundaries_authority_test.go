@@ -17,6 +17,8 @@ import (
 func conformanceBoundaryAuthority(t *testing.T, factory conformanceFactory) {
 	for _, mode := range []string{"denied", "grant", "membership", "assignment", "cancel", "committed_retry"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+
 			var f *conformanceFixture
 			var gate *collabfixture.Barrier
 			denied := errors.New("private authorization refused")
@@ -137,6 +139,8 @@ func conformanceBoundaryAuthority(t *testing.T, factory conformanceFactory) {
 func conformanceBoundaryVisibility(t *testing.T, factory conformanceFactory) {
 	for _, mode := range []string{"uses", "expiry", "policy"} {
 		t.Run("self_update_"+mode, func(t *testing.T) {
+			t.Parallel()
+
 			policy := agents.ParticipantOptions{MetadataVisibility: map[string]agents.ParticipantVisibility{"status": {Self: true}}, SelfUpdates: map[string]agents.RestrictedSelfUpdatePolicy{"a": {Keys: []string{"status"}, AllowDelete: true, MaxValueBytes: 16, MaxUses: 2, MaxLifetime: time.Second}}}
 			f, turns := conformanceBoundaryStart(t, factory, "self", func(s *conformanceSettings, _ *agents.Options) { s.Common.Participants = &policy })
 			source := turns["a"]
@@ -220,6 +224,8 @@ func conformanceBoundaryVisibility(t *testing.T, factory conformanceFactory) {
 	}
 	for _, mode := range []string{"metadata_only", "valid", "replacement", "wrong_resource", "expiry", "grant"} {
 		t.Run("host_access_"+mode, func(t *testing.T) {
+			t.Parallel()
+
 			var f *conformanceFixture
 			var gate *collabfixture.Barrier
 			var effects atomic.Int32

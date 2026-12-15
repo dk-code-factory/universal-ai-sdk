@@ -13,6 +13,8 @@ func TestErrorCategoriesAndSafeWrapping(t *testing.T) {
 
 	for _, kind := range []ErrorKind{ErrAuthenticationRequired, ErrUnsupportedFeature, ErrUnavailable, ErrModelUnavailable, ErrProtocolFailure, ErrConversationLost, ErrBackpressure, ErrOwnershipConflict, ErrInterrupted, ErrNativeFailure} {
 		t.Run(string(kind), func(t *testing.T) {
+			t.Parallel()
+
 			for _, cancellation := range []error{nil, context.Canceled, context.DeadlineExceeded} {
 				raw := errors.Join(typed(kind, "safe"), fmt.Errorf("secret-credential raw-frame: %w", cancellation))
 				err := nativeFailure(Codex, "run", raw)

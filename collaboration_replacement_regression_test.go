@@ -11,8 +11,12 @@ import (
 )
 
 func TestReplacementOriginAdmissionRejectsTransferredAndABAOldLease(t *testing.T) {
+	t.Parallel()
+
 	for _, aba := range []bool{false, true} {
 		t.Run(map[bool]string{false: "transferred", true: "ABA"}[aba], func(t *testing.T) {
+			t.Parallel()
+
 			f := replacementFixture(t, false)
 			candidate := replacementCandidate(t, f, "a", false)
 			if err := f.h.EnableReplacements(ReplacementOptions{Factory: func(context.Context, ReplacementPreparation) (*Agent, error) { return candidate, nil }, Validate: func(context.Context, ReplacementCandidate) error { return nil }}); err != nil {
@@ -69,8 +73,12 @@ func TestReplacementOriginAdmissionRejectsTransferredAndABAOldLease(t *testing.T
 }
 
 func TestReplacementExactLivenessCapacityAndOneOver(t *testing.T) {
+	t.Parallel()
+
 	for _, capacity := range []int{1, 2} {
 		t.Run(string(rune('0'+capacity)), func(t *testing.T) {
+			t.Parallel()
+
 			clock := manualClockForTest(t, time.Now())
 			f := newAssignedFixture(t, false, 1, rejectWorkPolicy, func(o *CollaborationOptions) {
 				ownershipOptions(o)
@@ -106,8 +114,12 @@ func TestReplacementExactLivenessCapacityAndOneOver(t *testing.T) {
 }
 
 func TestReplacementDecisionRetryAtExactHistoryCapacity(t *testing.T) {
+	t.Parallel()
+
 	for _, conflict := range []bool{false, true} {
 		t.Run(map[bool]string{false: "identical", true: "conflict"}[conflict], func(t *testing.T) {
+			t.Parallel()
+
 			f := newAssignedFixture(t, false, 1, rejectWorkPolicy, func(o *CollaborationOptions) {
 				ownershipOptions(o)
 				o.Peers = &PeerOptions{}
@@ -160,6 +172,8 @@ func TestReplacementDecisionRetryAtExactHistoryCapacity(t *testing.T) {
 }
 
 func TestReplacementLegacyFenceWaitsActualHostCallbackAfterNativeTerminal(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	input := make(chan Work, 1)
 	sessions := make(chan collaborationToolSession, 2)
@@ -246,6 +260,8 @@ func (c *replacementAdmissionContext) Deadline() (time.Time, bool) {
 	return c.Context.Deadline()
 }
 func TestReplacementValidatedNativeCallbackCannotRecaptureSuccessor(t *testing.T) {
+	t.Parallel()
+
 	f := replacementFixture(t, false)
 	candidate := replacementCandidate(t, f, "a", false)
 	if err := f.h.EnableReplacements(ReplacementOptions{Factory: func(context.Context, ReplacementPreparation) (*Agent, error) { return candidate, nil }, Validate: func(context.Context, ReplacementCandidate) error { return nil }}); err != nil {

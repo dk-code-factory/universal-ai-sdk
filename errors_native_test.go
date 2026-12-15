@@ -72,6 +72,8 @@ func TestNativeTypedFailureFixtures(t *testing.T) {
 				continue
 			}
 			t.Run(string(p)+"/"+scenario.prompt, func(t *testing.T) {
+				t.Parallel()
+
 				r := fixtureRuntime(t, p, "GEMINI_API_KEY=test")
 				config := AgentConfig{Provider: p}
 				if p == Antigravity {
@@ -110,6 +112,8 @@ func TestNativeAuthenticationAndStartupCategories(t *testing.T) {
 		kind ErrorKind
 	}{{Codex, "expired", ErrAuthenticationRequired}, {Claude, "logged_out", ErrAuthenticationRequired}, {Claude, "expired", ErrUnavailable}} {
 		t.Run(string(tc.p)+"/"+tc.auth, func(t *testing.T) {
+			t.Parallel()
+
 			r := fixtureRuntime(t, tc.p, "FIXTURE_AUTH="+tc.auth)
 			cleanupFixtureAgent(t, r, "a")
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -209,6 +213,8 @@ func TestClaudeHeadlessLoginRejectionGuidance(t *testing.T) {
 
 	for _, auth := range []string{"logged_out", "expired"} {
 		t.Run(auth, func(t *testing.T) {
+			t.Parallel()
+
 			r := fixtureRuntime(t, Claude, "FIXTURE_AUTH="+auth)
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
@@ -244,6 +250,8 @@ func TestClaudeStructuredStatusAndExitBoundaries(t *testing.T) {
 		{"logged_in_api", ErrOwnershipConflict},
 	} {
 		t.Run(tc.status, func(t *testing.T) {
+			t.Parallel()
+
 			r := fixtureRuntime(t, Claude, "FIXTURE_AUTH="+tc.status)
 			cleanupFixtureAgent(t, r, "a")
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

@@ -8,6 +8,8 @@ import (
 )
 
 func TestPipelineReminderRetainsStageCancellation(t *testing.T) {
+	t.Parallel()
+
 	clock, _ := NewManualCollaborationClock(time.Date(2040, 1, 1, 0, 0, 0, 0, time.UTC))
 	f, input := pipelineFixture(t, pipelineLinearFixture(true), true, rejectPipelinePolicy, func(o *collaborationOptions) {
 		o.WorkLiveness = livenessOptions(clock)
@@ -43,6 +45,8 @@ func TestPipelineReminderRetainsStageCancellation(t *testing.T) {
 }
 
 func TestPipelineRejectedBranchCannotRequestFinalCompletion(t *testing.T) {
+	t.Parallel()
+
 	g := pipelineFanInFixture(PipelinePartial)
 	for i := range g.Stages {
 		if g.Stages[i].ID == "left" {
@@ -89,6 +93,8 @@ func TestPipelineRejectedBranchCannotRequestFinalCompletion(t *testing.T) {
 }
 
 func TestPipelineFinalAdmissionRejectsRetiredSkippedSource(t *testing.T) {
+	t.Parallel()
+
 	g := pipelineLinearFixture(false)
 	g.Stages[0].Branch = PipelineBranchPolicy{Mode: PipelineBranchSelect, MaxSelected: 1, Empty: PipelineEmptyAllow, OnError: PipelineCancelWork, Select: func(context.Context, PipelineBranchInput) ([]string, error) { return nil, nil }}
 	g.Stages[1].Join.Unsatisfied = PipelineCancelStage

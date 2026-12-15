@@ -12,6 +12,8 @@ func TestSupervisorAdapterQueuedRequestPreservesTerminalCause(t *testing.T) {
 
 	for _, mode := range []string{"cancel-work", "original-deadline", "deadline-before-recorder", "custom-cause"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+
 			clock := newCoordinatorClock()
 			f := newSupervisorFixture(t, 2, SupervisorOptions{}, func(o *CollaborationOptions) { o.Coordinator.Clock = clock })
 			firstSource := f.start(t, "first")

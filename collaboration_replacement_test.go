@@ -98,8 +98,12 @@ func replacementAwait(t *testing.T, h *Collaboration, id string, match func(Repl
 	}
 }
 func TestReplacementApprovalAndFactoryOwnership(t *testing.T) {
+	t.Parallel()
+
 	for _, mode := range []string{"reject", "nil", "error", "candidate_error", "success"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+
 			f := replacementFixture(t, false)
 			candidate := replacementCandidate(t, f, "a", false)
 			var calls atomic.Int32
@@ -165,8 +169,12 @@ func TestReplacementApprovalAndFactoryOwnership(t *testing.T) {
 	}
 }
 func TestReplacementAllLiveWorkAndExplicitContinuation(t *testing.T) {
+	t.Parallel()
+
 	for _, prebound := range []bool{false, true} {
 		t.Run(fmt.Sprint(prebound), func(t *testing.T) {
+			t.Parallel()
+
 			f := replacementFixture(t, prebound)
 			candidate := replacementCandidate(t, f, "a", prebound)
 			if err := f.h.EnableReplacements(ReplacementOptions{Factory: func(context.Context, ReplacementPreparation) (*Agent, error) { return candidate, nil }, Validate: func(context.Context, ReplacementCandidate) error { return nil }}); err != nil {
@@ -242,6 +250,8 @@ func TestReplacementAllLiveWorkAndExplicitContinuation(t *testing.T) {
 }
 
 func TestReplacementCancellationRetainsWorkerAndLateCandidate(t *testing.T) {
+	t.Parallel()
+
 	f := replacementFixture(t, false)
 	a := replacementCandidate(t, f, "a", false)
 	entered, release, returned := make(chan struct{}), make(chan struct{}), make(chan struct{})
@@ -302,8 +312,12 @@ func TestReplacementCancellationRetainsWorkerAndLateCandidate(t *testing.T) {
 	}
 }
 func TestReplacementReservationAndPolicyRace(t *testing.T) {
+	t.Parallel()
+
 	for _, mode := range []string{"message", "message_content", "fork", "supervisor", "attach", "bind", "policy", "close"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+
 			f := replacementFixture(t, false)
 			a := replacementCandidate(t, f, "a", false)
 			entered, release := make(chan struct{}), make(chan struct{})
@@ -380,6 +394,8 @@ func TestReplacementReservationAndPolicyRace(t *testing.T) {
 }
 
 func TestReplacement500ActualTurnsPreserveSharedMoneyAndCount(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	input := make(chan Work, 1)

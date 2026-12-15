@@ -6,6 +6,8 @@ import (
 )
 
 func TestPipelineRuntimeConfiguredHistoryBudgetAndTerminalReservation(t *testing.T) {
+	t.Parallel()
+
 	graph := pipelineLinearFixture(false)
 	graph.Limits.MaxAttempts = 1
 	graph.Limits.MaxHistory = 14 // Compiler floor is13; runtime must reserve14.

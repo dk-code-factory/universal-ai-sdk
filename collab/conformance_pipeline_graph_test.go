@@ -56,18 +56,40 @@ func conformancePipelinePrompt(t *testing.T, turn conformanceTurn, stage string)
 	}
 }
 func TestPatternConformancePipelineGraph(t *testing.T) {
+	t.Parallel()
+
 	for _, bounded := range []bool{false, true} {
 		for _, prebound := range []bool{false, true} {
 			factory := conformancePipelineFactory(bounded, prebound)
 			t.Run(factory.Name, func(t *testing.T) {
+				t.Parallel()
+
 				for _, mode := range []agents.PipelineJoinMode{agents.PipelineAllSuccessful, agents.PipelineAllSettled, agents.PipelinePartial} {
-					t.Run("S15_join_"+string(mode), func(t *testing.T) { conformancePipelineGraphJoin(t, factory, mode) })
+					t.Run("S15_join_"+string(mode), func(t *testing.T) {
+						t.Parallel()
+						conformancePipelineGraphJoin(t, factory, mode)
+					})
 				}
-				t.Run("S15_exact_stage_inbox", func(t *testing.T) { conformancePipelineExactStage(t, factory) })
-				t.Run("S15_branch_future_target", func(t *testing.T) { conformancePipelineBranch(t, factory) })
-				t.Run("S15_same_alias_structured", func(t *testing.T) { conformancePipelineStructured(t, factory) })
-				t.Run("S07_callback_authority", func(t *testing.T) { conformancePipelineCallbackAuthority(t, factory) })
-				t.Run("S04_stage_host_refusal", func(t *testing.T) { conformancePipelineStageRefusal(t, factory) })
+				t.Run("S15_exact_stage_inbox", func(t *testing.T) {
+					t.Parallel()
+					conformancePipelineExactStage(t, factory)
+				})
+				t.Run("S15_branch_future_target", func(t *testing.T) {
+					t.Parallel()
+					conformancePipelineBranch(t, factory)
+				})
+				t.Run("S15_same_alias_structured", func(t *testing.T) {
+					t.Parallel()
+					conformancePipelineStructured(t, factory)
+				})
+				t.Run("S07_callback_authority", func(t *testing.T) {
+					t.Parallel()
+					conformancePipelineCallbackAuthority(t, factory)
+				})
+				t.Run("S04_stage_host_refusal", func(t *testing.T) {
+					t.Parallel()
+					conformancePipelineStageRefusal(t, factory)
+				})
 			})
 		}
 	}
@@ -214,6 +236,8 @@ func conformancePipelineLinear(structured bool) agents.PipelineGraph {
 func conformancePipelineStructured(t *testing.T, factory conformanceFactory) {
 	for _, valid := range []bool{true, false} {
 		t.Run(fmt.Sprint("native_structured_", valid), func(t *testing.T) {
+			t.Parallel()
+
 			g := conformancePipelineLinear(true)
 			f := conformanceNew(t, factory, func(s *conformanceSettings, _ *agents.Options) {
 				s.PipelineGraph = &g
@@ -273,6 +297,8 @@ func conformancePipelineStructured(t *testing.T, factory conformanceFactory) {
 func conformancePipelineCallbackAuthority(t *testing.T, factory conformanceFactory) {
 	for _, change := range []string{"grant", "cancel", "timeout"} {
 		t.Run(change, func(t *testing.T) {
+			t.Parallel()
+
 			var f *conformanceFixture
 			var calls atomic.Int32
 			g := conformancePipelineLinear(false)

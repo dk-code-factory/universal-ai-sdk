@@ -11,6 +11,8 @@ import (
 )
 
 func TestReplacementRetainsPhysicalLivenessAndOriginalSlotQuota(t *testing.T) {
+	t.Parallel()
+
 	clock := manualClockForTest(t, time.Now())
 	f := newAssignedFixture(t, false, 1, rejectWorkPolicy, func(o *CollaborationOptions) {
 		ownershipOptions(o)
@@ -75,6 +77,8 @@ func TestReplacementRetainsPhysicalLivenessAndOriginalSlotQuota(t *testing.T) {
 	}
 }
 func TestReplacementDecisionCloseWaitsActualCallbackAndClosesOnlyOutputs(t *testing.T) {
+	t.Parallel()
+
 	decisions := make(chan CoordinatorDecision, 2)
 	f := newAssignedFixture(t, false, 1, rejectWorkPolicy, func(o *CollaborationOptions) {
 		ownershipOptions(o)
@@ -248,6 +252,8 @@ func replacementAwaitCloseWait(t *testing.T, h *Collaboration, result <-chan err
 	}
 }
 func TestReplacementTimeoutBeforeApprovalCreatesNoCandidate(t *testing.T) {
+	t.Parallel()
+
 	clock := newCoordinatorClock()
 	f := newAssignedFixture(t, false, 1, rejectWorkPolicy, func(o *CollaborationOptions) {
 		o.Peers = &PeerOptions{}
@@ -271,6 +277,8 @@ func TestReplacementTimeoutBeforeApprovalCreatesNoCandidate(t *testing.T) {
 	}
 }
 func TestReplacementCancellationAfterCommitTargetsOriginalAndSuccessorWork(t *testing.T) {
+	t.Parallel()
+
 	f := replacementFixture(t, false)
 	a := replacementCandidate(t, f, "a", false)
 	if err := f.h.EnableReplacements(ReplacementOptions{Factory: func(context.Context, ReplacementPreparation) (*Agent, error) { return a, nil }, Validate: func(context.Context, ReplacementCandidate) error { return nil }}); err != nil {
@@ -308,8 +316,12 @@ func TestReplacementCancellationAfterCommitTargetsOriginalAndSuccessorWork(t *te
 }
 
 func TestReplacementMalformedAndStaleApprovalNeverInvokesFactory(t *testing.T) {
+	t.Parallel()
+
 	for _, mode := range []string{"missing_id", "stale", "wrong_proposal", "wrong_work", "effects"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+
 			f := replacementFixture(t, false)
 			calls := 0
 			if err := f.h.EnableReplacements(ReplacementOptions{Factory: func(context.Context, ReplacementPreparation) (*Agent, error) { calls++; return nil, nil }, Validate: func(context.Context, ReplacementCandidate) error { return nil }}); err != nil {
@@ -345,6 +357,8 @@ func TestReplacementMalformedAndStaleApprovalNeverInvokesFactory(t *testing.T) {
 	}
 }
 func TestReplacementExpiryRetainsActualFactoryOccupancy(t *testing.T) {
+	t.Parallel()
+
 	clock := manualClockForTest(t, time.Now())
 	f := newAssignedFixture(t, false, 1, rejectWorkPolicy, func(o *CollaborationOptions) {
 		o.Peers = &PeerOptions{}
@@ -409,6 +423,8 @@ func TestReplacementExpiryRetainsActualFactoryOccupancy(t *testing.T) {
 	}
 }
 func TestReplacementOutputOverflowRetainsTerminalRecovery(t *testing.T) {
+	t.Parallel()
+
 	input := make(chan AssignedWork, 1)
 	control := make(chan CollaborationControl, 1)
 	f := newAssignedFixture(t, false, 1, rejectWorkPolicy, func(o *CollaborationOptions) {

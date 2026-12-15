@@ -17,6 +17,8 @@ import (
 )
 
 func TestReplacementMaterialIsCopiedHostDataWithoutIO(t *testing.T) {
+	t.Parallel()
+
 	f := replacementFixture(t, false)
 	candidate := replacementCandidate(t, f, "a", false)
 	var hits atomic.Int32
@@ -70,8 +72,12 @@ func TestReplacementMaterialIsCopiedHostDataWithoutIO(t *testing.T) {
 }
 
 func TestReplacementCallerForkChildNeedsPreparationAndKeepsUnknownBaseline(t *testing.T) {
+	t.Parallel()
+
 	for _, prebound := range []bool{false, true} {
 		t.Run(fmt.Sprint(prebound), func(t *testing.T) {
+			t.Parallel()
+
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			work := make(chan Work, 1)
 			h, err := NewCollaboration(ctx, CollaborationOptions{Work: work, Peers: &PeerOptions{}, Coordinator: &CoordinatorOptions{}})

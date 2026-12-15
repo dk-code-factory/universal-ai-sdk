@@ -9,8 +9,12 @@ import (
 )
 
 func TestReplacementRepeatedAliasAllLiveStagesAndAtomicContinuation(t *testing.T) {
+	t.Parallel()
+
 	for _, prebound := range []bool{false, true} {
 		t.Run(fmt.Sprint(prebound), func(t *testing.T) {
+			t.Parallel()
+
 			f, input := pipelineFixture(t, pipelineLinearFixture(true), prebound, pipelinePolicy, func(o *collaborationOptions) { ownershipOptions(&o.CollaborationOptions) })
 			candidate := replacementCandidate(t, f, "a", prebound)
 			if err := f.h.EnableReplacements(ReplacementOptions{Factory: func(context.Context, ReplacementPreparation) (*Agent, error) { return candidate, nil }, Validate: func(context.Context, ReplacementCandidate) error { return nil }}); err != nil {
@@ -87,6 +91,8 @@ func TestReplacementRepeatedAliasAllLiveStagesAndAtomicContinuation(t *testing.T
 	}
 }
 func TestReplacementPreservesSealedStageCertificateAndTransfersFutureAlias(t *testing.T) {
+	t.Parallel()
+
 	f, input := pipelineFixture(t, pipelineLinearFixture(true), false, pipelinePolicy, func(o *collaborationOptions) { ownershipOptions(&o.CollaborationOptions) })
 	candidate := replacementCandidate(t, f, "a", false)
 	if err := f.h.EnableReplacements(ReplacementOptions{Factory: func(context.Context, ReplacementPreparation) (*Agent, error) { return candidate, nil }, Validate: func(context.Context, ReplacementCandidate) error { return nil }}); err != nil {

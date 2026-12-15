@@ -181,6 +181,8 @@ func TestParticipantVisibilityAndAtomicConcurrentPatches(t *testing.T) {
 
 	for _, prebound := range []bool{false, true} {
 		t.Run(fmt.Sprint(prebound), func(t *testing.T) {
+			t.Parallel()
+
 			policy := ParticipantOptions{MetadataVisibility: map[string]ParticipantVisibility{"public": {Participants: true, Coordinator: true}, "mine": {Self: true}, "team": {Groups: []string{"reviewers"}}, "coordinator": {Coordinator: true}}, GroupVisibility: map[string]ParticipantVisibility{"reviewers": {Coordinator: true, Aliases: []string{"b"}}}}
 			f := newParticipantFixture(t, prebound, policy, nil)
 			a := f.start(t, "work-a", "a")
@@ -390,6 +392,8 @@ func TestParticipantScopedHostEnforcementAndRevocation(t *testing.T) {
 
 	for _, prebound := range []bool{false, true} {
 		t.Run(fmt.Sprint(prebound), func(t *testing.T) {
+			t.Parallel()
+
 			var calls atomic.Int32
 			var f *participantFixture
 			op := scopedTestOperation(t, func(ctx context.Context, _ CollaborationInvocation, _ json.RawMessage) (any, error) {
@@ -474,6 +478,8 @@ func TestParticipantGrantDenialExpiryStaleAndReplacement(t *testing.T) {
 
 	for _, mode := range []string{"denied", "missing", "expired", "stale", "replacement", "wrong-resource", "cancel"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+
 			entered := make(chan struct{}, 1)
 			release := make(chan struct{})
 			var once sync.Once
@@ -600,6 +606,8 @@ func TestParticipantPermitExpiryPolicyRevocationAndHistoryBounds(t *testing.T) {
 
 	for _, mode := range []string{"expiry", "policy", "grant", "close", "history", "view"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+
 			policy := ParticipantOptions{SelfUpdates: map[string]RestrictedSelfUpdatePolicy{"a": {Keys: []string{"status"}, MaxUses: 3, MaxValueBytes: 16, MaxLifetime: time.Second}}}
 			if mode == "history" {
 				policy.MaxHistory = 2
@@ -868,6 +876,8 @@ func TestParticipantSchemaAssertionDetectsCurrentMutation(t *testing.T) {
 
 	for _, prebound := range []bool{false, true} {
 		t.Run(fmt.Sprint(prebound), func(t *testing.T) {
+			t.Parallel()
+
 			op := scopedTestOperation(t, func(context.Context, CollaborationInvocation, json.RawMessage) (any, error) { return nil, nil })
 			f := newParticipantFixture(t, prebound, ParticipantOptions{}, nil, op)
 			old := f.start(t, "schema-before", "a")

@@ -9,8 +9,13 @@ import (
 )
 
 func TestPipelineRuntimeSourceSupervisorPhysicalGate(t *testing.T) {
+	t.Parallel()
+
 	for _, owned := range []bool{false, true} {
-		t.Run(map[bool]string{false: "no-W3", true: "W3"}[owned], func(t *testing.T) { pipelineSupervisorPhysicalGate(t, owned) })
+		t.Run(map[bool]string{false: "no-W3", true: "W3"}[owned], func(t *testing.T) {
+			t.Parallel()
+			pipelineSupervisorPhysicalGate(t, owned)
+		})
 	}
 }
 func pipelineSupervisorPhysicalGate(t *testing.T, owned bool) {

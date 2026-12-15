@@ -15,6 +15,8 @@ func TestSupervisorPureDataEffectsUseC3AtomicHostAuthority(t *testing.T) {
 
 	for _, mode := range []string{"approve", "deny", "unknown-candidate", "reserved-alias"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+
 			var candidate *Agent
 			var candidateTeam *Orchestrator
 			var h *Collaboration
@@ -162,6 +164,8 @@ func TestSupervisorChildObservationKeepsPrivateRoleOrigin(t *testing.T) {
 	if out.Err != nil {
 		t.Fatal(out)
 	}
+	// The participant's accounting can finish after the supervisor turn.
+	collabEventually(t, func() bool { return len(f.team.Ledger().Entries()) == 2 })
 	ledgerCount := len(f.team.Ledger().Entries())
 	if err := f.h.DetachSupervisor(); err != nil {
 		t.Fatal(err)

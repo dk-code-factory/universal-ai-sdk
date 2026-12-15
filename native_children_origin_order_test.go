@@ -15,6 +15,8 @@ func TestNativeCodexNestedSpawnBeforeBindingRetainsLaunch(t *testing.T) {
 			name = "binding-before-spawn"
 		}
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
 			r := parserRouter(Codex)
 			s, err := r.begin(Request{TaskID: "original-task", Correlation: correlation})
 			if err != nil {

@@ -41,6 +41,8 @@ func TestOutputSchemaValidationBeforeWork(t *testing.T) {
 		"out-of-range exponent":   {"multipleOf": json.Number("1e9999999999")},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
 			backend := &lifecycleBackend{
 				backendFunc: func(context.Context, Request, func(Event)) (Response, error) {
 					t.Error("ran with invalid schema")
@@ -117,6 +119,8 @@ func TestOutputSchemaSnapshot(t *testing.T) {
 	for _, mode := range []string{"error", "panic", "change"} {
 		for _, after := range []int64{2, 3} {
 			t.Run(fmt.Sprintf("%s-after-%d", mode, after), func(t *testing.T) {
+				t.Parallel()
+
 				marshaler := &statefulSchemaMarshaler{after: after, mode: mode}
 				schema := countOutputSchema()
 				schema["properties"].(map[string]any)["count"] = marshaler
@@ -164,6 +168,8 @@ func TestOutputSchemaDirectRuntimeSnapshot(t *testing.T) {
 		for _, mode := range []string{"error", "panic", "change"} {
 			for _, after := range []int64{2, 3} {
 				t.Run(fmt.Sprintf("%s/%s-after-%d", provider, mode, after), func(t *testing.T) {
+					t.Parallel()
+
 					marshaler := &statefulSchemaMarshaler{after: after, mode: mode}
 					schema := countOutputSchema()
 					schema["properties"].(map[string]any)["count"] = marshaler
@@ -453,6 +459,8 @@ func TestStructuredOutputNativeMappingsAndHealthyFollowups(t *testing.T) {
 
 	for _, provider := range []Provider{Codex, Claude} {
 		t.Run(string(provider), func(t *testing.T) {
+			t.Parallel()
+
 			schema := countOutputSchema()
 			// Number bounds exercise the validator's numeric conversion even for
 			// JSON-valid numbers whose exponents exceed its supported range.
@@ -528,6 +536,8 @@ func TestStructuredOutputCancellationAndTextCompatibility(t *testing.T) {
 
 	for _, provider := range []Provider{Codex, Claude} {
 		t.Run(string(provider), func(t *testing.T) {
+			t.Parallel()
+
 			runtime := fixtureRuntime(t, provider)
 			nativeStarted := make(chan struct{}, 1)
 			var starts atomic.Int64

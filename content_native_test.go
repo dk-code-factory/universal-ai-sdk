@@ -115,6 +115,8 @@ func TestNativeOrderedContentAndRedaction(t *testing.T) {
 
 	for _, provider := range []Provider{Codex, Claude, Antigravity} {
 		t.Run(string(provider), func(t *testing.T) {
+			t.Parallel()
+
 			ctx, cancelTest := contentTestContext(t)
 			capturePath := filepath.Join(t.TempDir(), "capture")
 			runtime, config := contentFixtureRuntime(t, provider, "FIXTURE_CONTENT_CAPTURE="+capturePath)
@@ -242,6 +244,8 @@ func TestNativeContentRejectionPreservesConversation(t *testing.T) {
 		{"acp-embedded-false", Antigravity, "FIXTURE_NO_CONTENT_RESOURCE=1", resource},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
 			ctx, cancelTest := contentTestContext(t)
 			path := filepath.Join(t.TempDir(), "capture")
 			r, config := contentFixtureRuntime(t, test.p, test.env, "FIXTURE_CONTENT_CAPTURE="+path)
@@ -290,6 +294,8 @@ func TestNativeContentCancelCleansSnapshotsWithoutReplay(t *testing.T) {
 
 	for _, provider := range []Provider{Codex, Claude, Antigravity} {
 		t.Run(string(provider), func(t *testing.T) {
+			t.Parallel()
+
 			ctx, cancelTest := contentTestContext(t)
 			path := filepath.Join(t.TempDir(), "capture")
 			r, config := contentFixtureRuntime(t, provider, "FIXTURE_CONTENT_CAPTURE="+path)
@@ -427,6 +433,8 @@ func TestNativeContentStructuredAndStreaming(t *testing.T) {
 
 	for _, provider := range []Provider{Codex, Claude} {
 		t.Run(string(provider), func(t *testing.T) {
+			t.Parallel()
+
 			ctx, cancelTest := contentTestContext(t)
 			r := fixtureRuntime(t, provider, "FIXTURE_EXPECT_PARTIAL=1")
 			var mu sync.Mutex

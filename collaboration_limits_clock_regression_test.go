@@ -18,6 +18,8 @@ func TestExecutionLimitsAssignedPolicyUsesCanonicalClock(t *testing.T) {
 	for _, domain := range []string{"manual", "real", "legacy"} {
 		for _, status := range []WorkStatus{WorkInProgress, WorkCompleted} {
 			t.Run(domain+"/"+string(status), func(t *testing.T) {
+				t.Parallel()
+
 				clock := manualClockForTest(t, time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC))
 				f := newAssignedFixture(t, false, 1, func(_ context.Context, _ WorkReport, s AssignedWorkSnapshot) (WorkStatusDecision, error) {
 					return WorkStatusDecision{Revision: s.Revision, Status: status}, nil
@@ -60,6 +62,8 @@ func TestExecutionLimitsAssignedPolicyUsesCanonicalClock(t *testing.T) {
 		}
 	}
 	t.Run("manual-expired-policy", func(t *testing.T) {
+		t.Parallel()
+
 		clock := manualClockForTest(t, time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC))
 		entered := make(chan struct{}, 1)
 		release := make(chan struct{})
@@ -116,6 +120,8 @@ func TestExecutionLimitsOriginalPeerRootUsesCanonicalClock(t *testing.T) {
 	for _, mode := range []string{"peer", "coordinator"} {
 		for _, action := range []string{"timely", "sdk-expiry", "parent-cancel"} {
 			t.Run(mode+"/"+action, func(t *testing.T) {
+				t.Parallel()
+
 				clock := manualClockForTest(t, time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC))
 				sessions := make(chan collaborationToolSession, 4)
 				decisions := make(chan PeerDecision, 4)
@@ -193,6 +199,8 @@ func TestExecutionLimitsOriginalPeerRootUsesCanonicalClock(t *testing.T) {
 	}
 	for _, limits := range []bool{false, true} {
 		t.Run(fmt.Sprintf("real-clock/%v", limits), func(t *testing.T) {
+			t.Parallel()
+
 			sessions := make(chan collaborationToolSession, 2)
 			f := newExecutionLimitFixture(t, toolSessionBackend(sessions), func(o *CollaborationOptions, _ *Options) {
 				if !limits {
@@ -228,6 +236,8 @@ func TestExecutionLimitsSupervisorOriginalRootPausedClock(t *testing.T) {
 	const peerTimeout = 40 * time.Millisecond
 	for _, expire := range []bool{false, true} {
 		t.Run(fmt.Sprint(expire), func(t *testing.T) {
+			t.Parallel()
+
 			clock := manualClockForTest(t, time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC))
 			f := newSupervisorFixture(t, 1, SupervisorOptions{}, func(o *CollaborationOptions) {
 				o.Limits = &CollaborationLimits{Clock: clock}

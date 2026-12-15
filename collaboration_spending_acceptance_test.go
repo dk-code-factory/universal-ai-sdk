@@ -161,6 +161,8 @@ func TestCollaborationSpendingSupervisorValuationsAndUnknowns(t *testing.T) {
 		{"reported-missing", ReportedValuation, DenyUnknownCost, testPrices(), testAccounting(), 0, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
 			f := spendingSupervisorFixture(t, 2, SupervisorOptions{}, func(o *CollaborationOptions) { o.Limits = &CollaborationLimits{} }, func(_ *supervisorFixture, o *Options, _ *SupervisorOptions) {
 				o.Prices = test.prices
 				cfg := o.Agents["supervisor"]

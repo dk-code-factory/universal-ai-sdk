@@ -19,6 +19,8 @@ func TestCollaborationNativeBusyDetachPreservesConversation(t *testing.T) {
 
 	for _, provider := range []Provider{Codex, Claude, Antigravity} {
 		t.Run(string(provider), func(t *testing.T) {
+			t.Parallel()
+
 			backend := fixtureRuntime(t, provider, "GEMINI_API_KEY=fixture-api-key")
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()

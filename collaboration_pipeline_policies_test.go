@@ -8,8 +8,12 @@ import (
 )
 
 func TestPipelineRuntimeUnselectedPoliciesAndEmptyInputs(t *testing.T) {
+	t.Parallel()
+
 	for _, unselected := range []PipelineUnselectedPolicy{PipelineUnselectedExclude, PipelineUnselectedInclude, PipelineUnselectedUnsatisfied} {
 		t.Run(string(unselected), func(t *testing.T) {
+			t.Parallel()
+
 			g := pipelineLinearFixture(false)
 			g.Stages[0].Branch = PipelineBranchPolicy{Mode: PipelineBranchSelect, MaxSelected: 1, Empty: PipelineEmptyAllow, OnError: PipelineCancelWork, Select: func(context.Context, PipelineBranchInput) ([]string, error) { return nil, nil }}
 			g.Stages[1].Join.Mode = PipelineAllSettled
@@ -51,8 +55,12 @@ func TestPipelineRuntimeUnselectedPoliciesAndEmptyInputs(t *testing.T) {
 }
 
 func TestPipelineRuntimeUnsatisfiedFailurePolicyAndOriginalClock(t *testing.T) {
+	t.Parallel()
+
 	for _, policy := range []PipelineUnsatisfiedPolicy{PipelineWaitDeadline, PipelineCancelStage, PipelineCancelWork} {
 		t.Run(string(policy), func(t *testing.T) {
+			t.Parallel()
+
 			g := pipelineLinearFixture(false)
 			g.Stages[1].Join.Unsatisfied = policy
 			host := func(ctx context.Context, r PipelineWorkReport, s PipelineWorkSnapshot) (PipelineStatusDecision, error) {
@@ -97,6 +105,8 @@ func TestPipelineRuntimeUnsatisfiedFailurePolicyAndOriginalClock(t *testing.T) {
 }
 
 func TestPipelineRuntimePartialRequiredSet(t *testing.T) {
+	t.Parallel()
+
 	g := pipelineFanInFixture(PipelinePartial)
 	g.Stages[0].Join.MinimumSuccessful = 0
 	g.Stages[0].Join.Required = []string{"left-join", "right-join"}

@@ -245,6 +245,8 @@ func runPublicConformance(t *testing.T, pattern string) {
 	for _, bounded := range []bool{false, true} {
 		for _, prebound := range []bool{false, true} {
 			t.Run(fmt.Sprint(bounded, "/", prebound), func(t *testing.T) {
+				t.Parallel()
+
 				f := newPatternFixture(t, pattern, bounded, prebound, nil)
 				close(f.control)
 				if f.room.Admissions() != f.room.Core().AssignedAdmissions() || f.room.Outcomes() != f.room.Core().AssignedOutcomes() || f.room.Events() != f.room.Core().Events() || f.room.Done() != f.room.Core().Done() {
@@ -340,6 +342,8 @@ func runPublicLifetimeParity(t *testing.T, pattern string) {
 	for _, bounded := range []bool{false, true} {
 		for _, action := range []string{"cancel", "stop", "close", "external", "context", "overflow"} {
 			t.Run(fmt.Sprint(bounded, "/", action), func(t *testing.T) {
+				t.Parallel()
+
 				f := newPatternFixture(t, pattern, bounded, false, func(o *collab.RoomOptions) {
 					if action == "overflow" {
 						o.Collaboration.EventCapacity = 1
@@ -419,6 +423,8 @@ func runPublicCallbackSettlement(t *testing.T, pattern string) {
 			for _, ownership := range []bool{false, true} {
 				for _, cancelled := range []bool{false, true} {
 					t.Run(fmt.Sprint(bounded, "/", prebound, "/", ownership, "/", cancelled), func(t *testing.T) {
+						t.Parallel()
+
 						entered, release := make(chan struct{}), make(chan struct{})
 						var once sync.Once
 						t.Cleanup(func() { once.Do(func() { close(release) }) })

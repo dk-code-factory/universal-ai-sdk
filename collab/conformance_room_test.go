@@ -58,10 +58,14 @@ func conformanceRoomFactory(bounded, prebound bool) conformanceFactory {
 // This Room-only scenario supplements the common runner. Both actual instances
 // propose while simultaneously running; host decisions route work, not speakers.
 func TestPatternConformanceRoomGroups(t *testing.T) {
+	t.Parallel()
+
 	for _, bounded := range []bool{false, true} {
 		for _, prebound := range []bool{false, true} {
 			factory := conformanceRoomFactory(bounded, prebound)
 			t.Run(factory.Name, func(t *testing.T) {
+				t.Parallel()
+
 				f := conformanceNew(t, factory, func(s *conformanceSettings, _ *agents.Options) {
 					s.Common.Participants = &agents.ParticipantOptions{GroupVisibility: map[string]agents.ParticipantVisibility{"reviewers": {Coordinator: true, Participants: true}}}
 				})

@@ -73,6 +73,8 @@ func TestRoomCoreReadinessAndBothOrders(t *testing.T) {
 
 	for _, prebound := range []bool{false, true} {
 		t.Run(fmt.Sprint(prebound), func(t *testing.T) {
+			t.Parallel()
+
 			f := roomFixture(t, prebound, false, 2, func(o *CollaborationOptions) { o.Coordinator.Decisions = make(chan CoordinatorDecision) })
 			if !f.h.Snapshot().Room.Ready {
 				t.Fatal(f.h.Snapshot().Room)
@@ -140,6 +142,8 @@ func TestRoomSealKeepsPeerStateRepairAndPolicy(t *testing.T) {
 	for _, prebound := range []bool{false, true} {
 		for _, bounded := range []bool{false, true} {
 			t.Run(fmt.Sprint(prebound, "/", bounded), func(t *testing.T) {
+				t.Parallel()
+
 				var decisions chan CoordinatorDecision
 				f := roomFixture(t, prebound, bounded, 1, func(o *CollaborationOptions) {
 					decisions = make(chan CoordinatorDecision, 8)
@@ -224,6 +228,8 @@ func TestRoomElapsedNilRejectedAndSealed(t *testing.T) {
 
 	for _, mode := range []string{"nil", "rejected", "sealed"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+
 			clock, _ := NewManualCollaborationClock(time.Date(2040, 1, 1, 0, 0, 0, 0, time.UTC))
 			var input chan AssignedWork
 			if mode != "nil" {
@@ -336,6 +342,8 @@ func TestRoomMissingPolicyCoordinatorAndOwnership(t *testing.T) {
 
 	for _, kind := range []string{"policy", "coordinator", "closed", "bridge", "duplicate", "competing"} {
 		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+
 			var decisions chan CoordinatorDecision
 			f := roomFixture(t, false, false, 1, func(o *CollaborationOptions) {
 				decisions = make(chan CoordinatorDecision)
@@ -388,6 +396,8 @@ func TestRoomOriginalDeadlineAfterCountAndDelayedTimer(t *testing.T) {
 
 	for _, prebound := range []bool{false, true} {
 		t.Run(fmt.Sprint(prebound), func(t *testing.T) {
+			t.Parallel()
+
 			clock, _ := NewManualCollaborationClock(time.Date(2040, 1, 1, 0, 0, 0, 0, time.UTC))
 			f := roomFixture(t, prebound, true, 1, func(o *CollaborationOptions) {
 				o.Room.MaxElapsed = time.Hour
@@ -447,6 +457,8 @@ func TestRoomNoReaderOverflowRecovery(t *testing.T) {
 
 	for _, kind := range []string{"admissions", "outcomes"} {
 		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+
 			f := roomFixture(t, false, false, 2, func(o *CollaborationOptions) {
 				o.Coordinator.Decisions = make(chan CoordinatorDecision)
 				o.AdmissionCapacity = 1
@@ -542,6 +554,8 @@ func TestRoomAdmissionRequiredExternalCloseBoundary(t *testing.T) {
 
 	for _, prebound := range []bool{false, true} {
 		t.Run(fmt.Sprint(prebound), func(t *testing.T) {
+			t.Parallel()
+
 			f := roomFixture(t, prebound, false, 1, func(o *CollaborationOptions) { o.Coordinator.Decisions = make(chan CoordinatorDecision) })
 			// Hold the selected controller while the actual unselected required Agent
 			// closes. W1's selected-assignment check alone would admit this proposal.
@@ -666,6 +680,8 @@ func TestRoomNoReaderCoordinatorBounds(t *testing.T) {
 
 	for _, bounded := range []bool{false, true} {
 		t.Run(fmt.Sprint(bounded), func(t *testing.T) {
+			t.Parallel()
+
 			f := roomFixture(t, false, bounded, 1, func(o *CollaborationOptions) {
 				o.Coordinator.Decisions = make(chan CoordinatorDecision)
 				o.Coordinator.RequestCapacity = 1

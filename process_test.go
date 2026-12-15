@@ -145,6 +145,8 @@ func TestSetupLockSerializesSymlinkAliases(t *testing.T) {
 	t.Parallel()
 	for _, existing := range []bool{false, true} {
 		t.Run(fmt.Sprint(existing), func(t *testing.T) {
+			t.Parallel()
+
 			root := t.TempDir()
 			real := filepath.Join(root, "real")
 			if err := os.Mkdir(real, 0700); err != nil {
@@ -183,6 +185,8 @@ func TestMalformedNativeFramesFailWithoutExposingPayload(t *testing.T) {
 
 	for i, frame := range []string{`{}`, `{"id":true,"result":{}}`, `{"id":1,"result":{},"error":{"code":-1,"message":"secret-credential"}}`, `not-json secret-credential`} {
 		t.Run(strconv.Itoa(i), func(t *testing.T) {
+			t.Parallel()
+
 			script := filepath.Join(t.TempDir(), "invalid.sh")
 			body := "#!/bin/sh\nprintf '%s\\n' '" + frame + "'\nsleep 30\n"
 			writeFixtureExecutable(t, script, []byte(body), 0700)

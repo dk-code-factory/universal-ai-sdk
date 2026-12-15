@@ -17,6 +17,8 @@ import (
 // owner while the family's accepted tasks remain with their original instances.
 // Task-specific transfer phases are additionally covered by the live H1 tests.
 func TestReplacementSpendingFamilies(t *testing.T) {
+	t.Parallel()
+
 	for _, family := range []struct {
 		name string
 		run  func(*testing.T)
@@ -38,7 +40,10 @@ func TestReplacementSpendingFamilies(t *testing.T) {
 		{"ReportedCumulativeResetRemainsUnknown", TestSpendingReportedCumulativeResetRemainsUnknown},
 		{"LargeActualSumsCannotOverflowAdmission", TestSpendingLargeActualSumsCannotOverflowAdmission},
 	} {
-		t.Run(family.name, func(t *testing.T) { replacementMoneyRunFamily(t, family.run) })
+		t.Run(family.name, func(t *testing.T) {
+			// The family test calls Parallel after registering its spending overlay.
+			replacementMoneyRunFamily(t, family.run)
+		})
 	}
 }
 
@@ -251,6 +256,8 @@ func replacementMoneyCheckpointResult(t *testing.T, team *Orchestrator) (err err
 }
 
 func TestReplacementSupervisorSpendingFamilies(t *testing.T) {
+	t.Parallel()
+
 	for _, family := range []struct {
 		name string
 		run  func(*testing.T)
@@ -261,7 +268,10 @@ func TestReplacementSupervisorSpendingFamilies(t *testing.T) {
 		{"SupervisorCancelledAfterReservation", TestCollaborationSpendingSupervisorCancelledAfterReservation},
 		{"UnlimitedQueryLifecycle", TestCollaborationSpendingUnlimitedQueryLifecycle},
 	} {
-		t.Run(family.name, func(t *testing.T) { replacementMoneyRunFamily(t, family.run) })
+		t.Run(family.name, func(t *testing.T) {
+			// The family test calls Parallel after registering its spending overlay.
+			replacementMoneyRunFamily(t, family.run)
+		})
 	}
 }
 func replacementAdoptMoneyDomain(t *testing.T, team *Orchestrator, ctx context.Context, name string, bridge *CollaborationBridge) *replacementMoneyOwner {

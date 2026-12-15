@@ -14,6 +14,8 @@ func TestSupervisorShutdownDrainPreservesQueuedRequestCause(t *testing.T) {
 	for _, cause := range []string{"deadline", "custom"} {
 		for _, shutdown := range []string{"close", "parent-cancel", "external-close"} {
 			t.Run(cause+"/"+shutdown, func(t *testing.T) {
+				t.Parallel()
+
 				clock := newCoordinatorClock()
 				nativeReturning, releaseNative := make(chan struct{}), make(chan struct{})
 				f := newSupervisorFixture(t, 2, SupervisorOptions{}, func(o *CollaborationOptions) { o.Coordinator.Clock = clock }, func(_ *supervisorFixture, o *Options, _ *SupervisorOptions) {

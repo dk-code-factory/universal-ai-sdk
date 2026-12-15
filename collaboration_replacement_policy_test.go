@@ -11,6 +11,8 @@ func TestReplacementRetiredPolicyAndC3ValidationKeepPhysicalObligations(t *testi
 	t.Parallel()
 
 	t.Run("old-status-policy", func(t *testing.T) {
+		t.Parallel()
+
 		entered, release := make(chan struct{}), make(chan struct{})
 		var once sync.Once
 		f := newAssignedFixture(t, false, 2, func(_ context.Context, _ WorkReport, s AssignedWorkSnapshot) (WorkStatusDecision, error) {
@@ -63,6 +65,8 @@ func TestReplacementRetiredPolicyAndC3ValidationKeepPhysicalObligations(t *testi
 		collabReceive(t, f.h.AssignedOutcomes())
 	})
 	t.Run("old-c3-validator", func(t *testing.T) {
+		t.Parallel()
+
 		entered, release := make(chan struct{}), make(chan struct{})
 		var once sync.Once
 		f := newAssignedFixture(t, false, 2, rejectWorkPolicy, func(o *CollaborationOptions) {

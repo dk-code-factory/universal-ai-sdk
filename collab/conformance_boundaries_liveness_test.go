@@ -12,6 +12,8 @@ import (
 func conformanceBoundaryLiveness(t *testing.T, factory conformanceFactory) {
 	for _, mode := range []string{"ping_cap", "handler_timeout", "handler_cancel", "receipt_overflow", "escalation_overflow"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+
 			var f *conformanceFixture
 			var gate *collabfixture.Barrier
 			entered := make(chan agents.WorkEscalation, 4)
@@ -176,6 +178,8 @@ func conformanceBoundaryLiveness(t *testing.T, factory conformanceFactory) {
 		})
 	}
 	t.Run("legacy_children_unknown", func(t *testing.T) {
+		t.Parallel()
+
 		f, turns := conformanceBoundaryStart(t, factory, "children", nil)
 		before := f.pattern.Snapshot().Limits.Accepted
 		for i := 0; i < 2; i++ {

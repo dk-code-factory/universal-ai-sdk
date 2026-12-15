@@ -15,6 +15,8 @@ func TestRoomLegacyRepairAfterInputSeal(t *testing.T) {
 
 	for _, prebound := range []bool{false, true} {
 		t.Run(fmt.Sprint(prebound), func(t *testing.T) {
+			t.Parallel()
+
 			f := newCoordinatorFixture(t, prebound, nil)
 			source := f.start(t, "legacy-drain", "a")
 			peerPropose(t, source, "draft", "b")

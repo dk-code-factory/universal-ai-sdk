@@ -36,6 +36,8 @@ func TestNativeClaudeMainTerminalConversationValidation(t *testing.T) {
 
 	for _, mode := range []string{"missing-session", "foreign-session", "child-controls"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
 			b := fixtureRuntime(t, Claude)
@@ -80,6 +82,8 @@ func TestNativeClaudeFinalUsageAfterTerminalPatch(t *testing.T) {
 	for _, status := range []string{"completed", "failed", "stopped"} {
 		for _, progress := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/progress=%t", status, progress), func(t *testing.T) {
+				t.Parallel()
+
 				r := parserRouter(Claude)
 				send := func(subtype, run string, extra map[string]any) []NativeChildEvent {
 					v := map[string]any{"type": "system", "subtype": subtype, "session_id": "private-root", "task_id": "private-child"}
