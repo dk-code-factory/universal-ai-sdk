@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	agents "github.com/dkropachev/universal-ai-sdk"
 )
@@ -19,7 +20,18 @@ func TestCheckpointRuntimePublicOptInGuard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer h.Close()
+	t.Cleanup(func() {
+		done := make(chan error, 1)
+		go func() { done <- h.Close() }()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Error(err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Error("collaboration close timed out")
+		}
+	})
 	c, err := h.CaptureCheckpoint(context.Background())
 	if c != nil || !errors.Is(err, agents.ErrCheckpointUnsupported) {
 		t.Fatal("incomplete public capture", c, err)

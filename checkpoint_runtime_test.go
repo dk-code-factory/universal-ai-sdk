@@ -191,7 +191,7 @@ func TestCheckpointRuntimeBoundsPoliciesAndDisabledLiveness(t *testing.T) {
 		h, err := NewCheckpointCollaboration(context.Background(), CheckpointCollaborationOptions{Journal: &o})
 		if h != nil || err == nil {
 			if h != nil {
-				_ = h.Close()
+				_ = collabClose(t, h)
 			}
 			t.Fatal("invalid journal admitted", o, err)
 		}
@@ -229,8 +229,13 @@ func TestCheckpointRuntimeCopiesContentConfigurationAndConcurrentGuard(t *testin
 			}
 		}()
 	}
+	workersDone := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(workersDone)
+	}()
 	_ = collabClose(t, h)
-	wg.Wait()
+	collabDone(t, workersDone)
 	after, _, _ := runtimeJournalState(t, h)
 	if !reflect.DeepEqual(s, after) {
 		t.Fatal("guard or shutdown mutated journal")
@@ -266,8 +271,8 @@ func TestCheckpointRuntimeIndependentStoresAndMissingCapture(t *testing.T) {
 		return s
 	}
 	first := openStore()
-	second := openStore()
 	defer first.Close()
+	second := openStore()
 	defer second.Close()
 	_ = collabClose(t, h)
 	for _, s := range []*CheckpointStore{first, second} {
