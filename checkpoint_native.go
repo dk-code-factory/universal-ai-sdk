@@ -146,7 +146,8 @@ func checkpointValidateNative(r checkpointJournalRecord, previous []checkpointJo
 	if v.LedgerRecorded && v.Phase != "accounted" && !v.Incomplete {
 		return fail()
 	}
-	if (v.Money != nil) != (v.Phase == "accounted" || v.Incomplete && p.Accepted) {
+	// Incomplete terminals may omit unusable money but retain actual physical and ledger facts.
+	if !v.Incomplete && (v.Money != nil) != (v.Phase == "accounted") || v.Incomplete && v.Money != nil && !p.Accepted {
 		return fail()
 	}
 	if m := v.Money; m != nil {
@@ -173,12 +174,8 @@ func checkpointNativeGraph(v *checkpointNativeRecord, x *checkpointIdentityIndex
 	if !x.work(p.WorkID) || !x.recipient(p.WorkID, recipient) {
 		return false
 	}
-	if p.TaskID != "" {
-		if binding, ok := x.tasks[p.TaskID]; ok && binding != (checkpointTaskBinding{p.WorkID, recipient}) {
-			return false
-		}
-	}
-	return true
+	binding, bound := x.tasks[p.TaskID]
+	return p.TaskID == "" || !bound || binding == checkpointNativeBinding(p)
 }
 
 // Called under h.mu before the intent can reach an outside-lock submission.
@@ -268,6 +265,10 @@ func (o *checkpointNativeObserver) prepare(phase, task string, invoked bool, mon
 		record.Error = safe
 	}
 	stage, err := j.stage(o.reservation, record)
+	if err != nil && poisoned && phase == "waited" && money != nil {
+		record.Native.Money = nil // Unrepresentable money cannot prevent physical settlement.
+		stage, err = j.stage(o.reservation, record)
+	}
 	var tx *checkpointJournalTransaction
 	if err == nil {
 		tx, err = j.transaction(stage)
@@ -297,14 +298,13 @@ func (o *checkpointNativeObserver) accounting(cost Spending, invoked bool, ledge
 		return nil
 	}
 	coverage := "unknown"
-	if cost.EstimatedUSD != nil {
-		coverage = "complete"
-	} else if cost.KnownEstimatedUSD > 0 {
-		coverage = "partial"
-	}
 	// Only the original accounting owner can attest the limited no-model zero.
 	if !invoked && cost.EstimatedUSD != nil && *cost.EstimatedUSD == 0 && len(cost.Models) == 0 {
 		coverage = "no_model"
+	} else if cost.EstimatedUSD != nil {
+		coverage = "complete"
+	} else if cost.KnownEstimatedUSD > 0 {
+		coverage = "partial"
 	}
 	persistence := "memory_only"
 	if ledgerErr != nil {
@@ -313,20 +313,22 @@ func (o *checkpointNativeObserver) accounting(cost Spending, invoked bool, ledge
 		persistence = "confirmed"
 	}
 	money, err := checkpointProjectSpending(cost, "observed", coverage, persistence)
-	if err != nil {
-		return err
-	}
 	o.mu.Lock()
 	money.AssignmentID, money.Epoch = o.physical.AssignmentID, o.physical.Epoch
 	o.ledgerRecorded = recorded
+	if err != nil {
+		o.err = err
+	}
 	o.mu.Unlock()
+	if err != nil {
+		return o.observe("accounted", cost.TaskID, invoked, nil, nil)
+	}
 	return o.observe("accounted", cost.TaskID, invoked, &money, nil)
 }
 
 func checkpointTerminalValidation(kind string, options checkpointJournalOptions) uint64 {
-	n := 2*options.MaxBytes + options.MaxRecordBytes
 	if kind == "native" {
-		n += options.MaxBytes
+		return 3*options.MaxBytes + options.MaxRecordBytes
 	}
-	return n
+	return 2*options.MaxBytes + options.MaxRecordBytes
 }

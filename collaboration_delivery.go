@@ -386,6 +386,9 @@ func (h *Collaboration) bindNativeTaskLocked(r *collaborationIntentRequest, task
 	}
 }
 func (h *Collaboration) rejectNativeIntentLocked(r *collaborationIntentRequest, err error) {
+	if e := r.checkpoint.observe("waited", "", false, nil, err); e != nil {
+		err = errors.Join(err, e)
+	}
 	if r.stageStop != nil {
 		r.stageStop()
 		r.stageCancel()
