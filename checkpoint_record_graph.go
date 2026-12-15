@@ -2,6 +2,7 @@ package agents
 
 import (
 	"encoding/json"
+	"reflect"
 	"slices"
 )
 
@@ -16,6 +17,8 @@ type checkpointTaskBinding struct {
 }
 type checkpointRequestIdentity struct{ Work, Root, Parent string }
 type checkpointIdentityIndex struct {
+	history         map[checkpointReference]checkpointStateRecord
+	historical      bool
 	validationBytes uint64
 	records         map[[2]string]checkpointStateRecord
 	participants    map[[2]string]checkpointParticipantRecord
@@ -156,10 +159,19 @@ func checkpointBuildIdentityIndex(rows []checkpointStateRecord, content checkpoi
 	x.validationBytes = bytes
 	return x, nil
 }
-func (x *checkpointIdentityIndex) reference(ref checkpointReference) bool {
+func (x *checkpointIdentityIndex) versioned(ref checkpointReference) (checkpointStateRecord, bool) {
 	r, ok := x.records[[2]string{ref.Kind, ref.ID}]
-	return checkpointRecordReferenceValid(ref) && ok && r.Version == ref.Version
+	if !ok || r.Version != ref.Version {
+		r, ok = x.history[ref]
+		ok = ok && x.historical
+	}
+	return r, ok && checkpointRecordReferenceValid(ref)
 }
+func (x *checkpointIdentityIndex) reference(ref checkpointReference) bool {
+	_, ok := x.versioned(ref)
+	return ok
+}
+
 func (x *checkpointIdentityIndex) work(id string) bool { _, ok := x.works[id]; return ok }
 func (x *checkpointIdentityIndex) recipient(work string, p checkpointRecipient) bool {
 	if _, ok := x.participants[[2]string{p.Participant, p.AgentID}]; !ok {
@@ -214,7 +226,8 @@ func checkpointValidateRecordGraph(r checkpointStateRecord, x *checkpointIdentit
 		for _, p := range v.Candidates {
 			valid = valid && !seen[p] && x.recipient(v.WorkID, p)
 			seen[p] = true
-			if v.Group != "" {
+			// Unchanged proposals retain the membership validated at admission.
+			if v.Group != "" && !x.historical {
 				valid = valid && x.groupMembers[[2]string{v.Group, p.Participant}]
 			}
 			if v.PipelineTargetStageID != "" {
@@ -360,10 +373,10 @@ func checkpointValidateRecordGraph(r checkpointStateRecord, x *checkpointIdentit
 		}
 		for _, dep := range v.Dependencies {
 			a, ok := x.assignments[checkpointAssignmentKey{dep.WorkID, dep.AssignmentID, dep.Epoch}]
-			e, found := x.records[[2]string{"profile", dep.EvidenceID}]
+			e, found := x.versioned(checkpointReference{"profile", dep.EvidenceID, dep.EvidenceRevision})
 			valid = valid && dep.WorkID == v.WorkID && ok && x.stage(dep.WorkID, dep.AssignmentID, dep.Epoch, dep.StageID) && (dep.AgentID == "" || a.AgentID == dep.AgentID) && (dep.TaskID == "" || x.task(dep.WorkID, checkpointRecipient{a.Participant, a.AgentID, a.AssignmentID, a.Epoch}, dep.TaskID)) && found && e.Version == dep.EvidenceRevision && e.Profile.WorkID == dep.WorkID && e.Profile.StageID == dep.StageID && e.Profile.AssignmentID == dep.AssignmentID && e.Profile.Epoch == dep.Epoch && e.Profile.Phase == "committed" && checkpointOneOf(e.Profile.Kind, "pipeline_acceptance", "pipeline_branch", "pipeline_seal", "pipeline_skipped")
 			if dep.OutputID != "" {
-				output, exists := x.records[[2]string{"profile", dep.OutputID}]
+				output, exists := x.versioned(checkpointReference{"profile", dep.OutputID, dep.OutputRevision})
 				valid = valid && exists && output.Version == dep.OutputRevision && x.pipelineOutput(dep.WorkID, dep.OutputID, dep.AssignmentID, dep.Epoch)
 			}
 		}
@@ -396,11 +409,19 @@ func (x *checkpointIdentityIndex) pipelineOutput(work, id, assignment string, ep
 	return ok && r.Profile.Kind == "pipeline_output" && r.Profile.WorkID == work && r.Profile.AssignmentID == assignment && r.Profile.Epoch == epoch
 }
 func checkpointValidateRecordCut(rows []checkpointStateRecord, content checkpointContentConfiguration, limits checkpointReadLimits) error {
+	return checkpointValidateRecordCutHistory(rows, content, limits, nil)
+}
+
+// History contains only detached rows validated at their prior admission cuts.
+func checkpointValidateRecordCutHistory(rows []checkpointStateRecord, content checkpointContentConfiguration, limits checkpointReadLimits, history map[checkpointReference]checkpointStateRecord) error {
 	x, err := checkpointBuildIdentityIndex(rows, content, limits)
 	if err != nil {
 		return err
 	}
+	x.history = history
 	for _, r := range x.records {
+		old, known := history[checkpointReference{r.Kind, r.ID, r.Version}]
+		x.historical = known && reflect.DeepEqual(old, r)
 		if err := checkpointValidateRecordGraph(r, x); err != nil {
 			return err
 		}
