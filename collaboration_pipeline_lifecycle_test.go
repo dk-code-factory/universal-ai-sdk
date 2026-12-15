@@ -33,6 +33,17 @@ func TestPipelineRuntimePartialUnusedCancellationHasImmutableSeal(t *testing.T) 
 	case <-time.After(time.Second):
 		t.Fatal("unused actual native task was not cancelled")
 	}
+	// Cancellation closes the native context before its outcome and physical
+	// seal are published. Join that return before the target's stage policy
+	// snapshot so the late unused outcome cannot make that decision stale.
+	collabEventually(t, func() bool {
+		for _, row := range pipelineWorkSnapshot(t, f).Pipeline {
+			if row.StageID == "right" && row.Kind == "seal" {
+				return row.Dependency != nil && row.Dependency.PhysicallySettled
+			}
+		}
+		return false
+	})
 	close(target.finish)
 	out := collabReceive(t, f.h.AssignedOutcomes())
 	collabDone(t, f.h.Done())
