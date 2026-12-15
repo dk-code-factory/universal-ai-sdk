@@ -372,7 +372,14 @@ func TestCheckpointNativeAcceptedBeforeQueuedAndContextWrappers(t *testing.T) {
 func TestCheckpointNativeCapacityRejectsBeforeSubmission(t *testing.T) {
 	for name, bounds := range map[string]CheckpointJournalOptions{"entries": {MaxEntries: 10}, "physical": {MaxPhysical: 9}, "history": {MaxHistory: 12, MaxRecordHistory: 10}, "per_record_history": {MaxRecordHistory: 9}, "bytes": {MaxBytes: 128 << 10}, "validation_immediate": {}, "validation_fair": {}} {
 		t.Run(name, func(t *testing.T) {
-			_, a := collaborationFixture(t, backendFunc(func(context.Context, Request, func(Event)) (Response, error) {
+			validation := strings.HasPrefix(name, "validation_")
+			entered := make(chan struct{}, 1)
+			_, a := collaborationFixture(t, backendFunc(func(ctx context.Context, r Request, _ func(Event)) (Response, error) {
+				if validation && r.Prompt == "baseline" {
+					entered <- struct{}{}
+					<-ctx.Done()
+					return Response{Accounting: testAccounting()}, ctx.Err()
+				}
 				t.Error("unreserved native work ran")
 				return Response{}, nil
 			}))
@@ -383,20 +390,48 @@ func TestCheckpointNativeCapacityRejectsBeforeSubmission(t *testing.T) {
 			}
 			h := newRuntimeJournalTest(t, options, &bounds)
 			attachTest(t, h, "p", a)
-			if strings.HasPrefix(name, "validation_") {
+			var rejected *collaborationIntentRequest
+			if validation {
+				input <- Work{ID: "bounded", Assignee: "p", Goal: "baseline"}
+				journalFailIf(t, !collabReceive(t, h.Admissions()).Admitted, "baseline rejected")
+				collabReceive(t, entered)
+				// Keep the original work active, then reject a real follow-up through
+				// each dispatch path after only its protected receipt still fits.
+				h.mu.Lock()
+				w := h.byID["bounded"]
 				h.journal.mu.Lock()
-				h.journal.snapshot.ValidationUsed = h.journal.snapshot.Options.MaxValidationBytes - checkpointTerminalValidation("native", h.journal.snapshot.Options)
+				h.journal.snapshot.ValidationUsed = h.journal.snapshot.Options.MaxValidationBytes - h.journal.snapshot.ValidationReserved - checkpointTerminalValidation("native", h.journal.snapshot.Options)
 				h.journal.mu.Unlock()
+				rejected = h.enqueueNativeIntentLocked(w.context, collaborationNativeIntent{kind: "repair", lease: w.lease, correlation: w.row.Correlation, prompt: "rejected repair"}, -1)
+				finished := rejected.finished
+				h.mu.Unlock()
+				journalFailIf(t, !finished, "exhausted native intent escaped dispatch rejection")
+				collabDone(t, rejected.done)
+				journalFailIf(t, !errors.Is(rejected.err, ErrCheckpointLimit) || rejected.checkpoint == nil, "native intent crossed exhausted validation", rejected.err)
+				close(input)
+			} else {
+				input <- Work{ID: "bounded", Assignee: "p", Goal: "work"}
+				close(input)
+				collabReceive(t, h.Admissions())
+				collabReceive(t, h.Outcomes())
 			}
-			input <- Work{ID: "bounded", Assignee: "p", Goal: "work"}
-			close(input)
-			collabReceive(t, h.Admissions())
-			collabReceive(t, h.Outcomes())
 			collabDone(t, h.Done())
-			journalFailIf(t, !errors.Is(h.Err(), ErrCheckpointLimit) || len(a.c.team.Ledger().Entries()) != 0, "capacity admitted a task", h.Err())
+			entries := 0
+			if validation {
+				entries = 1 // Only the already running baseline owns a ledger entry.
+			}
+			journalFailIf(t, !errors.Is(h.Err(), ErrCheckpointLimit) || len(a.c.team.Ledger().Entries()) != entries, "capacity admitted a task", h.Err())
 			s, _, _ := runtimeJournalState(t, h)
 			journalFailIf(t, s.Reserved != (checkpointJournalBudget{}) || s.ValidationReserved != 0, "rejected intent retained capacity", s.Reserved)
-			journalFailIf(t, strings.HasPrefix(name, "validation_") && (!nativeLast(t, h).Incomplete || nativeLast(t, h).Physical.Accepted), "rejected intent lost terminal truth")
+			if validation {
+				var receipt checkpointNativeRecord
+				for _, row := range nativeObservations(t, h) {
+					if row.IntentID == rejected.checkpoint.id {
+						receipt = row
+					}
+				}
+				journalFailIf(t, receipt.Phase != "waited" || !receipt.Incomplete || receipt.Physical.Accepted || receipt.Physical.Invoked, "rejected intent lost terminal truth", receipt)
+			}
 		})
 	}
 }
