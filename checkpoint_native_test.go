@@ -33,43 +33,31 @@ func nativeJournalFixture(t *testing.T, generic bool, backend Backend, onEvent f
 		tools = []Tool{bridge.Tool()}
 	} else {
 		h, err = newPreparedCollaboration(context.Background(), options)
-		if err != nil {
-			t.Fatal(err)
-		}
+		journalError(t, err, nil)
+		contentTestCleanup(t, func() {}, func() error { h.Close(); return nil })
 		tools, err = h.Tools("p", operation)
-		if err != nil {
-			t.Fatal(err)
-		}
+		journalError(t, err, nil)
 	}
 	teamOptions := Options{Backend: backend, Agents: map[string]AgentConfig{"a": {Provider: provider, Tools: tools}}, Prices: testPrices(), OnEvent: onEvent}
 	if len(limits) > 0 {
 		teamOptions.SpendingLimits = limits[0]
 	}
 	team, err := New(teamOptions)
-	if err != nil {
-		t.Fatal(err)
-	}
+	journalError(t, err, nil)
+	contentTestCleanup(t, func() {}, team.Close)
 	a, err := team.Start(context.Background(), "a")
-	if err != nil {
-		t.Fatal(err)
-	}
+	journalError(t, err, nil)
 	if generic {
 		h, err = newPreparedCollaboration(context.Background(), options)
-		if err != nil {
-			t.Fatal(err)
-		}
+		journalError(t, err, nil)
+		contentTestCleanup(t, func() {}, func() error { h.Close(); return nil })
 		journalError(t, bridge.Bind(h, "p", a), nil)
 	}
-	t.Cleanup(func() { defer team.Close(); _ = collabClose(t, h) })
 	h.mu.Lock()
 	err = h.startLocked()
 	h.mu.Unlock()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = h.Attach("p", a); err != nil {
-		t.Fatal(err)
-	}
+	journalError(t, err, nil)
+	journalError(t, h.Attach("p", a), nil)
 	return team, h, input
 }
 func nativeObservations(t *testing.T, h *Collaboration) []checkpointNativeRecord {
@@ -173,8 +161,10 @@ func TestCheckpointNativeOwnerPhases(t *testing.T) {
 					t.Fatal("closed native history rejected", err)
 				}
 				for name, mutate := range map[string]func(*checkpointStateDocument){
-					"phase":    func(d *checkpointStateDocument) { d.Journal.Records[3].Native.Phase = "accounted" },
-					"identity": func(d *checkpointStateDocument) { d.Journal.Records[3].Native.Physical.AssignmentID = "different" },
+					"phase": func(d *checkpointStateDocument) { d.Journal.Records[3].Native.Phase = "accounted" },
+					"identity": func(d *checkpointStateDocument) {
+						d.Journal.Records[3].Native.Physical.AssignmentID, d.Journal.Records[3].Native.Physical.Epoch = "different", 1
+					},
 					"future_binding": func(d *checkpointStateDocument) {
 						d.Journal.Records[1], d.Journal.Records[2] = d.Journal.Records[2], d.Journal.Records[1]
 					},
@@ -194,12 +184,17 @@ func TestCheckpointNativeOwnerPhases(t *testing.T) {
 							t.Fatal(err)
 						}
 						mutate(&copy)
+						nativeDocumentRecount(t, &copy)
 						raw := documentJSON(t, copy)
 						if name == "unknown_field" {
 							raw = bytes.Replace(raw, []byte(`"intentId":`), []byte(`"secret":0,"intentId":`), 1)
 						}
 						_, err = checkpointDecodeDocument(raw, checkpointReadLimits{})
-						if failure, ok := err.(*checkpointError); err == nil || name == "missing_money" && (!ok || failure.Operation() != "native_history") {
+						want := map[string]string{"future_binding": "document_native_identity", "unknown_field": "document_decode"}[name]
+						if want == "" {
+							want = "native_history"
+						}
+						if failure, ok := err.(*checkpointError); !ok || failure.Operation() != want {
 							t.Fatal("corrupt native history accepted or wrong guard", err)
 						}
 					})
@@ -227,18 +222,21 @@ func nativeDocument(t *testing.T, h *Collaboration) checkpointStateDocument {
 	}
 	s.Records = append(s.Records[:1], append([]checkpointJournalRecord{seed}, s.Records[1:]...)...)
 	d := checkpointStateDocument{Schema: 1, Identity: checkpointDocumentIdentity{CheckpointID: "checkpoint", StoreID: "store", Generation: 1, JournalFirst: 1}, OriginID: s.OriginID, CollaborationID: h.ID(), Features: checkpointDocumentFeatures(), Content: s.Options.Content, Lifecycle: *rows[2].Lifecycle, Journal: s}
+	nativeDocumentRecount(t, &d)
+	return d
+}
+func nativeDocumentRecount(t *testing.T, d *checkpointStateDocument) {
+	t.Helper()
 	var pos checkpointPosition
 	for i := range d.Journal.Records {
 		r := &d.Journal.Records[i]
 		r.Before = pos
 		var err error
 		pos, err = checkpointJournalNext(pos, r.Mutation)
-		if err != nil {
-			t.Fatal(err)
-		}
+		journalError(t, err, nil)
 		r.After, r.Sequence = pos, pos.JournalSequence
 	}
-	documentRecount(t, &d)
+	documentRecount(t, d)
 	consumed := map[string]checkpointJournalBudget{}
 	var historyBytes uint64
 	for _, r := range d.Journal.Records {
@@ -262,7 +260,6 @@ func nativeDocument(t *testing.T, h *Collaboration) checkpointStateDocument {
 		d.Journal.Reservations = append(d.Journal.Reservations, checkpointJournalReservationRecord{ID: id, Kind: kind, Accepted: true, Consumed: cost})
 	}
 	sort.Slice(d.Journal.Reservations, func(i, j int) bool { return d.Journal.Reservations[i].ID < d.Journal.Reservations[j].ID })
-	return d
 }
 
 func TestCheckpointNativeQueuedCancellationAccounting(t *testing.T) {
@@ -491,7 +488,9 @@ func TestCheckpointNativeTerminalFailures(t *testing.T) {
 			} else if entries := team.Ledger().Entries(); !last.Incomplete || len(entries) != 1 || entries[0].TaskID != last.Physical.TaskID || (last.Money != nil) != (fault == "validation" || fault == "cancelled") {
 				t.Fatal("original accounting truth lost", last, entries)
 			}
-			if _, err := checkpointDecodeDocument(documentJSON(t, nativeDocument(t, h)), checkpointReadLimits{}); (err != nil) != (fault != "ledger") {
+			_, err := checkpointDecodeDocument(documentJSON(t, nativeDocument(t, h)), checkpointReadLimits{})
+			failure, invalid := err.(*checkpointError)
+			if fault == "ledger" && err != nil || fault != "ledger" && (!invalid || failure.Operation() != "native_incomplete") {
 				t.Fatal("complete/incomplete accounting history misclassified", err)
 			}
 		})
