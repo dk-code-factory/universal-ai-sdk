@@ -2,6 +2,7 @@ package agents
 
 import (
 	"encoding/json"
+	"maps"
 	"reflect"
 	"slices"
 	"sort"
@@ -13,6 +14,7 @@ import (
 // acquires a journal transaction under its original owner locks before mutation.
 // Commit performs no callbacks; stale stages fail before owner mutation.
 type checkpointJournal struct {
+	history         map[checkpointReference]checkpointStateRecord // Immutable payloads bounded by cumulative Used.History.
 	mu              sync.Mutex
 	snapshot        checkpointJournalSnapshot
 	rows            []checkpointStateRecord
@@ -38,7 +40,7 @@ func newCheckpointJournal(origin string, options checkpointJournalOptions) (*che
 	if !checkpointRecordLabel(origin) {
 		return nil, checkpointFailure(errCheckpointInvalid, "journal_origin", nil)
 	}
-	return &checkpointJournal{snapshot: checkpointJournalSnapshot{OriginID: origin, Options: options}, reservations: map[string]checkpointJournalReservationRecord{}, ids: map[[2]string]bool{}}, nil
+	return &checkpointJournal{snapshot: checkpointJournalSnapshot{OriginID: origin, Options: options}, reservations: map[string]checkpointJournalReservationRecord{}, ids: map[[2]string]bool{}, history: map[checkpointReference]checkpointStateRecord{}}, nil
 }
 
 func checkpointBudgetAdd(a, b checkpointJournalBudget) (checkpointJournalBudget, bool) {
@@ -147,10 +149,10 @@ func checkpointJournalNext(before checkpointPosition, mutation string) (checkpoi
 // Only publication and physical settlement can evolve after semantic work
 // completion. Its original result, attribution, deadline and error stay frozen.
 func checkpointTerminalCompatible(before, after checkpointStateRecord) bool {
+	if before.Kind != after.Kind || !checkpointRecordVariantValid(before) || !checkpointRecordVariantValid(after) {
+		return false
+	}
 	if before.Work != nil && checkpointOneOf(before.Work.State, "completed", "failed", "cancelled") {
-		if after.Work == nil {
-			return false
-		}
 		a, b := *before.Work, *after.Work
 		if a.Settled && !b.Settled || b.OwnerRevision < a.OwnerRevision || checkpointOneOf(a.Publication, "published", "overflow") && a.Publication != b.Publication || a.Publication == "pending" && b.Publication == "not_ready" {
 			return false
@@ -159,15 +161,12 @@ func checkpointTerminalCompatible(before, after checkpointStateRecord) bool {
 		return reflect.DeepEqual(a, b)
 	}
 	if before.Money != nil && before.Money.Phase == "observed" {
-		if after.Money == nil {
-			return false
-		}
 		a, b := *before.Money, *after.Money
 		a.LedgerPersistence, b.LedgerPersistence = "", ""
 		return reflect.DeepEqual(a, b)
 	}
 	if before.Physical != nil && before.Physical.Returned {
-		if after.Physical == nil || !after.Physical.Returned || before.Physical.Error != after.Physical.Error || before.Physical.Settled && !after.Physical.Settled {
+		if !after.Physical.Returned || before.Physical.Error != after.Physical.Error || before.Physical.Settled && !after.Physical.Settled {
 			return false
 		}
 		a, b := *before.Physical, *after.Physical
@@ -184,9 +183,6 @@ func checkpointTerminalCompatible(before, after checkpointStateRecord) bool {
 		return !a.Settled || reflect.DeepEqual(a, b)
 	}
 	if before.Replacement != nil && checkpointOneOf(before.Replacement.State, "committed", "rejected", "expired", "cancelled") {
-		if after.Replacement == nil {
-			return false
-		}
 		a, b := *before.Replacement, *after.Replacement
 		if a.FactoryReturned && (!b.FactoryReturned || a.FactoryError != b.FactoryError) || a.Validated && !b.Validated || a.CandidateAgentID != b.CandidateAgentID && (a.FactoryReturned || !b.FactoryReturned || a.CandidateAgentID != "") {
 			return false
@@ -197,9 +193,6 @@ func checkpointTerminalCompatible(before, after checkpointStateRecord) bool {
 		return reflect.DeepEqual(a, b)
 	}
 	if before.Fence != nil && before.Fence.Reconciled {
-		if after.Fence == nil {
-			return false
-		}
 		a, b := *before.Fence, *after.Fence
 		// The owner appends unique task IDs even after logical reconciliation.
 		if a.PhysicalSettled && !b.PhysicalSettled || len(b.TaskIDs) < len(a.TaskIDs) || !slices.Equal(a.TaskIDs, b.TaskIDs[:len(a.TaskIDs)]) {
@@ -208,7 +201,7 @@ func checkpointTerminalCompatible(before, after checkpointStateRecord) bool {
 		a.PhysicalSettled, b.PhysicalSettled, a.TaskIDs, b.TaskIDs = false, false, nil, nil
 		return reflect.DeepEqual(a, b)
 	}
-	immutable := before.Grant != nil && !checkpointOneOf(before.Grant.State, "requested", "approved", "active") || before.Proposal != nil || before.Report != nil || before.Genesis != nil || before.Dependency != nil || before.Status != nil && before.Status.State != "pending" || before.Lifecycle != nil && before.Lifecycle.Done || before.Decision != nil && !checkpointOneOf(before.Decision.State, "pending", "validating", "repairing", "preparing") || before.Profile != nil && !checkpointOneOf(before.Profile.Phase, "declared", "pending") || before.Delivery != nil && before.Delivery.Settled || before.Effect != nil && before.Effect.Settled && before.Effect.State != "unresolved"
+	immutable := before.Grant != nil && !checkpointOneOf(before.Grant.State, "requested", "approved", "active") || before.Proposal != nil || before.Report != nil || before.Genesis != nil || before.Dependency != nil || before.Status != nil && before.Status.State != "pending" || before.Lifecycle != nil && before.Lifecycle.Done || before.Decision != nil && !(checkpointOneOf(before.Decision.State, "pending", "validating", "repairing", "preparing") || before.Decision.Kind == "request" && before.Decision.State == "repair") || before.Profile != nil && !checkpointOneOf(before.Profile.Phase, "declared", "pending") || before.Delivery != nil && before.Delivery.Settled || before.Effect != nil && before.Effect.Settled && before.Effect.State != "unresolved"
 	if immutable {
 		a, b := before, after
 		a.Version, b.Version = 0, 0
@@ -218,33 +211,26 @@ func checkpointTerminalCompatible(before, after checkpointStateRecord) bool {
 }
 
 func checkpointJournalApply(rows []checkpointStateRecord, changes []checkpointJournalChange, maxHistory uint64) ([]checkpointStateRecord, error) {
-	current := map[[2]string]checkpointStateRecord{}
-	for _, row := range rows {
-		current[[2]string{row.Kind, row.ID}] = row
+	result := make([]checkpointStateRecord, len(rows))
+	copy(result, rows)
+	current, changed := map[[2]string]int{}, map[[2]string]bool{}
+	for i, row := range rows {
+		current[[2]string{row.Kind, row.ID}] = i
 	}
-	changed := map[[2]string]bool{}
 	for _, c := range changes {
 		if c.After == nil { // Historical owner identities are never erased.
 			return nil, checkpointFailure(errCheckpointInvalid, "journal_delete", nil)
 		}
 		key := [2]string{c.After.Kind, c.After.ID}
-		old, exists := current[key]
-		if changed[key] || c.After.Version > maxHistory || exists != (c.Before != nil) || !exists && c.After.Version != 1 || exists && (old.Version == ^uint64(0) || c.After.Version != old.Version+1 || !reflect.DeepEqual(old, *c.Before) || !checkpointTerminalCompatible(old, *c.After)) {
+		i, exists := current[key]
+		if changed[key] || c.After.Version > maxHistory || exists != (c.Before != nil) || !exists && c.After.Version != 1 || exists && (rows[i].Version == ^uint64(0) || c.After.Version != rows[i].Version+1 || !reflect.DeepEqual(rows[i], *c.Before) || !checkpointTerminalCompatible(rows[i], *c.After)) {
 			return nil, checkpointFailure(errCheckpointConflict, "journal_change", nil)
 		}
-		changed[key], current[key] = true, *c.After
-	}
-	result := make([]checkpointStateRecord, 0, len(current))
-	for _, row := range rows {
-		key := [2]string{row.Kind, row.ID}
-		result = append(result, current[key])
-		delete(current, key)
-	}
-	for _, c := range changes {
-		key := [2]string{c.After.Kind, c.After.ID}
-		if row, exists := current[key]; exists {
-			result = append(result, row)
-			delete(current, key)
+		changed[key] = true
+		if exists {
+			result[i] = *c.After
+		} else {
+			result = append(result, *c.After)
 		}
 	}
 	return result, nil
@@ -253,7 +239,7 @@ func checkpointJournalApply(rows []checkpointStateRecord, changes []checkpointJo
 func (j *checkpointJournal) stage(id string, record checkpointJournalRecord) (*checkpointJournalStage, error) {
 	j.mu.Lock()
 	reservation, exists := j.reservations[id]
-	before, options, rows, terminalHistory := j.snapshot.Position, j.snapshot.Options, j.rows, j.terminalHistory
+	before, options, rows, terminalHistory, history := j.snapshot.Position, j.snapshot.Options, j.rows, j.terminalHistory, j.history
 	j.mu.Unlock()
 	if !exists || reservation.Normal.Entries+reservation.Terminal.Entries == 0 || record.Before != before {
 		return nil, checkpointFailure(errCheckpointConflict, "journal_stage", nil)
@@ -295,7 +281,7 @@ func (j *checkpointJournal) stage(id string, record checkpointJournalRecord) (*c
 	if !checkpointJournalHistoryFits(result, terminalHistory, options.MaxRecordHistory) {
 		return nil, checkpointFailure(errCheckpointLimit, "journal_terminal_history", nil)
 	}
-	if err := checkpointValidateRecordCut(result, options.Content, l); err != nil {
+	if err := checkpointValidateRecordCutHistory(result, options.Content, l, history); err != nil {
 		return nil, err
 	}
 	raw, err := json.Marshal(record)
@@ -317,7 +303,7 @@ func (j *checkpointJournal) stage(id string, record checkpointJournalRecord) (*c
 	if record.Terminal {
 		allowance = reservation.Terminal
 	}
-	if !checkpointBudgetFits(cost, allowance) {
+	if !checkpointBudgetFits(cost, allowance) || uint64(len(history)) > options.MaxHistory-cost.History {
 		return nil, checkpointFailure(errCheckpointLimit, "journal_stage_capacity", nil)
 	}
 	return &checkpointJournalStage{j, record, result, cost, validation}, nil
@@ -353,7 +339,7 @@ func (j *checkpointJournal) transaction(stage *checkpointJournalStage) (*checkpo
 		validationReserved -= r.TerminalValidation
 		terminalHistory -= r.Terminal.Entries
 	}
-	if !checkpointBudgetFits(stage.cost, remaining) || !checkpointJournalHistoryFits(stage.rows, terminalHistory, j.snapshot.Options.MaxRecordHistory) || stage.validation > j.snapshot.Options.MaxValidationBytes-j.snapshot.ValidationUsed-validationReserved {
+	if !checkpointBudgetFits(stage.cost, remaining) || uint64(len(j.history)) > j.snapshot.Options.MaxHistory-stage.cost.History || !checkpointJournalHistoryFits(stage.rows, terminalHistory, j.snapshot.Options.MaxRecordHistory) || stage.validation > j.snapshot.Options.MaxValidationBytes-j.snapshot.ValidationUsed-validationReserved {
 		return fail(errCheckpointLimit, "journal_append_capacity")
 	}
 	return &checkpointJournalTransaction{j, stage, r, validationReserved}, nil
@@ -370,6 +356,12 @@ func (tx *checkpointJournalTransaction) commit() {
 		return
 	}
 	j, stage, r := tx.journal, tx.stage, tx.reservation
+	history := maps.Clone(j.history)
+	for _, change := range stage.record.Changes {
+		row := *change.After
+		history[checkpointReference{row.Kind, row.ID, row.Version}] = row
+	}
+	j.history = history
 	j.snapshot.Used, _ = checkpointBudgetAdd(j.snapshot.Used, stage.cost)
 	r.Consumed, _ = checkpointBudgetAdd(r.Consumed, stage.cost)
 	j.snapshot.Reserved = checkpointBudgetSubtract(j.snapshot.Reserved, stage.cost)

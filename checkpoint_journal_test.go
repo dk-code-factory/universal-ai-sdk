@@ -142,8 +142,16 @@ func TestCheckpointJournalAtomicCutsStaleStagesAndCopies(t *testing.T) {
 func TestCheckpointJournalTerminalSemanticImmutability(t *testing.T) {
 	j := journalFixture(t, nil)
 	id := journalReserve(t, j, true)
-	w := checkpointFixture("work")
-	journalAppend(t, j, id, journalRecord(j, "admit", checkpointJournalChange{After: &w}))
+	w, profile := checkpointFixture("work"), checkpointFixture("profile")
+	profile.ID, profile.Profile.Phase = "history-profile", "committed"
+	profile.Profile.SourceIDs = []checkpointReference{{"work", w.ID, 999}}
+	admit := journalRecord(j, "admit", checkpointJournalChange{After: &w}, checkpointJournalChange{After: &profile})
+	journalStageError(t, j, id, admit, errCheckpointInvalid, "unknown historical source admitted")
+	profile.Profile.SourceIDs[0] = checkpointReference{"work", "missing-work", 1}
+	journalStageError(t, j, id, admit, errCheckpointInvalid, "missing historical source admitted")
+	profile.Profile.SourceIDs[0] = checkpointReference{"work", w.ID, 1}
+	journalAppend(t, j, id, admit)
+	profile.Profile.SourceIDs[0].Version = 999 // Caller data must not alias retained admission evidence.
 	before, _ := checkpointCopyData(w, 8192)
 	w.Version++
 	w.Work.State, w.Work.TerminalID, w.Work.TerminalRevision, w.Work.Publication = "failed", "terminal-a", 1, "pending"
@@ -152,6 +160,29 @@ func TestCheckpointJournalTerminalSemanticImmutability(t *testing.T) {
 	r.Terminal = true
 	journalAppend(t, j, id, r)
 	id = journalReserve(t, j, true)
+	_, rows := journalRead(t, j)
+	journalError(t, checkpointValidateRecordCut(rows, j.snapshot.Options.Content, checkpointReadLimits{}), errCheckpointInvalid, "standalone current cut accepted an old version")
+	journalFailIf(t, rows[1].Profile.SourceIDs[0].Version != 1, "historical source identity was rewritten")
+	readset := journalRecord(j, "old-readset")
+	readset.References = []checkpointReference{{"work", w.ID, 1}}
+	journalStageError(t, j, id, readset, errCheckpointInvalid, "transaction read set accepted a historical cut")
+	decision := checkpointFixture("decision")
+	decision.Decision.RootID = decision.Decision.RequestID
+	decision.Decision.EffectIDs = []checkpointReference{{"work", w.ID, 1}}
+	change := journalRecord(j, "known-old", checkpointJournalChange{After: &decision})
+	journalStageError(t, j, id, change, errCheckpointInvalid, "new row accepted a known old reference")
+	decision.Decision.EffectIDs[0].Version = w.Version
+	journalAppend(t, j, id, change)
+	oldDecision, _ := checkpointCopyData(decision, 8192)
+	decision.Version++
+	decision.Decision.EffectIDs[0].Version = 1
+	change = journalRecord(j, "changed-old", checkpointJournalChange{Before: &oldDecision, After: &decision})
+	journalStageError(t, j, id, change, errCheckpointInvalid, "changed row accepted a known old reference")
+	decision.Decision.EffectIDs[0].Version = w.Version
+	decision.Decision.WorkID = "missing-work"
+	journalStageError(t, j, id, change, errCheckpointInvalid, "historical row bypassed current natural foreign keys")
+	decision.Decision.WorkID = w.Work.WorkID
+	journalStage(t, j, id, change)
 	for _, mutate := range []func(*checkpointStateRecord){
 		func(v *checkpointStateRecord) { v.Work.Error.Infrastructure = "closed" },
 		func(v *checkpointStateRecord) { v.Work.State = "completed" },
@@ -176,7 +207,7 @@ func TestCheckpointJournalTerminalSemanticImmutability(t *testing.T) {
 	r.References = []checkpointReference{{Kind: "work", ID: before.ID, Version: before.Version}}
 	journalAppend(t, j, id, r)
 	s, _ := journalRead(t, j)
-	journalFailIf(t, s.Position != (checkpointPosition{Revision: 2, JournalSequence: 3, PhysicalVersion: 1}), "logical and physical revisions collapsed", s.Position)
+	journalFailIf(t, s.Position != (checkpointPosition{Revision: 3, JournalSequence: 4, PhysicalVersion: 1}), "logical and physical revisions collapsed", s.Position)
 	before, _ = checkpointCopyData(w, 8192)
 	w.Version++
 	w.Work.Settled = false
@@ -500,6 +531,12 @@ func TestCheckpointJournalRequestGraphFailureIsAtomic(t *testing.T) {
 		validation += size
 	}
 	journalFailIf(t, len(rows) != 3 || s.ValidationUsed != validation, "valid simultaneous request cut or validation-byte accounting", len(rows), s.ValidationUsed, validation)
+	root.Decision.State = "repair"
+	child, _ = checkpointCopyData(root, 8192)
+	child.Decision.State = "revised"
+	journalCompatible(t, root, child, true)
+	root.Decision.Kind, child.Decision.Kind = "revise", "revise"
+	journalCompatible(t, root, child, false)
 }
 
 func TestCheckpointJournalOptionsReadIsolation(t *testing.T) {
@@ -559,5 +596,5 @@ func TestCheckpointJournalTerminalGrantAndPhysicalHistory(t *testing.T) {
 	}
 	settled := *before[1].Physical
 	settled.Settled, settled.Retired, settled.Phase = true, true, "settled"
-	journalCompatible(t, *before[1], checkpointStateRecord{Physical: &settled}, true)
+	journalCompatible(t, *before[1], checkpointStateRecord{Kind: "physical", Physical: &settled}, true)
 }
