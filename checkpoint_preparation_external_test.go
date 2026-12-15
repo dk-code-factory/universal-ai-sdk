@@ -6,6 +6,7 @@ import (
 	"errors"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	agents "github.com/dkropachev/universal-ai-sdk"
 )
@@ -33,7 +34,25 @@ func TestCheckpointPreparationPublicOwnerIsInert(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer core.Close()
+	closeAttempted := false
+	closeCore := func() {
+		t.Helper()
+		if closeAttempted {
+			return
+		}
+		closeAttempted = true
+		finished := make(chan error, 1)
+		go func() { finished <- core.Close() }()
+		select {
+		case err := <-finished:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("prepared Close timed out")
+		}
+	}
+	defer closeCore()
 	if receipt.Confirmed() || receipt.ID() != request.ID || receipt.Source().ArtifactDigest() != source.ArtifactDigest() || core.ID() == source.Header().CollaborationID {
 		t.Fatal("source granted live identity or durability")
 	}
@@ -58,16 +77,19 @@ func TestCheckpointPreparationPublicOwnerIsInert(t *testing.T) {
 	if retry, r, err := preparation.Prepare(context.Background(), request); err != nil || retry != core || r.RequestDigest() != receipt.RequestDigest() {
 		t.Fatal("exact public retry", err)
 	}
-	if err := core.Close(); err != nil {
-		t.Fatal(err)
-	}
+	closeCore()
 	select {
 	case <-core.Done():
 	default:
 		t.Fatal("paused Close did not finish")
 	}
-	if _, ok := <-core.Events(); ok {
-		t.Fatal("prepared core published events")
+	select {
+	case _, ok := <-core.Events():
+		if ok {
+			t.Fatal("prepared core published events")
+		}
+	default:
+		t.Fatal("prepared event output remains open after Done")
 	}
 	if _, _, err := preparation.Prepare(context.Background(), request); !errors.Is(err, agents.ErrCheckpointClosed) {
 		t.Fatal("closed preparation reused", err)

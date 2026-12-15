@@ -7,7 +7,6 @@ import (
 	"reflect"
 	"runtime"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 )
@@ -60,18 +59,21 @@ func TestCheckpointPreparationConfirmedIdentityAndPausedLifetime(t *testing.T) {
 	if r.Source().Bytes()[0] != '{' {
 		t.Fatal("receipt source mutated")
 	}
-	var wg sync.WaitGroup
+	retries := make(chan error, 8)
 	for i := 0; i < 8; i++ {
-		wg.Add(1)
 		go func() {
-			defer wg.Done()
 			got, retry, err := p.Prepare(ctx, req)
-			if err != nil || got != h || retry.RequestDigest() != r.RequestDigest() {
-				t.Error("idempotence", err)
+			if err == nil && (got != h || retry.RequestDigest() != r.RequestDigest()) {
+				err = errors.New("retry changed preparation identity")
 			}
+			retries <- err
 		}()
 	}
-	wg.Wait()
+	for i := 0; i < 8; i++ {
+		if err := collabReceive(t, retries); err != nil {
+			t.Fatal("idempotence", err)
+		}
+	}
 	changed := req
 	changed.ID = "prepared-b"
 	if got, _, err := p.Prepare(ctx, changed); got != nil || !errors.Is(err, ErrCheckpointConflict) {
