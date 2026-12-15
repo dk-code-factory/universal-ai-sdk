@@ -226,7 +226,8 @@ func checkpointValidateRecordGraph(r checkpointStateRecord, x *checkpointIdentit
 		for _, p := range v.Candidates {
 			valid = valid && !seen[p] && x.recipient(v.WorkID, p)
 			seen[p] = true
-			if v.Group != "" {
+			// Unchanged proposals retain the membership validated at admission.
+			if v.Group != "" && !x.historical {
 				valid = valid && x.groupMembers[[2]string{v.Group, p.Participant}]
 			}
 			if v.PipelineTargetStageID != "" {

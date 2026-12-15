@@ -214,6 +214,51 @@ func TestCheckpointJournalTerminalSemanticImmutability(t *testing.T) {
 	journalStageError(t, j, id, journalRecord(j, "unsettle", checkpointJournalChange{Before: &before, After: &w}), errCheckpointConflict, "settled terminal regressed")
 }
 
+func TestCheckpointJournalProposalRetainsOriginalGroupMembership(t *testing.T) {
+	j := journalFixture(t, nil)
+	id := journalReserve(t, j, true)
+	admit := journalRecord(j, "admit")
+	admit.Mutation = "logical"
+	for _, row := range checkpointGraphFixture() {
+		if checkpointOneOf(row.Kind, "participant", "work", "assignment", "group", "proposal") {
+			admit.Changes = append(admit.Changes, checkpointJournalChange{After: &row})
+		}
+	}
+	journalAppend(t, j, id, admit)
+	_, rows := journalRead(t, j)
+	group, _ := checkpointCopyData(*checkpointGraphRow(rows, "group"), 8192)
+	before := *checkpointGraphRow(rows, "group")
+	group.Version++
+	group.Group.Participants = []string{"alice"}
+	journalAppend(t, j, id, journalRecord(j, "membership", checkpointJournalChange{Before: &before, After: &group}))
+	_, rows = journalRead(t, j)
+	proposal := checkpointGraphRow(rows, "proposal")
+	journalFailIf(t, len(proposal.Proposal.Candidates) != 1 || proposal.Proposal.Candidates[0].Participant != "bob", "original proposal changed with group membership")
+	journalError(t, checkpointValidateRecordCut(rows, j.snapshot.Options.Content, checkpointReadLimits{}), errCheckpointInvalid, "standalone cut accepted removed group membership")
+	readset := journalRecord(j, "old-group")
+	readset.References = []checkpointReference{{"group", before.ID, before.Version}}
+	journalStageError(t, j, id, readset, errCheckpointInvalid, "read set accepted historical group")
+	newProposal, _ := checkpointCopyData(*proposal, 8192)
+	newProposal.ID, newProposal.Proposal.ProposalID = "new-proposal", "new-proposal"
+	journalStageError(t, j, id, journalRecord(j, "new-proposal", checkpointJournalChange{After: &newProposal}), errCheckpointInvalid, "new proposal reused historical membership")
+	proposal.Version++
+	journalError(t, checkpointValidateRecordCutHistory(rows, j.snapshot.Options.Content, checkpointReadLimits{}, j.history), errCheckpointInvalid, "changed proposal reused historical membership")
+	proposal.Version--
+	deadline := proposal.Proposal.Deadline
+	proposal.Proposal.Deadline = checkpointTimestamp{Present: true, Seconds: 1}
+	journalError(t, checkpointValidateStateRecord(*proposal, j.snapshot.Options.Content, checkpointReadLimits{}), nil)
+	journalError(t, checkpointValidateRecordCutHistory(rows, j.snapshot.Options.Content, checkpointReadLimits{}, j.history), errCheckpointInvalid, "altered admission payload reused historical membership")
+	proposal.Proposal.Deadline = deadline
+	groupRow := checkpointGraphRow(rows, "group")
+	groupRow.Group.Name = "other-team"
+	journalError(t, checkpointValidateRecordCutHistory(rows, j.snapshot.Options.Content, checkpointReadLimits{}, j.history), errCheckpointInvalid, "historical proposal bypassed current group identity")
+	groupRow.Group.Name = "team"
+	changed, _ := checkpointCopyData(*proposal, 8192)
+	changed.Version++
+	changed.Proposal.Group = ""
+	journalStageError(t, j, id, journalRecord(j, "rewrite-proposal", checkpointJournalChange{Before: proposal, After: &changed}), errCheckpointConflict, "historical proposal was rewritten")
+}
+
 func TestCheckpointJournalBoundsReferencesAndOrdering(t *testing.T) {
 	_, ok := checkpointBudgetAdd(checkpointJournalBudget{Entries: ^uint64(0)}, checkpointJournalBudget{Entries: 1})
 	journalFailIf(t, ok, "budget overflow")
