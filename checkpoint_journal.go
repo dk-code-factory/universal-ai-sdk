@@ -295,9 +295,6 @@ func (j *checkpointJournal) stage(id string, record checkpointJournalRecord) (*c
 	}
 	cost := checkpointJournalBudget{Entries: 1, Bytes: uint64(len(raw)), History: uint64(len(record.Changes))}
 	if record.Native != nil {
-		if reservation.Kind != "native" {
-			return nil, checkpointFailure(errCheckpointInvalid, "native_reservation", nil)
-		}
 		cost.History++
 		cost.Physical++
 	}
@@ -320,6 +317,9 @@ func (j *checkpointJournal) stage(id string, record checkpointJournalRecord) (*c
 	}
 	if !checkpointBudgetFits(cost, allowance) || uint64(len(history)) > options.MaxHistory-cost.History {
 		return nil, checkpointFailure(errCheckpointLimit, "journal_stage_capacity", nil)
+	}
+	if (record.Native != nil) != (reservation.Kind == "native") {
+		return nil, checkpointFailure(errCheckpointInvalid, "native_reservation", nil)
 	}
 	return &checkpointJournalStage{j, record, result, cost, validation}, nil
 }

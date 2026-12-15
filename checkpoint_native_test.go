@@ -74,9 +74,7 @@ func nativeObservations(t *testing.T, h *Collaboration) []checkpointNativeRecord
 func nativeLast(t *testing.T, h *Collaboration) checkpointNativeRecord {
 	t.Helper()
 	rows := nativeObservations(t, h)
-	if len(rows) == 0 {
-		t.Fatal("no native observations")
-	}
+	journalFailIf(t, len(rows) == 0, "no native observations")
 	return rows[len(rows)-1]
 }
 
@@ -103,33 +101,24 @@ func TestCheckpointNativeOwnerPhases(t *testing.T) {
 					}
 				}, delivery, Codex)
 				input <- Work{ID: "work", Assignee: "p", Goal: "private prompt"}
-				if !collabReceive(t, h.Admissions()).Admitted {
-					t.Fatal("rejected")
-				}
+				journalFailIf(t, !collabReceive(t, h.Admissions()).Admitted, "rejected")
 				collabReceive(t, started)
 				row := nativeLast(t, h)
-				if row.Phase != "running" || row.Physical.InvocationKnown || row.Physical.Invoked {
-					t.Fatal("grant confused with invocation", row)
-				}
+				journalFailIf(t, row.Phase != "running" || row.Physical.InvocationKnown || row.Physical.Invoked, "grant confused with invocation", row)
 				startOnce.Do(func() { close(allowStart) })
 				collabReceive(t, entered)
-				if row = nativeLast(t, h); row.Phase != "invoked" || !row.Physical.Invoked || row.Physical.Returned {
-					t.Fatal(row)
-				}
+				row = nativeLast(t, h)
+				journalFailIf(t, row.Phase != "invoked" || !row.Physical.Invoked || row.Physical.Returned, row)
 				team.ledger.mu.Lock()
 				var unlock sync.Once
 				defer unlock.Do(team.ledger.mu.Unlock)
 				returnOnce.Do(func() { close(allowReturn) })
 				collabEventually(t, func() bool { return nativeLast(t, h).Phase == "finalizing" })
 				row = nativeLast(t, h)
-				if !row.Physical.Returned || row.Physical.Settled || row.Physical.Accounting != "pending" || len(team.ledger.entries) != 0 {
-					t.Fatal("ledger-blocked obligation lost", row)
-				}
+				journalFailIf(t, !row.Physical.Returned || row.Physical.Settled || row.Physical.Accounting != "pending" || len(team.ledger.entries) != 0, "ledger-blocked obligation lost", row)
 				unlock.Do(team.ledger.mu.Unlock)
 				out := collabReceive(t, h.Outcomes())
-				if out.Outcome.Err != nil {
-					t.Fatal(out.Outcome.Err)
-				}
+				journalFailIf(t, out.Outcome.Err != nil, out.Outcome.Err)
 				close(input)
 				collabDone(t, h.Done())
 				rows := nativeObservations(t, h)
@@ -137,29 +126,19 @@ func TestCheckpointNativeOwnerPhases(t *testing.T) {
 				for _, r := range rows {
 					phases = append(phases, r.Phase)
 					p := r.Physical
-					if p.WorkID != "work" || p.Participant != "p" || p.AgentID != out.Outcome.Result.AgentID || (delivery && (p.AssignmentID == "" || p.Epoch != 1)) || (!delivery && (p.AssignmentID != "" || p.Epoch != 0)) || r.IntentID != rows[0].IntentID {
-						t.Fatal("identity changed", r)
-					}
+					journalFailIf(t, p.WorkID != "work" || p.Participant != "p" || p.AgentID != out.Outcome.Result.AgentID || (delivery && (p.AssignmentID == "" || p.Epoch != 1)) || (!delivery && (p.AssignmentID != "" || p.Epoch != 0)) || r.IntentID != rows[0].IntentID, "identity changed", r)
 				}
 				want := strings.Fields("intent submitting accepted queued running invoked returned finalizing accounted waited")
-				if !reflect.DeepEqual(phases, want) {
-					t.Fatal(phases)
-				}
+				journalFailIf(t, !reflect.DeepEqual(phases, want), phases)
 				money := rows[len(rows)-2].Money
-				if money == nil || money.TaskID != out.Outcome.Result.TaskID || !rows[len(rows)-1].Physical.Settled || len(team.Ledger().Entries()) != 1 {
-					t.Fatal("sole accounting owner lost", rows)
-				}
+				journalFailIf(t, money == nil || money.TaskID != out.Outcome.Result.TaskID || !rows[len(rows)-1].Physical.Settled || len(team.Ledger().Entries()) != 1, "sole accounting owner lost", rows)
 				s, _, _ := runtimeJournalState(t, h)
-				if s.Reserved != (checkpointJournalBudget{}) || bytes.Contains(documentJSON(t, s), []byte("private prompt")) || bytes.Contains(documentJSON(t, s), []byte("private result")) {
-					t.Fatal("bounds/content contract")
-				}
-				if artifact, err := h.CaptureCheckpoint(context.Background()); artifact != nil || !errors.Is(err, ErrCheckpointUnsupported) {
-					t.Fatal("partial capture", err)
-				}
+				journalFailIf(t, s.Reserved != (checkpointJournalBudget{}) || bytes.Contains(documentJSON(t, s), []byte("private prompt")) || bytes.Contains(documentJSON(t, s), []byte("private result")), "bounds/content contract")
+				artifact, err := h.CaptureCheckpoint(context.Background())
+				journalFailIf(t, artifact != nil || !errors.Is(err, ErrCheckpointUnsupported), "partial capture", err)
 				d := nativeDocument(t, h)
-				if _, err := checkpointDecodeDocument(documentJSON(t, d), checkpointReadLimits{}); err != nil {
-					t.Fatal("closed native history rejected", err)
-				}
+				_, err = checkpointDecodeDocument(documentJSON(t, d), checkpointReadLimits{})
+				journalError(t, err, nil, "closed native history rejected")
 				for name, mutate := range map[string]func(*checkpointStateDocument){
 					"phase": func(d *checkpointStateDocument) { d.Journal.Records[3].Native.Phase = "accounted" },
 					"identity": func(d *checkpointStateDocument) {
@@ -176,27 +155,44 @@ func TestCheckpointNativeOwnerPhases(t *testing.T) {
 						}
 					},
 					"missing_money": func(d *checkpointStateDocument) { d.Journal.Records[len(d.Journal.Records)-2].Native.Money = nil },
-					"unknown_field": func(d *checkpointStateDocument) {},
+					"payload_free": func(d *checkpointStateDocument) {
+						r := &d.Journal.Records[len(d.Journal.Records)-1]
+						r.Native, r.Kind = nil, "observation"
+					},
+					"first_payload_free": func(d *checkpointStateDocument) {
+						for i := range d.Journal.Records {
+							if r := &d.Journal.Records[i]; r.Native != nil {
+								r.Native, r.Kind = nil, "observation"
+							}
+						}
+					},
+					"non_native_reservation": func(d *checkpointStateDocument) {},
+					"unknown_field":          func(d *checkpointStateDocument) {},
 				} {
 					t.Run(name, func(t *testing.T) {
 						copy, err := checkpointCopyData(d, 16<<20)
-						if err != nil {
-							t.Fatal(err)
-						}
+						journalFailIf(t, err != nil, err)
 						mutate(&copy)
 						nativeDocumentRecount(t, &copy)
+						if name == "non_native_reservation" {
+							for i, r := range copy.Journal.Reservations {
+								if r.Kind == "native" {
+									copy.Journal.Reservations[i].Kind = "work"
+									break
+								}
+							}
+						}
 						raw := documentJSON(t, copy)
 						if name == "unknown_field" {
 							raw = bytes.Replace(raw, []byte(`"intentId":`), []byte(`"secret":0,"intentId":`), 1)
 						}
 						_, err = checkpointDecodeDocument(raw, checkpointReadLimits{})
-						want := map[string]string{"future_binding": "document_native_identity", "unknown_field": "document_decode"}[name]
+						want := map[string]string{"future_binding": "document_native_identity", "unknown_field": "document_decode", "payload_free": "document_native_reservation", "first_payload_free": "document_native_reservation", "non_native_reservation": "document_native_reservation"}[name]
 						if want == "" {
 							want = "native_history"
 						}
-						if failure, ok := err.(*checkpointError); !ok || failure.Operation() != want {
-							t.Fatal("corrupt native history accepted or wrong guard", err)
-						}
+						failure, ok := err.(*checkpointError)
+						journalFailIf(t, !ok || failure.Operation() != want, "corrupt native history accepted or wrong guard", err)
 					})
 				}
 			})
@@ -290,33 +286,23 @@ func TestCheckpointNativeQueuedCancellationAccounting(t *testing.T) {
 			h.byID["cancel"].cancel()
 			h.mu.Unlock()
 			out := collabReceive(t, h.Outcomes())
-			if out.WorkID != "cancel" || out.State != "cancelled" {
-				t.Fatal(out)
-			}
+			journalFailIf(t, out.WorkID != "cancel" || out.State != "cancelled", out)
 			var money *checkpointMoneyRecord
 			for _, r := range nativeObservations(t, h) {
 				if r.Physical.WorkID == "cancel" {
-					if r.Physical.Invoked {
-						t.Fatal("cancelled queued model ran")
-					}
+					journalFailIf(t, r.Physical.Invoked, "cancelled queued model ran")
 					if r.Money != nil {
 						money = r.Money
 					}
 				}
 			}
-			if money == nil || limited && (money.Coverage != "no_model" || money.EstimatedUSD == nil || *money.EstimatedUSD != 0) || !limited && (money.Coverage != "unknown" || money.EstimatedUSD != nil) {
-				t.Fatal("invented spending", money)
-			}
-			if h.deliveryConfigured || h.limits != nil {
-				t.Fatal("journal enabled unrelated scheduling")
-			}
+			journalFailIf(t, money == nil || limited && (money.Coverage != "no_model" || money.EstimatedUSD == nil || *money.EstimatedUSD != 0) || !limited && (money.Coverage != "unknown" || money.EstimatedUSD != nil), "invented spending", money)
+			journalFailIf(t, h.deliveryConfigured || h.limits != nil, "journal enabled unrelated scheduling")
 			once.Do(func() { close(release) })
 			collabReceive(t, h.Outcomes())
 			close(input)
 			collabDone(t, h.Done())
-			if len(team.Ledger().Entries()) != 2 {
-				t.Fatal("duplicate ledger settlement")
-			}
+			journalFailIf(t, len(team.Ledger().Entries()) != 2, "duplicate ledger settlement")
 		})
 	}
 }
@@ -369,19 +355,13 @@ func TestCheckpointNativeAcceptedBeforeQueuedAndContextWrappers(t *testing.T) {
 	h.mu.Lock()
 	queued := r.taskID
 	h.mu.Unlock()
-	if row.Phase != "accepted" || !row.Physical.Accepted || row.Physical.TaskID == "" || queued != "" {
-		t.Fatal("accepted ambiguity lost", row, queued)
-	}
+	journalFailIf(t, row.Phase != "accepted" || !row.Physical.Accepted || row.Physical.TaskID == "" || queued != "", "accepted ambiguity lost", row, queued)
 	cancel()
 	gateOnce.Do(func() { close(gate.release) })
 	collabDone(t, r.done)
-	if r.result.TaskID != row.Physical.TaskID || r.err == nil || len(team.Ledger().Entries()) != 1 {
-		t.Fatal("original accepted obligation lost", r.result, r.err)
-	}
+	journalFailIf(t, r.result.TaskID != row.Physical.TaskID || r.err == nil || len(team.Ledger().Entries()) != 1, "original accepted obligation lost", r.result, r.err)
 	for _, n := range nativeObservations(t, h) {
-		if n.IntentID == row.IntentID && n.Physical.TaskID != "" && n.Physical.TaskID != row.Physical.TaskID {
-			t.Fatal("task retargeted")
-		}
+		journalFailIf(t, n.IntentID == row.IntentID && n.Physical.TaskID != "" && n.Physical.TaskID != row.Physical.TaskID, "task retargeted")
 	}
 	releaseOnce.Do(func() { close(release) })
 	collabReceive(t, h.Outcomes())
@@ -413,16 +393,10 @@ func TestCheckpointNativeCapacityRejectsBeforeSubmission(t *testing.T) {
 			collabReceive(t, h.Admissions())
 			collabReceive(t, h.Outcomes())
 			collabDone(t, h.Done())
-			if !errors.Is(h.Err(), ErrCheckpointLimit) || len(a.c.team.Ledger().Entries()) != 0 {
-				t.Fatal("capacity admitted a task", h.Err())
-			}
+			journalFailIf(t, !errors.Is(h.Err(), ErrCheckpointLimit) || len(a.c.team.Ledger().Entries()) != 0, "capacity admitted a task", h.Err())
 			s, _, _ := runtimeJournalState(t, h)
-			if s.Reserved != (checkpointJournalBudget{}) || s.ValidationReserved != 0 {
-				t.Fatal("rejected intent retained capacity", s.Reserved)
-			}
-			if strings.HasPrefix(name, "validation_") && (!nativeLast(t, h).Incomplete || nativeLast(t, h).Physical.Accepted) {
-				t.Fatal("rejected intent lost terminal truth")
-			}
+			journalFailIf(t, s.Reserved != (checkpointJournalBudget{}) || s.ValidationReserved != 0, "rejected intent retained capacity", s.Reserved)
+			journalFailIf(t, strings.HasPrefix(name, "validation_") && (!nativeLast(t, h).Incomplete || nativeLast(t, h).Physical.Accepted), "rejected intent lost terminal truth")
 		})
 	}
 }
@@ -451,9 +425,7 @@ func TestCheckpointNativeTerminalFailures(t *testing.T) {
 			collabReceive(t, h.Admissions())
 			collabReceive(t, entered)
 			if fault == "ledger" {
-				if err := team.ledger.Close(); err != nil {
-					t.Fatal(err)
-				}
+				journalError(t, team.ledger.Close(), nil)
 			}
 			team.ledger.mu.Lock()
 			defer unlock.Do(team.ledger.mu.Unlock)
@@ -465,34 +437,63 @@ func TestCheckpointNativeTerminalFailures(t *testing.T) {
 			releaseOnce.Do(func() { close(release) })
 			collabEventually(t, func() bool { return team.Status().Finalizing == 1 })
 			s, _, _ := runtimeJournalState(t, h)
-			if nativeLast(t, h).Physical.Settled || s.Reserved == (checkpointJournalBudget{}) || (fault == "validation" || fault == "cancelled") && nativeLast(t, h).Phase != "invoked" {
-				t.Fatal("unsettled attempt released or fabricated history")
-			}
+			journalFailIf(t, nativeLast(t, h).Physical.Settled || s.Reserved == (checkpointJournalBudget{}) || (fault == "validation" || fault == "cancelled") && nativeLast(t, h).Phase != "invoked", "unsettled attempt released or fabricated history")
 			unlock.Do(team.ledger.mu.Unlock)
 			out := collabReceive(t, h.Outcomes())
-			if out.Outcome.Err == nil {
-				t.Fatal("lost accounting failure")
-			}
+			journalFailIf(t, out.Outcome.Err == nil, "lost accounting failure")
 			close(input)
 			collabDone(t, h.Done())
 			s, _, _ = runtimeJournalState(t, h)
 			rows, last := nativeObservations(t, h), nativeLast(t, h)
-			if last.Physical.Error != checkpointClassifyError(runErr) || last.Phase != "waited" || !last.Physical.Returned || !last.Physical.Settled || last.Physical.TaskID != out.Outcome.Result.TaskID || last.LedgerRecorded != (fault != "ledger" && last.Incomplete) || s.Reserved != (checkpointJournalBudget{}) || s.ValidationReserved != 0 {
-				t.Fatal("physical terminal or capacity lost", last, s.Reserved)
-			}
+			journalFailIf(t, last.Physical.Error != checkpointClassifyError(runErr) || last.Phase != "waited" || !last.Physical.Returned || !last.Physical.Settled || last.Physical.TaskID != out.Outcome.Result.TaskID || last.LedgerRecorded != (fault != "ledger" && last.Incomplete) || s.Reserved != (checkpointJournalBudget{}) || s.ValidationReserved != 0, "physical terminal or capacity lost", last, s.Reserved)
 			if fault == "ledger" {
 				accounted := rows[len(rows)-2]
-				if accounted.Phase != "accounted" || accounted.LedgerRecorded || accounted.Money == nil || accounted.Money.LedgerPersistence != "failed" || len(team.Ledger().Entries()) != 0 {
-					t.Fatal("invented ledger row", accounted)
-				}
+				journalFailIf(t, accounted.Phase != "accounted" || accounted.LedgerRecorded || accounted.Money == nil || accounted.Money.LedgerPersistence != "failed" || len(team.Ledger().Entries()) != 0, "invented ledger row", accounted)
 			} else if entries := team.Ledger().Entries(); !last.Incomplete || len(entries) != 1 || entries[0].TaskID != last.Physical.TaskID || (last.Money != nil) != (fault == "validation" || fault == "cancelled") {
 				t.Fatal("original accounting truth lost", last, entries)
 			}
 			_, err := checkpointDecodeDocument(documentJSON(t, nativeDocument(t, h)), checkpointReadLimits{})
 			failure, invalid := err.(*checkpointError)
-			if fault == "ledger" && err != nil || fault != "ledger" && (!invalid || failure.Operation() != "native_incomplete") {
-				t.Fatal("complete/incomplete accounting history misclassified", err)
+			journalFailIf(t, fault == "ledger" && err != nil || fault != "ledger" && (!invalid || failure.Operation() != "native_incomplete"), "complete/incomplete accounting history misclassified", err)
+		})
+	}
+}
+
+func TestCheckpointNativeReservationOwnership(t *testing.T) {
+	for _, kind := range []string{"native", "work"} {
+		t.Run(kind, func(t *testing.T) {
+			j := journalFixture(t, nil)
+			id := journalReserveBudgets(t, j, kind, checkpointJournalBudget{2, 8192, 2, 2}, checkpointJournalBudget{1, 8192, 1, 1}, true)
+			r := journalRecord(j, "intent")
+			r.Owner, r.Kind, r.Mutation, r.Disposition = "controller", "native", "physical", "observed"
+			r.Native = &checkpointNativeRecord{IntentID: "intent", Phase: "intent", Physical: checkpointPhysicalRecord{WorkID: "work", Participant: "p", AgentID: "agent", Owner: "controller", Kind: "native", Phase: "reserved", Acceptance: "not_accepted", Effects: "not_started", Accounting: "not_applicable", Error: checkpointSafeError{Category: "none"}}}
+			for _, later := range []bool{false, true} {
+				candidate := journalRecord(j, "payload-free")
+				candidate.Terminal = true
+				if kind == "work" {
+					candidate = r
+				}
+				before, _ := journalRead(t, j)
+				_, err := j.stage(id, candidate)
+				failure, ok := err.(*checkpointError)
+				journalFailIf(t, !ok || failure.Operation() != "native_reservation", "ownership accepted or wrong guard", kind, later, err)
+				after, _ := journalRead(t, j)
+				journalFailIf(t, !reflect.DeepEqual(before, after), "rejected stage changed capacity")
+				if later || kind == "work" {
+					break
+				}
+				journalAppend(t, j, id, r)
 			}
 		})
 	}
+	d, budget := documentFixture(t, 2), (checkpointJournalBudget{1, 1024, 1, 1})
+	d.Journal.ValidationReserved = checkpointTerminalValidation("native", d.Journal.Options)
+	d.Journal.Reservations = append(d.Journal.Reservations, checkpointJournalReservationRecord{ID: "unused-native", Kind: "native", Normal: budget, Terminal: budget, TerminalValidation: d.Journal.ValidationReserved})
+	d.Journal.Reserved, _ = checkpointBudgetAdd(budget, budget)
+	_, err := checkpointDecodeDocument(documentJSON(t, d), checkpointReadLimits{})
+	journalError(t, err, nil, "unused unaccepted native budget rejected")
+	d.Journal.Reservations[0].Kind = "native"
+	_, err = checkpointDecodeDocument(documentJSON(t, d), checkpointReadLimits{})
+	failure, ok := err.(*checkpointError)
+	journalFailIf(t, !ok || failure.Operation() != "document_native_reservation", "first payload-free reservation accepted or wrong guard", err)
 }

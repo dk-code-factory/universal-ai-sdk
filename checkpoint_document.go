@@ -136,12 +136,13 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 	// omit released allowances and admission times; each observed unfinished
 	// action proves only a minimum of one held slot until its terminal record.
 	allowances := map[string]uint64{}
+	nativeReservations := map[string]bool{}
 	for _, r := range d.Journal.Reservations {
 		allowances[r.ID] = max(uint64(1), r.Terminal.Entries)
+		nativeReservations[r.ID] = r.Kind == "native"
 	}
 	active := map[string]uint64{}
 	var held uint64
-	nativeReservations := map[string]bool{}
 	nativeTasks := map[string]checkpointTaskBinding{}
 	cutLimits := l
 	if options.MaxBytes < uint64(cutLimits.MaxBytes) {
@@ -167,13 +168,15 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 			if err := charge(historyBytes); err != nil {
 				return err
 			}
-			nativeReservations[r.ReservationID] = true
 		}
 		if r.Native != nil && r.Native.Incomplete {
 			return checkpointFailure(errCheckpointInvalid, "native_incomplete", nil)
 		}
 		if err := checkpointValidateNative(r, d.Journal.Records[:recordIndex], content, cutLimits, options.MaxRecordHistory); err != nil {
 			return err
+		}
+		if (r.Native != nil) != nativeReservations[r.ReservationID] {
+			return checkpointFailure(errCheckpointInvalid, "document_native_reservation", nil)
 		}
 		next, err := checkpointJournalNext(position, r.Mutation)
 		if err != nil {
@@ -302,9 +305,6 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 	var validationReserved, finalHeld uint64
 	seen := map[string]bool{}
 	for i, r := range d.Journal.Reservations {
-		if nativeReservations[r.ID] && r.Kind != "native" {
-			return checkpointFailure(errCheckpointInvalid, "document_native_reservation", nil)
-		}
 		if !checkpointRecordLabel(r.ID) || !checkpointRecordLabel(r.Kind) || seen[r.ID] || i > 0 && d.Journal.Reservations[i-1].ID >= r.ID || r.Cancelled || r.Consumed != consumed[r.ID] || !r.Accepted && r.Consumed != (checkpointJournalBudget{}) || r.Consumed.Entries == 0 && (r.Normal.Entries == 0 || r.Normal.Bytes == 0) {
 			return checkpointFailure(errCheckpointInvalid, "document_reservation", nil)
 		}
