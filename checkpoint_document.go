@@ -262,7 +262,7 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 	var validationReserved, finalHeld uint64
 	seen := map[string]bool{}
 	for i, r := range d.Journal.Reservations {
-		if !checkpointRecordLabel(r.ID) || !checkpointRecordLabel(r.Kind) || seen[r.ID] || i > 0 && d.Journal.Reservations[i-1].ID >= r.ID || r.Cancelled || r.Consumed != consumed[r.ID] || !r.Accepted && (r.Consumed != (checkpointJournalBudget{}) || r.Normal.Entries == 0 || r.Normal.Bytes == 0) {
+		if !checkpointRecordLabel(r.ID) || !checkpointRecordLabel(r.Kind) || seen[r.ID] || i > 0 && d.Journal.Reservations[i-1].ID >= r.ID || r.Cancelled || r.Consumed != consumed[r.ID] || !r.Accepted && r.Consumed != (checkpointJournalBudget{}) || r.Consumed.Entries == 0 && (r.Normal.Entries == 0 || r.Normal.Bytes == 0) {
 			return checkpointFailure(errCheckpointInvalid, "document_reservation", nil)
 		}
 		seen[r.ID] = true

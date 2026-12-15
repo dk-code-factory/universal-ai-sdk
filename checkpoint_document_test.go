@@ -366,25 +366,26 @@ func TestCheckpointDocumentRealJournalSnapshots(t *testing.T) {
 		t.Fatal("decoded ownership", err)
 	}
 	normal := d.Journal.Reservations[0].Normal
-	d.Journal.Reservations[0].Normal = checkpointJournalBudget{}
-	d.Journal.Reserved = checkpointBudgetSubtract(d.Journal.Reserved, normal)
+	d.Journal.Reservations[0].Normal, d.Journal.Reserved = checkpointJournalBudget{}, checkpointBudgetSubtract(d.Journal.Reserved, normal)
 	if _, err := checkpointDecodeDocument(documentJSON(t, d), checkpointReadLimits{}); err != nil {
 		t.Fatal("accepted spent normal budget", err)
 	}
 	d.Journal.Reservations[0].Normal = normal
 	d.Journal.Reserved, _ = checkpointBudgetAdd(d.Journal.Reserved, normal)
-	for _, missing := range []checkpointJournalBudget{{Entries: d.Journal.Reservations[1].Normal.Entries}, {Bytes: d.Journal.Reservations[1].Normal.Bytes}} {
-		normal := d.Journal.Reservations[1].Normal
+	normal, reserved := d.Journal.Reservations[1].Normal, d.Journal.Reserved
+	for _, missing := range []checkpointJournalBudget{{Entries: normal.Entries}, {Bytes: normal.Bytes}} {
 		d.Journal.Reservations[1].Normal = checkpointBudgetSubtract(normal, missing)
-		d.Journal.Reserved = checkpointBudgetSubtract(d.Journal.Reserved, missing)
-		_, err := checkpointDecodeDocument(documentJSON(t, d), checkpointReadLimits{})
-		var failure *checkpointError
-		if !errors.As(err, &failure) || failure.Operation() != "document_reservation" {
-			t.Errorf("provisional normal budget accepted or wrong rejection: %v", err)
+		d.Journal.Reserved = checkpointBudgetSubtract(reserved, missing)
+		for _, accepted := range []bool{true, false} {
+			d.Journal.Reservations[1].Accepted = accepted
+			_, err := checkpointDecodeDocument(documentJSON(t, d), checkpointReadLimits{})
+			var failure *checkpointError
+			if !errors.As(err, &failure) || failure.Operation() != "document_reservation" {
+				t.Errorf("unused normal budget accepted or wrong rejection (accepted=%t): %v", accepted, err)
+			}
 		}
-		d.Journal.Reservations[1].Normal = normal
-		d.Journal.Reserved, _ = checkpointBudgetAdd(d.Journal.Reserved, missing)
 	}
+	d.Journal.Reservations[1].Normal, d.Journal.Reserved = normal, reserved
 	d.Journal.Reservations[1].TerminalValidation--
 	if err := checkpointValidateDocument(d, checkpointReadLimits{}); err == nil {
 		t.Fatal("terminal validation protection missing")
