@@ -202,6 +202,7 @@ func (h *Collaboration) advanceDeliveryLocked() {
 				h.deliveryActive--
 			}
 			h.active--
+			h.checkpointWorkLocked(w, "", false, true, "", nil)
 			w.delivery.Phase, w.delivery.Settled = "settled", true
 			h.retireLimitWorkLocked(w)
 			if w.stopWake != nil {
@@ -237,6 +238,10 @@ func (h *Collaboration) activateDeliveryLocked(w *collaborationWork, token bool)
 		// Canceled before activation: complete the original recovery path without a
 		// token or fictional native acceptance. Outcome writers remain sole owners.
 		w.delivery.Phase = "cancelling"
+	}
+	h.checkpointWorkLocked(w, "", w.context.Err() != nil, false, "", nil)
+	if h.checkpointOwners != nil && h.checkpointOwners.failed {
+		h.stopLocked(h.err)
 	}
 	if w.assigned != nil {
 		for _, a := range w.assigned.assignments {

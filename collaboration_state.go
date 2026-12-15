@@ -275,6 +275,19 @@ func (h *Collaboration) coordinatorCommitLocked(r *coordinatorRecord, d Coordina
 			return ErrReviewRevise
 		}
 	}
+	newLeases := make(map[string]*collaborationLease)
+	for i, effect := range d.Effects.Membership {
+		if !effect.Detach {
+			life, cancel := context.WithCancel(effect.Agent.c.ctx)
+			newLeases[effect.Participant] = &collaborationLease{agent: effect.Agent, stop: make(chan struct{}), handle: h, context: life, cancel: cancel, revision: h.membershipRevision + uint64(i) + 1}
+		}
+	}
+	if err := h.checkpointMembershipBatchLocked(d.Effects.Membership, newLeases); err != nil {
+		for _, lease := range newLeases {
+			lease.cancel()
+		}
+		return err
+	}
 	// All potential failures precede this point. No outside callback participates
 	// in the commit, and native intent goroutines cannot run until h.mu is released.
 	h.applyWorkEffectsLocked(workPlan)
@@ -296,12 +309,11 @@ func (h *Collaboration) coordinatorCommitLocked(r *coordinatorRecord, d Coordina
 			delete(h.leases, m.Participant)
 		} else {
 			target := m.Agent.c
-			life, cancel := context.WithCancel(target.ctx)
-			lease := &collaborationLease{agent: m.Agent, stop: make(chan struct{}), handle: h, context: life, cancel: cancel, revision: h.membershipRevision}
+			lease := newLeases[m.Participant]
 			target.lease, target.membership = h, lease
 			state := target.collaborationTools
 			state.grantRevision++
-			state.grantContext, state.grantCancel = context.WithCancel(life)
+			state.grantContext, state.grantCancel = context.WithCancel(lease.context)
 			h.leases[m.Participant] = lease
 			go h.watchCollaborationLease(m.Participant, lease)
 		}

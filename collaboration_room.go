@@ -160,6 +160,9 @@ func (h *Collaboration) initRoom() error {
 // Only intake changes. Already admitted protocol operations still use their
 // exact work, lease, grants, role epochs, deadlines and terminal-state checks.
 func (h *Collaboration) sealIntakeLocked(reason string) {
+	if h.accepting {
+		h.checkpointLifecycleLocked("sealed", "completed", false, false, nil)
+	}
 	h.accepting = false
 	if h.room != nil && h.room.reason == "" {
 		h.room.reason = reason

@@ -196,7 +196,8 @@ type collaborationWork struct {
 // Existing Backend implementations must honor cancellation; user callbacks must
 // return, as with ordinary Agent.Close. Coordination holds no native slots.
 type Collaboration struct {
-	journal *checkpointJournal
+	journal          *checkpointJournal
+	checkpointOwners *checkpointRuntimeOwners
 
 	prepared          bool
 	stopPreparation   func() bool
@@ -487,9 +488,13 @@ func (h *Collaboration) Attach(participant string, agent *Agent) error {
 	if h.membershipRevision == ^uint64(0) || c.collaborationTools.grantRevision == ^uint64(0) {
 		return ErrWorkLimit
 	}
-	h.membershipRevision++
 	life, cancel := context.WithCancel(c.ctx)
-	lease := &collaborationLease{agent: agent, stop: make(chan struct{}), handle: h, context: life, cancel: cancel, revision: h.membershipRevision}
+	lease := &collaborationLease{agent: agent, stop: make(chan struct{}), handle: h, context: life, cancel: cancel, revision: h.membershipRevision + 1}
+	if err := h.checkpointAttachLocked(participant, "participant", lease, h.membershipRevision+1, c.collaborationTools.grantRevision+1); err != nil {
+		cancel()
+		return err
+	}
+	h.membershipRevision++
 	c.lease, c.membership = h, lease
 	state := c.collaborationTools
 	state.grantRevision++
@@ -538,6 +543,11 @@ func (h *Collaboration) releaseLocked(participant string) {
 	if lease == nil {
 		return
 	}
+	revision := h.membershipRevision
+	if revision != ^uint64(0) {
+		revision++
+	}
+	h.checkpointReleaseLocked(lease, revision)
 	h.invalidateLimitLeaseLocked(lease)
 	h.liveness.retireLeaseLocked(lease)
 	c := lease.agent.c
@@ -617,6 +627,9 @@ func (h *Collaboration) stopLocked(err error) {
 	}
 	h.retireAllLimitsLocked()
 	h.supervisorStopLocked()
+	if !h.stopping {
+		h.checkpointLifecycleLocked("closed", checkpointStopReason(err), true, false, err)
+	}
 	h.stopping = true
 	h.liveness.stopLocked("closed")
 	h.peerStopLocked()
@@ -670,6 +683,11 @@ func (h *Collaboration) finishLocked() {
 	}
 	h.supervisorReleaseLocked()
 	h.stopLimitTimerLocked()
+	reason := "completed"
+	if h.stopping {
+		reason = checkpointStopReason(h.err)
+	}
+	h.checkpointLifecycleLocked("closed", reason, h.stopping, true, h.err)
 	h.finished = true
 	if h.ownership != nil {
 		h.ownership.cancel()
@@ -725,6 +743,9 @@ func (h *Collaboration) loop(ctx context.Context) {
 	}
 	for {
 		h.mu.Lock()
+		if h.checkpointOwners != nil && h.checkpointOwners.failed && !h.stopping {
+			h.stopLocked(h.err)
+		}
 		for _, w := range h.work {
 			if w.assigned != nil {
 				h.pipelineTerminalLocked(w)
@@ -834,6 +855,7 @@ func (h *Collaboration) loop(ctx context.Context) {
 					h.assignedCancelLocked(w, context.Canceled)
 				}
 				if w.row.Outcome == nil {
+					h.checkpointWorkLocked(w, "", true, false, "", nil)
 					w.cancel()
 				}
 				if w.routeCancel != nil {
@@ -935,6 +957,14 @@ func (h *Collaboration) admit(proposal Work) {
 				w.routeCancel()
 			}
 			receipt.Err = err
+		} else if err := h.checkpointAdmitLocked(w, int64(timeout), CoordinatorRevision{}); err != nil {
+			h.rollbackRoomLivenessLocked(w)
+			h.rollbackWorkLimitsLocked(w)
+			cancel()
+			if w.routeCancel != nil {
+				w.routeCancel()
+			}
+			receipt.Err = err
 		} else {
 			h.publishAdmissionDependenciesLocked(graph)
 			h.work = append(h.work, w)
@@ -993,6 +1023,14 @@ func (h *Collaboration) execute(ctx context.Context, w *collaborationWork, lease
 		terminal.Outcome.Err = errors.Join(terminal.Outcome.Err, w.limitErr)
 		terminal.State = "cancelled"
 	}
+	cause := terminal.Outcome.Err
+	if ctx.Err() != nil {
+		cause = ctx.Err()
+	}
+	if w.limitErr != nil {
+		cause = w.limitErr
+	}
+	h.checkpointWorkLocked(w, terminal.State, ctx.Err() != nil, false, "pending", cause)
 	w.row.State = terminal.State
 	stored := copyWorkOutcome(terminal)
 	w.row.Outcome = &stored
@@ -1003,7 +1041,9 @@ func (h *Collaboration) execute(ctx context.Context, w *collaborationWork, lease
 	}
 	select {
 	case h.outcomes <- copyWorkOutcome(terminal):
+		h.checkpointWorkLocked(w, "", false, false, "published", nil)
 	default:
+		h.checkpointWorkLocked(w, "", false, false, "overflow", nil)
 		h.stopLocked(ErrCollaborationOverflow)
 	}
 	h.signal()

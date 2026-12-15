@@ -340,6 +340,11 @@ type checkpointJournalTransaction struct {
 // fallible check completes here. The caller must commit or abort synchronously;
 // no callback, SDK reentry, native execution or host wait belongs in this span.
 func (j *checkpointJournal) transaction(stage *checkpointJournalStage) (*checkpointJournalTransaction, error) {
+	return j.transactionClaim(stage, false)
+}
+
+// Claim provisional admission only after every fallible transaction check.
+func (j *checkpointJournal) transactionClaim(stage *checkpointJournalStage, claim bool) (*checkpointJournalTransaction, error) {
 	j.mu.Lock()
 	fail := func(kind error, operation string) (*checkpointJournalTransaction, error) {
 		j.mu.Unlock()
@@ -349,7 +354,7 @@ func (j *checkpointJournal) transaction(stage *checkpointJournalStage) (*checkpo
 		return fail(errCheckpointConflict, "journal_append")
 	}
 	r, exists := j.reservations[stage.record.ReservationID]
-	if !exists || !r.Accepted {
+	if !exists || !r.Accepted && !claim {
 		return fail(errCheckpointConflict, "journal_acceptance")
 	}
 	remaining, validationReserved := r.Normal, j.snapshot.ValidationReserved
@@ -362,6 +367,7 @@ func (j *checkpointJournal) transaction(stage *checkpointJournalStage) (*checkpo
 	if !checkpointBudgetFits(stage.cost, remaining) || uint64(len(j.history)) > j.snapshot.Options.MaxHistory-stage.cost.History || !checkpointJournalHistoryFits(stage.rows, terminalHistory, j.snapshot.Options.MaxRecordHistory) || stage.validation > j.snapshot.Options.MaxValidationBytes-j.snapshot.ValidationUsed-validationReserved {
 		return fail(errCheckpointLimit, "journal_append_capacity")
 	}
+	r.Accepted = true
 	return &checkpointJournalTransaction{j, stage, r, validationReserved}, nil
 }
 

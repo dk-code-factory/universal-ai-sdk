@@ -1,0 +1,326 @@
+package agents
+
+import (
+	"context"
+	"encoding/json"
+	"maps"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+// h.mu owns these original records and reservation identities. Journal producerMu
+// serializes their cuts with native owners; no callback executes in either span.
+type checkpointStateOwner struct {
+	reservation string
+	row         checkpointStateRecord
+}
+type checkpointRuntimeOwners struct {
+	failed    bool
+	lifecycle string
+	members   map[*collaborationLease]checkpointStateOwner
+	works     map[*collaborationWork]checkpointStateOwner
+}
+
+func (h *Collaboration) checkpointReserve(kind string, normal, terminal, history uint64) (string, error) {
+	j := h.journal
+	b := j.snapshot.Options.MaxRecordBytes
+	return j.reserve(kind, checkpointJournalBudget{Entries: normal, Bytes: normal * b, History: normal * history}, checkpointJournalBudget{Entries: terminal, Bytes: terminal * b, History: terminal * history})
+}
+
+// checkpointCommitLocked preflights the entire original mutation before accepting
+// its provisional reservation. A failure leaves it cancellable without history.
+func (h *Collaboration) checkpointCommitLocked(id, kind string, terminal, claim bool, rows ...checkpointStateRecord) error {
+	j := h.journal
+	j.producerMu.Lock()
+	defer j.producerMu.Unlock()
+	j.mu.Lock()
+	position := j.snapshot.Position
+	before := append([]checkpointStateRecord(nil), j.rows...)
+	j.mu.Unlock()
+	changes := []checkpointJournalChange{}
+	for _, row := range rows {
+		row.Version = 1
+		var old *checkpointStateRecord
+		if i := slices.IndexFunc(before, func(v checkpointStateRecord) bool { return v.Kind == row.Kind && v.ID == row.ID }); i >= 0 {
+			old = &before[i]
+			row.Version = old.Version
+		}
+		if old != nil && reflect.DeepEqual(*old, row) {
+			continue
+		}
+		if old != nil {
+			row.Version++
+		}
+		copy := row
+		changes = append(changes, checkpointJournalChange{Before: old, After: &copy})
+	}
+	if len(changes) == 0 {
+		return nil
+	}
+	name := newID()
+	record := checkpointJournalRecord{ID: name, TransactionID: name, Owner: "collaboration", Kind: kind, Mutation: "logical", Disposition: "applied", Terminal: terminal, Before: position, Changes: changes, Error: checkpointSafeError{Category: "none"}}
+	stage, err := j.stage(id, record)
+	if err != nil {
+		return err
+	}
+	tx, err := j.transactionClaim(stage, claim)
+	if err != nil {
+		return err
+	}
+	tx.commit()
+	return nil
+}
+
+// The controller lock is held by both original attachment paths.
+func (h *Collaboration) checkpointAttachLocked(alias, role string, lease *collaborationLease, membership, grant uint64) error {
+	if h.journal == nil {
+		return nil
+	}
+	c := lease.agent.c
+	v := checkpointParticipantRecord{Role: role, Ancestry: "external", CatalogVersion: 1, Participant: alias, AgentID: c.id, SourceAgentID: c.lineage.SourceAgentID, RootAgentID: c.lineage.RootAgentID, Depth: uint64(c.lineage.Depth), MembershipRevision: membership, LeaseRevision: lease.revision, GrantRevision: grant, Current: true}
+	if c.collaborationTools != nil && c.collaborationTools.catalog != nil {
+		v.Operations = append([]string(nil), c.collaborationTools.catalog.order...)
+	}
+	row := checkpointStateRecord{Kind: "participant", ID: c.id, Participant: &v}
+	if err := h.checkpointLifetimeFits(row); err != nil {
+		return err
+	}
+	id, err := h.checkpointReserve("membership", 1, 1, 1)
+	if err != nil {
+		return err
+	}
+	err = h.checkpointCommitLocked(id, "membership", false, true, row)
+	if err != nil {
+		_ = h.journal.cancel(id)
+		return err
+	}
+	h.checkpointOwners.members[lease] = checkpointStateOwner{id, row}
+	return nil
+}
+func (h *Collaboration) checkpointReleaseLocked(lease *collaborationLease, revision uint64) {
+	if h.journal == nil {
+		return
+	}
+	owner, ok := h.checkpointOwners.members[lease]
+	if !ok {
+		return
+	}
+	v := *owner.row.Participant
+	v.Current, v.Retired, v.MembershipRevision = false, true, revision
+	owner.row.Participant = &v
+	if err := h.checkpointCommitLocked(owner.reservation, "membership", true, false, owner.row); err != nil {
+		h.checkpointFailLocked(err)
+	}
+	delete(h.checkpointOwners.members, lease)
+}
+
+// The coordinator owns h.mu and its complete controller read set. Preflight
+// every membership effect on detached journal containers before publishing any.
+func (h *Collaboration) checkpointMembershipBatchLocked(effects []CoordinatorMembership, leases map[string]*collaborationLease) error {
+	if h.journal == nil || len(effects) == 0 {
+		return nil
+	}
+	j := h.journal
+	j.producerMu.Lock()
+	defer j.producerMu.Unlock()
+	j.mu.Lock()
+	copy := &checkpointJournal{snapshot: j.snapshot, rows: slices.Clone(j.rows), reservations: maps.Clone(j.reservations), ids: maps.Clone(j.ids), history: maps.Clone(j.history), next: j.next, terminalHistory: j.terminalHistory}
+	copy.snapshot.Records = slices.Clone(j.snapshot.Records)
+	j.mu.Unlock()
+	shadow := &Collaboration{journal: copy, checkpointOwners: &checkpointRuntimeOwners{members: maps.Clone(h.checkpointOwners.members)}}
+	for i, effect := range effects {
+		if effect.Detach {
+			shadow.checkpointReleaseLocked(h.leases[effect.Participant], h.membershipRevision+uint64(i)+1)
+			if shadow.err != nil {
+				return shadow.err
+			}
+		} else {
+			lease := leases[effect.Participant]
+			if err := shadow.checkpointAttachLocked(effect.Participant, "participant", lease, lease.revision, lease.agent.c.collaborationTools.grantRevision+1); err != nil {
+				return err
+			}
+		}
+	}
+	j.mu.Lock()
+	j.snapshot, j.rows, j.reservations, j.ids, j.history, j.next, j.terminalHistory = copy.snapshot, copy.rows, copy.reservations, copy.ids, copy.history, copy.next, copy.terminalHistory
+	j.mu.Unlock()
+	h.checkpointOwners.members = shadow.checkpointOwners.members
+	return nil
+}
+
+// Admission must fit a complete later before/after update, including the
+// longest bounded error fields and counter encodings, not just its first row.
+func (h *Collaboration) checkpointLifetimeFits(row checkpointStateRecord) error {
+	if row.Work != nil {
+		v := *row.Work
+		v.OwnerRevision, v.ActivationSequence, v.TerminalRevision = ^uint64(0), ^uint64(0), ^uint64(0)
+		v.State, v.Publication, v.TerminalID = "completed", "not_ready", newID()
+		v.Error = checkpointSafeError{Category: strings.Repeat("x", 256), Cancellation: "cancelled", Infrastructure: "collaboration_limit"}
+		row.Work = &v
+	} else {
+		v := *row.Participant
+		v.MembershipRevision, v.Current, v.Retired = ^uint64(0), false, false
+		row.Participant = &v
+	}
+	row.Version = ^uint64(0)
+	position := checkpointPosition{^uint64(0), ^uint64(0), ^uint64(0)}
+	id := newID()
+	r := checkpointJournalRecord{ID: id, TransactionID: id, ReservationID: "reservation-18446744073709551615", Owner: "collaboration", Kind: "membership", Mutation: "logical", Disposition: "applied", Before: position, After: position, Sequence: ^uint64(0), Changes: []checkpointJournalChange{{Before: &row, After: &row}}, Error: checkpointSafeError{Category: "none"}}
+	limit := h.journal.snapshot.Options.MaxRecordBytes
+	if _, err := checkpointCopyData(r, limit); err != nil {
+		return err
+	}
+	raw, err := json.Marshal(r)
+	if err != nil || uint64(len(raw)) > limit {
+		return checkpointFailure(errCheckpointLimit, "work_update_bytes", nil)
+	}
+	return nil
+}
+
+// Admission projects the already created original deadline, before work becomes
+// visible or any native intent can be enqueued. No future membership is inferred.
+func (h *Collaboration) checkpointAdmitLocked(w *collaborationWork, timeout int64, roomRevision CoordinatorRevision) error {
+	if h.journal == nil {
+		return nil
+	}
+	deadline, _ := w.context.Deadline()
+	if !w.limitDeadline.IsZero() {
+		deadline = w.limitDeadline
+	}
+	stamp, err := checkpointTime(deadline)
+	if err != nil {
+		return err
+	}
+	goal, err := checkpointProjectText(h.journal.snapshot.Options.Content, "work_messages", w.row.Goal, nil, true, true)
+	if err != nil {
+		return err
+	}
+	v := checkpointWorkRecord{OwnerRevision: 1, WorkID: w.row.WorkID, Mode: "legacy", State: "pending", AdmissionSequence: h.deliverySequence + 1, AdmissionRevision: 1, Deadline: stamp, TimeoutNanoseconds: timeout, Publication: "not_ready", Goal: goal, Error: checkpointSafeError{Category: "none"}}
+	var assignments []*assignedAssignment
+	if w.assigned != nil {
+		v.Mode = "assigned"
+		v.OwnerRevision = w.assigned.row.Revision
+		v.RoomRevision = checkpointProjectRevision(roomRevision)
+		assignments = w.assigned.assignments
+	}
+	if w.pipeline != nil {
+		v.Mode = "pipeline"
+	}
+	if w.legacyOwner != nil {
+		assignments = append(assignments, w.legacyOwner)
+	}
+	if h.limits != nil {
+		r := h.limits.works[w.row.WorkID]
+		if r != nil {
+			v.MaxNativeAttempts = uint64(r.row.Effective.MaxNativeAttempts)
+			v.MaxRepairsPerRoot = uint64(r.row.Effective.MaxRepairsPerRoot)
+		}
+	}
+	row := checkpointStateRecord{Kind: "work", ID: w.row.WorkID, Work: &v}
+	if err := h.checkpointLifetimeFits(row); err != nil {
+		return err
+	}
+	rows := []checkpointStateRecord{row}
+	for _, a := range assignments {
+		snapshot := a.row
+		snapshot.Unowned = a.lease == nil
+		projected, e := checkpointProjectAssignment(h.journal.snapshot.Options.Content, w.row.WorkID, snapshot, a.content)
+		if e != nil {
+			return e
+		}
+		rows = append(rows, checkpointStateRecord{Kind: "assignment", ID: a.row.AssignmentID + "-" + strconv.FormatUint(a.row.Epoch, 10), Assignment: &projected})
+	}
+	id, err := h.checkpointReserve("work", 5, 1, uint64(len(rows)))
+	if err != nil {
+		return err
+	}
+	err = h.checkpointCommitLocked(id, "work", false, true, rows...)
+	if err != nil {
+		_ = h.journal.cancel(id)
+		return err
+	}
+	h.checkpointOwners.works[w] = checkpointStateOwner{id, row}
+	return nil
+}
+
+// Terminal semantic identity and its original safe error freeze at the first
+// terminal owner transition. Only physical settlement/publication can follow.
+func (h *Collaboration) checkpointWorkLocked(w *collaborationWork, state string, cancelled, settled bool, publication string, cause error) {
+	if h.journal == nil {
+		return
+	}
+	owner, ok := h.checkpointOwners.works[w]
+	if !ok {
+		return
+	}
+	v := *owner.row.Work
+	terminal := checkpointOneOf(v.State, "completed", "failed", "cancelled")
+	if !terminal {
+		if state != "" {
+			v.State = state
+		}
+		v.CancellationRequested = cancelled
+		if w.assigned != nil {
+			v.OwnerRevision = w.assigned.row.Revision
+			if state != "" && state != string(w.assigned.row.Status) && v.OwnerRevision != ^uint64(0) {
+				v.OwnerRevision++
+			}
+		}
+		if checkpointOneOf(v.State, "completed", "failed", "cancelled") {
+			v.TerminalID = newID()
+			v.TerminalRevision = v.OwnerRevision
+			v.Error = checkpointClassifyError(cause)
+		}
+	}
+	if w.delivery.ActivationSequence != 0 && !terminal {
+		v.ActivationSequence = w.delivery.ActivationSequence
+	}
+	v.Settled = v.Settled || settled
+	if publication != "" {
+		v.Publication = publication
+	}
+	owner.row.Work = &v
+	h.checkpointOwners.works[w] = owner
+	if err := h.checkpointCommitLocked(owner.reservation, "work", settled, false, owner.row); err != nil {
+		h.checkpointFailLocked(err)
+		return
+	}
+}
+func (h *Collaboration) checkpointFailLocked(err error) {
+	// Cleanup must continue even when journal bounds are exhausted. This is a
+	// lifecycle failure, never evidence of complete or durably captured ownership.
+	if h.err == nil {
+		h.err = err
+	}
+	h.checkpointOwners.failed = true
+	h.accepting = false
+	h.signal()
+}
+func (h *Collaboration) checkpointLifecycleLocked(intake, reason string, stopping, done bool, cause error) {
+	if h.journal == nil {
+		return
+	}
+	v := checkpointLifecycleRecord{Intake: intake, Reason: reason, Stopping: stopping, Done: done, Error: checkpointClassifyError(cause)}
+	if err := h.checkpointCommitLocked(h.checkpointOwners.lifecycle, "lifecycle", done, false, checkpointStateRecord{Kind: "lifecycle", ID: "lifecycle", Lifecycle: &v}); err != nil {
+		h.checkpointFailLocked(err)
+	}
+}
+func checkpointStopReason(err error) string {
+	switch err {
+	case nil:
+		return "host"
+	case context.Canceled:
+		return "cancelled"
+	case context.DeadlineExceeded:
+		return "deadline"
+	case ErrCollaborationOverflow:
+		return "overflow"
+	case ErrClosed:
+		return "closed"
+	case ErrWorkLimit:
+		return "limit"
+	}
+	return "failed"
+}

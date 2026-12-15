@@ -21,6 +21,10 @@ type coordinatorFixture struct {
 
 func newCoordinatorFixture(t *testing.T, prebound bool, adjust func(*CoordinatorOptions), factories ...func(chan<- collaborationToolSession) Backend) *coordinatorFixture {
 	t.Helper()
+	return coordinatorJournalFixture(t, prebound, adjust, nil, factories...)
+}
+func coordinatorJournalFixture(t *testing.T, prebound bool, adjust func(*CoordinatorOptions), journal *CheckpointJournalOptions, factories ...func(chan<- collaborationToolSession) Backend) *coordinatorFixture {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	f := &coordinatorFixture{peerFixture: &peerFixture{work: make(chan Work, 16), control: make(chan CollaborationControl, 16), sessions: make(chan collaborationToolSession, 32), cancel: cancel}, decisions: make(chan CoordinatorDecision, 32)}
 	co := CoordinatorOptions{Decisions: f.decisions, Timeout: 5 * time.Second}
@@ -28,7 +32,7 @@ func newCoordinatorFixture(t *testing.T, prebound bool, adjust func(*Coordinator
 		adjust(&co)
 	}
 	var err error
-	f.h, err = NewCollaboration(ctx, CollaborationOptions{Work: f.work, Control: f.control, EventCapacity: 2048, OutcomeCapacity: 64, WorkTimeout: 12 * time.Second, Peers: &PeerOptions{Timeout: 10 * time.Second, ReceiptCapacity: 256}, Coordinator: &co})
+	f.h, err = newCollaboration(ctx, collaborationOptions{Journal: journal, CollaborationOptions: CollaborationOptions{Work: f.work, Control: f.control, EventCapacity: 2048, OutcomeCapacity: 64, WorkTimeout: 12 * time.Second, Peers: &PeerOptions{Timeout: 10 * time.Second, ReceiptCapacity: 256}, Coordinator: &co}})
 	if err != nil {
 		cancel()
 		t.Fatal(err)
@@ -592,7 +596,7 @@ func TestCoordinatorRepairToolBoundaryLimitsAndTimeout(t *testing.T) {
 func TestCoordinatorStateAttachAndAtomicInvalidMembership(t *testing.T) {
 	t.Parallel()
 
-	f := newCoordinatorFixture(t, false, nil)
+	f := coordinatorJournalFixture(t, false, nil, &CheckpointJournalOptions{})
 	s := f.start(t, "members", "a")
 	extra, err := f.team.Start(context.Background(), "a")
 	if err != nil {
@@ -616,6 +620,10 @@ func TestCoordinatorStateAttachAndAtomicInvalidMembership(t *testing.T) {
 	if len(f.h.Snapshot().Participants) != 4 {
 		t.Fatal("host prepared attachment lost")
 	}
+	f.h.mu.Lock()
+	_, recorded := f.h.checkpointOwners.members[f.h.leases["d"]]
+	f.h.mu.Unlock()
+	journalFailIf(t, !recorded, "coordinator attachment lost original owner")
 	if _, err = coordinateCall(t, s, map[string]any{"action": "state", "key": "bad-member", "effects": proposed}); err != nil {
 		t.Fatal(err)
 	}
@@ -628,10 +636,58 @@ func TestCoordinatorStateAttachAndAtomicInvalidMembership(t *testing.T) {
 		t.Fatal(r)
 	}
 	assertCoordinatorUnchanged(t, before, f.h.Snapshot())
+	// A later journal reservation failure must undo even an earlier staged detach.
+	extra2, err := f.team.Start(context.Background(), "a")
+	journalError(t, err, nil)
+	f.agents = append(f.agents, extra2)
+	journalError(t, f.bridge.Bind(f.h, "e", extra2), nil)
+	_, err = coordinateCall(t, s, map[string]any{"action": "state", "key": "late-member", "effects": proposed})
+	journalError(t, err, nil)
+	req = collabReceive(t, f.h.CoordinatorRequests())
+	d = coordinatorDecisionFor(req, "late-failure", "update")
+	d.Effects.Membership = []CoordinatorMembership{{Participant: "b", Detach: true}, {Participant: "e", Agent: extra2}}
+	f.h.journal.mu.Lock()
+	limit := f.h.journal.snapshot.Options.MaxReservations
+	f.h.journal.snapshot.Options.MaxReservations = uint64(len(f.h.journal.reservations))
+	f.h.journal.mu.Unlock()
+	journalBefore, _, _ := runtimeJournalState(t, f.h)
+	before = f.h.Snapshot()
+	f.decisions <- d
+	r := coordinatorResultFor(t, f.h, d.ID)
+	journalAfter, _, _ := runtimeJournalState(t, f.h)
+	f.h.journal.mu.Lock()
+	f.h.journal.snapshot.Options.MaxReservations = limit
+	f.h.journal.mu.Unlock()
+	journalFailIf(t, r.Applied || !errors.Is(r.Err, ErrCheckpointLimit), "late membership failure accepted", r)
+	journalFailIf(t, !reflect.DeepEqual(journalBefore, journalAfter), "failed batch published journal state")
+	assertCoordinatorUnchanged(t, before, f.h.Snapshot())
+	f.work <- Work{ID: "attached", Assignee: "d", Goal: "attached work"}
+	journalFailIf(t, !collabReceive(t, f.h.Admissions()).Admitted, "coordinator member could not admit work")
+	f.control <- CollaborationControl{CancelWorkID: "attached"}
+	collabReceive(t, f.h.Outcomes())
+	collabEventually(t, func() bool { f.h.mu.Lock(); defer f.h.mu.Unlock(); return f.h.workSettledLocked(f.h.byID["attached"]) })
+	_, err = coordinateCall(t, s, map[string]any{"action": "state", "key": "detach-member", "effects": proposed})
+	journalError(t, err, nil)
+	req = collabReceive(t, f.h.CoordinatorRequests())
+	d = coordinatorDecisionFor(req, "detach", "update")
+	d.Effects.Membership = []CoordinatorMembership{{Participant: "d", Detach: true}}
+	d.Effects.Groups = []CoordinatorGroup{{Name: "attached"}}
+	f.decisions <- d
+	detached := coordinatorResultFor(t, f.h, d.ID)
+	journalFailIf(t, !detached.Applied, "coordinator detach rejected", detached)
 	// A model cannot supply an attachment capability through a nested field.
 	if _, err = coordinateCall(t, s, map[string]any{"action": "state", "key": "forged-member", "effects": map[string]any{"membership": []any{map[string]any{"participant": "x", "detach": false, "Agent": map[string]any{}}}}}); err == nil {
 		t.Fatal("forged attachment accepted")
 	}
+	finishPeerSession(s)
+	collabReceive(t, f.h.Outcomes())
+	close(f.work)
+	journalError(t, f.h.Stop(), nil)
+	collabDone(t, f.h.Done())
+	final, _, _ := runtimeJournalState(t, f.h)
+	journalFailIf(t, final.Reserved != (checkpointJournalBudget{}) || final.ValidationReserved != 0, "coordinator membership retained reservations")
+	_, err = checkpointDecodeDocument(documentJSON(t, nativeDocument(t, f.h)), checkpointReadLimits{})
+	journalError(t, err, nil)
 }
 func TestCoordinatorHostGrantDenialAndSourceRevocation(t *testing.T) {
 	t.Parallel()

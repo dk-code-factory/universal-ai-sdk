@@ -139,13 +139,20 @@ func TestCheckpointNativeOwnerPhases(t *testing.T) {
 				d := nativeDocument(t, h)
 				_, err = checkpointDecodeDocument(documentJSON(t, d), checkpointReadLimits{})
 				journalError(t, err, nil, "closed native history rejected")
+				var nativeIndexes []int
+				for i, r := range d.Journal.Records {
+					if r.Native != nil {
+						nativeIndexes = append(nativeIndexes, i)
+					}
+				}
+				firstNative, lastNative := nativeIndexes[0], nativeIndexes[len(nativeIndexes)-1]
 				for name, mutate := range map[string]func(*checkpointStateDocument){
-					"phase": func(d *checkpointStateDocument) { d.Journal.Records[3].Native.Phase = "accounted" },
+					"phase": func(d *checkpointStateDocument) { d.Journal.Records[firstNative].Native.Phase = "accounted" },
 					"identity": func(d *checkpointStateDocument) {
-						d.Journal.Records[3].Native.Physical.AssignmentID, d.Journal.Records[3].Native.Physical.Epoch = "different", 1
+						d.Journal.Records[firstNative].Native.Physical.AssignmentID, d.Journal.Records[firstNative].Native.Physical.Epoch = "different", 1
 					},
 					"future_binding": func(d *checkpointStateDocument) {
-						d.Journal.Records[1], d.Journal.Records[2] = d.Journal.Records[2], d.Journal.Records[1]
+						d.Journal.Records[1], d.Journal.Records[firstNative] = d.Journal.Records[firstNative], d.Journal.Records[1]
 					},
 					"money": func(d *checkpointStateDocument) {
 						for i := range d.Journal.Records {
@@ -154,9 +161,13 @@ func TestCheckpointNativeOwnerPhases(t *testing.T) {
 							}
 						}
 					},
-					"missing_money": func(d *checkpointStateDocument) { d.Journal.Records[len(d.Journal.Records)-2].Native.Money = nil },
+					"missing_money": func(d *checkpointStateDocument) {
+						for _, i := range nativeIndexes {
+							d.Journal.Records[i].Native.Money = nil
+						}
+					},
 					"payload_free": func(d *checkpointStateDocument) {
-						r := &d.Journal.Records[len(d.Journal.Records)-1]
+						r := &d.Journal.Records[lastNative]
 						r.Native, r.Kind = nil, "observation"
 					},
 					"first_payload_free": func(d *checkpointStateDocument) {
@@ -187,7 +198,7 @@ func TestCheckpointNativeOwnerPhases(t *testing.T) {
 							raw = bytes.Replace(raw, []byte(`"intentId":`), []byte(`"secret":0,"intentId":`), 1)
 						}
 						_, err = checkpointDecodeDocument(raw, checkpointReadLimits{})
-						want := map[string]string{"future_binding": "document_native_identity", "unknown_field": "document_decode", "payload_free": "document_native_reservation", "first_payload_free": "document_native_reservation", "non_native_reservation": "document_native_reservation"}[name]
+						want := map[string]string{"identity": "document_native_identity", "future_binding": "document_native_identity", "unknown_field": "document_decode", "payload_free": "document_native_reservation", "first_payload_free": "document_native_reservation", "non_native_reservation": "document_native_reservation"}[name]
 						if want == "" {
 							want = "native_history"
 						}
@@ -200,29 +211,18 @@ func TestCheckpointNativeOwnerPhases(t *testing.T) {
 	}
 }
 
-// Add inert original-prefix owner identities to the runtime fixture. Production
-// native producers never synthesize these rows; the work/membership owners do.
+// Internal decoder conformance uses actual owner rows; public capture stays guarded.
 func nativeDocument(t *testing.T, h *Collaboration) checkpointStateDocument {
 	t.Helper()
 	s, rows, _ := runtimeJournalState(t, h)
-	p := nativeObservations(t, h)[0].Physical
-	participant, work, assignment := checkpointFixture("participant"), checkpointFixture("work"), checkpointFixture("assignment")
-	participant.ID, work.ID, assignment.ID = "native-participant", "native-work", "native-assignment"
-	participant.Participant.Participant, participant.Participant.AgentID = p.Participant, p.AgentID
-	work.Work.WorkID = p.WorkID
-	a := assignment.Assignment
-	a.WorkID, a.AssignmentID, a.Participant, a.AgentID, a.Epoch = p.WorkID, p.AssignmentID, p.Participant, p.AgentID, p.Epoch
-	seed := checkpointJournalRecord{ID: "native-identities", TransactionID: "native-identities", ReservationID: "native-identities", Owner: "work", Kind: "identities", Mutation: "logical", Disposition: "applied", Terminal: true, Changes: []checkpointJournalChange{{After: &participant}, {After: &work}}, Error: checkpointSafeError{Category: "none"}}
-	if p.AssignmentID != "" {
-		seed.Changes = append(seed.Changes, checkpointJournalChange{After: &assignment})
-	}
-	s.Records = append(s.Records[:1], append([]checkpointJournalRecord{seed}, s.Records[1:]...)...)
-	d := checkpointStateDocument{Schema: 1, Identity: checkpointDocumentIdentity{CheckpointID: "checkpoint", StoreID: "store", Generation: 1, JournalFirst: 1}, OriginID: s.OriginID, CollaborationID: h.ID(), Features: checkpointDocumentFeatures(), Content: s.Options.Content, Lifecycle: *rows[2].Lifecycle, Journal: s}
-	nativeDocumentRecount(t, &d)
-	return d
+	return checkpointStateDocument{Schema: 1, Identity: checkpointDocumentIdentity{CheckpointID: "checkpoint", StoreID: "store", Generation: 1, JournalFirst: 1}, OriginID: s.OriginID, CollaborationID: h.ID(), Features: checkpointRoleFeatures(), Position: s.Position, Content: s.Options.Content, Lifecycle: *rows[2].Lifecycle, Records: rows, Journal: s}
 }
 func nativeDocumentRecount(t *testing.T, d *checkpointStateDocument) {
 	t.Helper()
+	kinds := map[string]string{}
+	for _, r := range d.Journal.Reservations {
+		kinds[r.ID] = r.Kind
+	}
 	var pos checkpointPosition
 	for i := range d.Journal.Records {
 		r := &d.Journal.Records[i]
@@ -249,10 +249,7 @@ func nativeDocumentRecount(t *testing.T, d *checkpointStateDocument) {
 	}
 	d.Journal.Reservations = nil
 	for id, cost := range consumed {
-		kind := "native"
-		if id == "native-identities" || id == d.Journal.Records[0].ReservationID {
-			kind = "work"
-		}
+		kind := kinds[id]
 		d.Journal.Reservations = append(d.Journal.Reservations, checkpointJournalReservationRecord{ID: id, Kind: kind, Accepted: true, Consumed: cost})
 	}
 	sort.Slice(d.Journal.Reservations, func(i, j int) bool { return d.Journal.Reservations[i].ID < d.Journal.Reservations[j].ID })
@@ -370,7 +367,7 @@ func TestCheckpointNativeAcceptedBeforeQueuedAndContextWrappers(t *testing.T) {
 }
 
 func TestCheckpointNativeCapacityRejectsBeforeSubmission(t *testing.T) {
-	for name, bounds := range map[string]CheckpointJournalOptions{"entries": {MaxEntries: 10}, "physical": {MaxPhysical: 9}, "history": {MaxHistory: 12, MaxRecordHistory: 10}, "per_record_history": {MaxRecordHistory: 9}, "bytes": {MaxBytes: 128 << 10}, "validation_immediate": {}, "validation_fair": {}} {
+	for name, bounds := range map[string]CheckpointJournalOptions{"entries": {MaxEntries: 21}, "physical": {MaxPhysical: 9}, "history": {MaxHistory: 23, MaxRecordHistory: 10}, "per_record_history": {MaxRecordHistory: 9}, "bytes": {MaxBytes: 1 << 20}, "validation_immediate": {}, "validation_fair": {}} {
 		t.Run(name, func(t *testing.T) {
 			validation := strings.HasPrefix(name, "validation_")
 			entered := make(chan struct{}, 1)

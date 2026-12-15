@@ -207,6 +207,15 @@ func (h *Collaboration) AttachSupervisor(alias string, agent *Agent, options Sup
 		s.rootTurns = maps.Clone(old.rootTurns)
 		s.turns = old.turns
 	}
+	grantRevision := uint64(0)
+	if c.collaborationTools != nil {
+		grantRevision = c.collaborationTools.grantRevision
+	}
+	if err := h.checkpointAttachLocked(alias, "supervisor", lease, h.membershipRevision, grantRevision); err != nil {
+		cancel()
+		stop()
+		return err
+	}
 	// c.membership deliberately remains nil: owned submission needs c.lease,
 	// while privileged participant operations require actual membership.
 	c.lease = h
@@ -259,6 +268,7 @@ func (h *Collaboration) supervisorReleaseLocked() {
 	if s == nil || !s.attached {
 		return
 	}
+	h.checkpointReleaseLocked(s.lease, h.membershipRevision)
 	h.invalidateLimitLeaseLocked(s.lease)
 	c := s.lease.agent.c
 	c.mu.Lock()
