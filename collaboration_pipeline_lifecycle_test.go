@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -120,8 +121,21 @@ func TestPipelineRuntimeOwnershipEpochRequiresReconciliationAndFreshTransform(t 
 func TestPipelineRuntimeLivenessExactStageAndPhysicalPing(t *testing.T) {
 	t.Parallel()
 
+	sourcePolicyRelease := make(chan struct{})
+	var releaseSourcePolicy sync.Once
+	policy := func(ctx context.Context, r PipelineWorkReport, s PipelineWorkSnapshot) (PipelineStatusDecision, error) {
+		if r.Stage != nil && r.Stage.StageID == "source" {
+			select {
+			case <-sourcePolicyRelease:
+			case <-ctx.Done():
+				return PipelineStatusDecision{}, ctx.Err()
+			}
+		}
+		return pipelinePolicy(ctx, r, s)
+	}
 	clock, _ := NewManualCollaborationClock(time.Date(2040, 1, 1, 0, 0, 0, 0, time.UTC))
-	f, input := pipelineFixture(t, pipelineLinearFixture(true), true, pipelinePolicy, func(o *collaborationOptions) { o.WorkLiveness = livenessOptions(clock) })
+	f, input := pipelineFixture(t, pipelineLinearFixture(true), true, policy, func(o *collaborationOptions) { o.WorkLiveness = livenessOptions(clock) })
+	t.Cleanup(func() { releaseSourcePolicy.Do(func() { close(sourcePolicyRelease) }) })
 	pipelineSubmit(t, f, input, "ping")
 	close(input)
 	source := collabReceive(t, f.sessions)
@@ -158,6 +172,9 @@ func TestPipelineRuntimeLivenessExactStageAndPhysicalPing(t *testing.T) {
 	if !strings.Contains(ping.request.Prompt, "explicit") {
 		t.Fatal(ping.request.Prompt)
 	}
+	// The source turn must return to admit its queued ping. Hold its stage
+	// decision until that ping is running so retirement cannot suppress it.
+	releaseSourcePolicy.Do(func() { close(sourcePolicyRelease) })
 	collabEventually(t, func() bool {
 		for _, r := range f.h.Snapshot().WorkLiveness {
 			if r.AssignmentID == sourceID {
