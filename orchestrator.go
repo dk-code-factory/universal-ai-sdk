@@ -51,6 +51,7 @@ type TaskHandle struct {
 }
 
 type message struct {
+	checkpoint *checkpointNativeObserver
 	assignment *assignedAssignment
 
 	correlation       Correlation
@@ -350,6 +351,13 @@ func (c *controller) submitOwned(ctx context.Context, prompt string, blocks []Co
 	// Resolve the private value outside SDK locks: caller contexts may implement Value.
 	guard, _ := ctx.Value(nativeIntentGuardKey{}).(*nativeIntentGuard)
 	assignment, _ := ctx.Value(assignmentContextKey{}).(*assignedAssignment)
+	observer, _ := ctx.Value(checkpointNativeKey{}).(*checkpointNativeObserver)
+	if observer != nil {
+		ctx = context.WithValue(ctx, checkpointNativeKey{}, (*checkpointNativeObserver)(nil))
+		if !observer.matches(owner, c, options.Correlation) {
+			observer = nil
+		}
+	}
 	// Inherited provenance is preserved in ctx but cannot become authority for a
 	// different actual work, collaboration, participant or native instance.
 	if assignment != nil && (owner == nil || assignment.workID != options.Correlation.WorkID || assignment.lease == nil || assignment.lease.handle != owner || assignment.row.Participant != options.Correlation.Participant || assignment.lease.agent.c != c) {
@@ -414,7 +422,7 @@ func (c *controller) submitOwned(ctx context.Context, prompt string, blocks []Co
 		}
 	}
 	id := newID()
-	if err := c.team.work.accept(c.work, id, options.Correlation); err != nil {
+	if err := c.team.work.accept(c.work, id, options.Correlation, observer); err != nil {
 		c.mu.Unlock()
 		return nil, err
 	}
@@ -422,7 +430,7 @@ func (c *controller) submitOwned(ctx context.Context, prompt string, blocks []Co
 	workCtx = context.WithValue(workCtx, collaborationExecutionKey{}, collaborationExecution{assignment: assignment, controller: c, membership: c.membership, taskID: id, correlation: options.Correlation})
 	stop := context.AfterFunc(c.ctx, cancel)
 	h := &TaskHandle{done: make(chan struct{})}
-	m := &message{assignment: assignment, ctx: workCtx, cancel: cancel, stop: stop, prompt: prompt, content: content, id: id, correlation: options.Correlation, accepted: time.Now().UTC(), handle: h, queued: make(chan struct{}), runDone: make(chan struct{}), event: event}
+	m := &message{checkpoint: observer, assignment: assignment, ctx: workCtx, cancel: cancel, stop: stop, prompt: prompt, content: content, id: id, correlation: options.Correlation, accepted: time.Now().UTC(), handle: h, queued: make(chan struct{}), runDone: make(chan struct{}), event: event}
 	if !c.discardHistory {
 		c.handles = append(c.handles, h)
 	}
@@ -435,6 +443,9 @@ func (c *controller) submitOwned(ctx context.Context, prompt string, blocks []Co
 	// Acceptance is already visible to snapshots and shutdown. Keep callbacks
 	// outside SDK locks, and let execution proceed only after publication ends.
 	defer close(m.queued)
+	if err := observer.observe("queued", id, false, nil, nil); err != nil {
+		cancel()
+	}
 	c.emit(m, Event{Type: "task.queued"})
 	return h, nil
 }
@@ -652,12 +663,14 @@ func (c *controller) execute(m *message) {
 	var reservation *spendingReservation
 	limited := len(c.team.work.spending.scopes(c.name)) > 0
 	if runErr == nil {
-		reservation, runErr = c.team.work.acquire(m.ctx, c.work, m.id)
+		reservation, runErr = c.team.work.acquire(m.ctx, c.work, m.id, m.checkpoint)
 		ran = runErr == nil
 	}
 	if ran {
 		func() {
-			defer func() { c.team.work.finalize(c.work, m.id, true, reservation, cost, invoked) }()
+			defer func() {
+				c.team.work.finalize(c.work, m.id, true, reservation, cost, invoked, checkpointNativeFinalization{m.checkpoint, checkpointClassifyError(runErr)})
+			}()
 			if runErr = m.ctx.Err(); runErr != nil {
 				return
 			}
@@ -686,7 +699,12 @@ func (c *controller) execute(m *message) {
 				runErr = m.ctx.Err()
 			}
 			if runErr == nil {
-				m.invoked = true
+				var update *checkpointNativeUpdate
+				update, runErr = m.checkpoint.prepare("invoked", m.id, true, nil, checkpointSafeError{Category: "none"})
+				if runErr == nil {
+					m.invoked = true
+					update.commit()
+				}
 			}
 			c.mu.Unlock()
 			if runErr != nil {
@@ -713,7 +731,7 @@ func (c *controller) execute(m *message) {
 			}
 		}()
 	} else {
-		c.team.work.finalize(c.work, m.id, false, nil, cost, false)
+		c.team.work.finalize(c.work, m.id, false, nil, cost, false, checkpointNativeFinalization{m.checkpoint, checkpointClassifyError(runErr)})
 	}
 	c.waitInterrupt(m)
 	// Cancelled queue entries may finalize beside a native turn. They never
@@ -744,7 +762,11 @@ func (c *controller) execute(m *message) {
 	cost.TaskID, cost.RunID, cost.Agent, cost.Provider, cost.Billing = m.id, c.team.runID, c.name, c.config.Provider, c.config.Billing
 	cost.StartedAt, cost.FinishedAt, cost.Status = m.accepted, time.Now().UTC(), status
 	result := Result{ForkLineage: c.lineage, Correlation: m.correlation, AgentID: c.id, TaskID: m.id, Agent: c.name, Provider: c.config.Provider, Text: response.Text, Structured: response.Structured, Cost: cost}
-	if err := c.team.ledger.Record(cost); err != nil {
+	recorded, ledgerErr := c.team.ledger.record(cost)
+	if err := m.checkpoint.accounting(cost, invoked, c.team.ledger, recorded, ledgerErr); err != nil {
+		runErr = errors.Join(runErr, err)
+	}
+	if err := ledgerErr; err != nil {
 		runErr = errors.Join(runErr, fmt.Errorf("persist spending: %w", err))
 	}
 	kind := "task." + status

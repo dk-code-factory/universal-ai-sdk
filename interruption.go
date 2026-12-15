@@ -257,10 +257,13 @@ func (c *controller) interrupt(ctx context.Context, owner *Collaboration, task *
 // The controller releases execution/spending capacity before waitInterrupt; its
 // FIFO successor remains fenced by execute until the control attempt finishes.
 func (c *controller) backendReturned(m *message, err error) {
+	safe := checkpointClassifyError(err)
 	c.mu.Lock()
+	update, _ := m.checkpoint.prepare("returned", m.id, true, nil, safe)
 	m.returned = true
 	m.runErr = err
 	close(m.runDone)
+	update.commit()
 	c.mu.Unlock()
 }
 func (c *controller) waitInterrupt(m *message) {

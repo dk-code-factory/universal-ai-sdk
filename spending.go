@@ -346,37 +346,40 @@ func validateSpending(record Spending) error {
 	return nil
 }
 
-func (l *Ledger) Record(record Spending) error {
+func (l *Ledger) Record(record Spending) error { _, err := l.record(record); return err }
+
+// The receipt identifies an actual in-memory row independently of disk failure.
+func (l *Ledger) record(record Spending) (bool, error) {
 	if err := validateSpending(record); err != nil {
-		return err
+		return false, err
 	}
 	data, err := json.Marshal(record)
 	if err != nil {
-		return err
+		return false, err
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.closed {
-		return errors.New("ledger is closed")
+		return false, errors.New("ledger is closed")
 	}
 	for _, previous := range l.entries {
 		if previous.TaskID == record.TaskID {
-			return fmt.Errorf("duplicate spending task %s", record.TaskID)
+			return false, fmt.Errorf("duplicate spending task %s", record.TaskID)
 		}
 	}
 	l.entries = append(l.entries, clone(record)) // Preserve in-memory evidence even if disk persistence fails.
 	if l.persistenceErr != nil {
-		return l.persistenceErr
+		return true, l.persistenceErr
 	}
 	if l.file != nil {
 		if _, err := l.file.Write(append(data, '\n')); err != nil {
 			l.persistenceErr = err
-			return err
+			return true, err
 		}
 		l.persistenceErr = l.file.Sync()
-		return l.persistenceErr
+		return true, l.persistenceErr
 	}
-	return nil
+	return true, nil
 }
 
 func (l *Ledger) Entries() []Spending {

@@ -1,0 +1,334 @@
+package agents
+
+import (
+	"context"
+	"strconv"
+	"strings"
+	"sync"
+)
+
+// Native observations are append-only facts from the original execution owners.
+// They deliberately do not manufacture the work/membership state owned by the
+// other producers. Complete capture must bind these identities to that graph.
+type checkpointNativeRecord struct {
+	Incomplete     bool                     `json:"incomplete,omitempty"`
+	LedgerRecorded bool                     `json:"ledgerRecorded,omitempty"`
+	IntentID       string                   `json:"intentId"`
+	Phase          string                   `json:"phase"`
+	Physical       checkpointPhysicalRecord `json:"physical"`
+	Money          *checkpointMoneyRecord   `json:"money,omitempty"`
+}
+
+type checkpointNativeKey struct{}
+type checkpointNativeObserver struct {
+	mu              sync.Mutex
+	journal         *checkpointJournal
+	collaboration   *Collaboration
+	correlation     Correlation
+	agentID         string
+	reservation, id string
+	sequence        uint64
+	money           *checkpointMoneyRecord
+	ledgerRecorded  bool
+	physical        checkpointPhysicalRecord
+	err             error
+}
+
+// The same closed phase machine validates append and whole-history replay.
+func checkpointNativePhysical(before checkpointPhysicalRecord, phase, task string, invoked bool, safe checkpointSafeError) checkpointPhysicalRecord {
+	p := before
+	if task != "" {
+		p.TaskID, p.Accepted, p.Acceptance = task, true, "accepted"
+	}
+	switch phase {
+	case "submitting":
+		p.Phase, p.Acceptance = "submitting", "unknown"
+	case "accepted", "queued":
+		p.Phase, p.Effects, p.Accounting = "accepted", "unknown", "pending"
+	case "running":
+		p.Phase = "running"
+	case "invoked":
+		p.Phase, p.InvocationKnown, p.Invoked = "running", true, true
+	case "returned":
+		p.Phase, p.Returned, p.Error = "returned", true, safe
+	case "finalizing":
+		p.Phase, p.Returned, p.InvocationKnown, p.Invoked = "finalizing", true, true, invoked
+		if !invoked {
+			p.Error = safe
+			p.Effects = "not_started"
+		}
+	case "accounted":
+		p.Accounting = "observed"
+	case "waited":
+		p.Returned, p.Settled = true, true
+		if p.Accepted {
+			p.Phase = "settled"
+		} else {
+			p.Phase, p.Acceptance, p.Accounting, p.InvocationKnown = "rejected", "not_accepted", "not_applicable", true
+			p.Error = safe
+		}
+	}
+	return p
+}
+
+func checkpointValidateNative(r checkpointJournalRecord, previous []checkpointJournalRecord, content checkpointContentConfiguration, l checkpointReadLimits, maxHistory uint64) error {
+	v := r.Native
+	if v == nil {
+		if r.Kind == "native" {
+			return checkpointFailure(errCheckpointInvalid, "native_payload", nil)
+		}
+		return nil
+	}
+	fail := func() error { return checkpointFailure(errCheckpointInvalid, "native_history", nil) }
+	if !checkpointRecordLabel(v.IntentID) || r.Owner != "controller" || r.Kind != "native" || r.Mutation != "physical" || r.Disposition != "observed" || r.Terminal != (v.Phase == "waited") || len(r.Changes) != 0 || len(r.References) != 0 || r.RequestID != "" || r.RootID != "" || r.ParentID != "" || r.Attempt != 0 || v.Phase != "waited" && r.Error != (checkpointSafeError{Category: "none"}) {
+		return fail()
+	}
+	p := v.Physical
+	if !checkpointRecordLabel(p.WorkID) || !checkpointRecordLabel(p.Participant) || !checkpointRecordLabel(p.AgentID) || p.Owner != "controller" || p.Kind != "native" {
+		return fail()
+	}
+	if err := checkpointValidateStateRecord(checkpointStateRecord{Kind: "physical", ID: v.IntentID, Version: 1, Physical: &p}, content, l); err != nil {
+		return err
+	}
+	var prior *checkpointNativeRecord
+	var count uint64
+	for _, old := range previous {
+		n := old.Native
+		if n == nil {
+			if old.ReservationID == r.ReservationID {
+				return fail()
+			}
+			continue
+		}
+		if n.IntentID == v.IntentID {
+			count++
+			if old.ReservationID != r.ReservationID {
+				return fail()
+			}
+			prior = n
+		} else if old.ReservationID == r.ReservationID || p.TaskID != "" && n.Physical.TaskID == p.TaskID {
+			return fail()
+		}
+	}
+	if count+1 > maxHistory || !r.Terminal && count+1 >= maxHistory {
+		return fail()
+	}
+	before := checkpointPhysicalRecord{WorkID: p.WorkID, AssignmentID: p.AssignmentID, Epoch: p.Epoch, Participant: p.Participant, AgentID: p.AgentID, Owner: "controller", Kind: "native", Phase: "reserved", Acceptance: "not_accepted", Effects: "not_started", Accounting: "not_applicable", Error: checkpointSafeError{Category: "none"}}
+	allowed := v.Phase == "intent"
+	if prior != nil {
+		before = prior.Physical
+		next := map[string]string{"intent": "submitting waited", "submitting": "accepted waited", "accepted": "queued", "queued": "running finalizing", "running": "invoked finalizing", "invoked": "returned", "returned": "finalizing", "finalizing": "accounted", "accounted": "waited"}
+		allowed = checkpointOneOf(v.Phase, strings.Fields(next[prior.Phase])...)
+	}
+	if !v.Incomplete && (!allowed || prior == nil && v.Phase != "intent" || before.TaskID != "" && before.TaskID != p.TaskID || v.Phase == "accepted" && p.TaskID == "" || v.Phase == "finalizing" && checkpointOneOf(prior.Phase, "queued", "running") && p.Invoked) {
+		return fail()
+	}
+	task := ""
+	if v.Phase == "accepted" {
+		task = p.TaskID
+	}
+	want := checkpointNativePhysical(before, v.Phase, task, p.Invoked, p.Error)
+	if v.Incomplete {
+		if v.Phase != "waited" || prior != nil && prior.Phase == "waited" || !p.Accepted && v.LedgerRecorded || before.Invoked != p.Invoked || before.Returned && before.Error != p.Error {
+			return fail()
+		}
+		// A missed return still carries the original physical owner's safe error.
+		before.Error = p.Error
+		if before.Accepted {
+			before = checkpointNativePhysical(before, "finalizing", "", before.Invoked, p.Error)
+			before = checkpointNativePhysical(before, "accounted", "", before.Invoked, p.Error)
+		}
+		want = checkpointNativePhysical(before, "waited", "", before.Invoked, p.Error)
+	}
+	if want != p {
+		return fail()
+	}
+	if v.LedgerRecorded && v.Phase != "accounted" && !v.Incomplete {
+		return fail()
+	}
+	// Incomplete terminals may omit unusable money but retain actual physical and ledger facts.
+	if !v.Incomplete && (v.Money != nil) != (v.Phase == "accounted") || v.Incomplete && v.Money != nil && !p.Accepted {
+		return fail()
+	}
+	if m := v.Money; m != nil {
+		if !checkpointValidateMoney(*m, l.MaxRecords) || m.Phase != "observed" || m.WorkID != p.WorkID || m.TaskID != p.TaskID || m.AgentID != p.AgentID || m.Participant != p.Participant || m.AssignmentID != p.AssignmentID || m.Epoch != p.Epoch || m.Coverage == "no_model" && p.Invoked || !v.LedgerRecorded && m.LedgerPersistence != "failed" {
+			return fail()
+		}
+	}
+	return nil
+}
+
+// Complete documents bind every native fact to the original prefix graph. The
+// append owner may retain observations while other producers remain incomplete;
+// those observations cannot form a decodable complete artifact without this cut.
+func checkpointNativeBinding(p checkpointPhysicalRecord) checkpointTaskBinding {
+	return checkpointTaskBinding{p.WorkID, checkpointRecipient{p.Participant, p.AgentID, p.AssignmentID, p.Epoch}}
+}
+
+func checkpointNativeGraph(v *checkpointNativeRecord, x *checkpointIdentityIndex) bool {
+	if v == nil {
+		return true
+	}
+	p := v.Physical
+	recipient := checkpointRecipient{p.Participant, p.AgentID, p.AssignmentID, p.Epoch}
+	if !x.work(p.WorkID) || !x.recipient(p.WorkID, recipient) {
+		return false
+	}
+	binding, bound := x.tasks[p.TaskID]
+	return p.TaskID == "" || !bound || binding == checkpointNativeBinding(p)
+}
+
+// Called under h.mu before the intent can reach an outside-lock submission.
+func (h *Collaboration) checkpointNativeIntentLocked(r *collaborationIntentRequest) error {
+	if h.journal == nil {
+		return nil
+	}
+	j := h.journal
+	if j.snapshot.Options.MaxRecordHistory < 10 {
+		return checkpointFailure(errCheckpointLimit, "native_history_capacity", nil)
+	}
+	bytes := j.snapshot.Options.MaxRecordBytes
+	reservation, err := j.reserve("native", checkpointJournalBudget{Entries: 9, Bytes: 9 * bytes, Physical: 9, History: 9}, checkpointJournalBudget{Entries: 1, Bytes: bytes, Physical: 1, History: 1})
+	if err != nil {
+		return err
+	}
+	if err = j.accept(reservation); err != nil {
+		return err
+	}
+	p := checkpointPhysicalRecord{WorkID: r.intent.correlation.WorkID, Participant: r.intent.correlation.Participant, AgentID: r.intent.lease.agent.c.id, Owner: "controller", Kind: "native", Phase: "reserved", Acceptance: "not_accepted", Effects: "not_started", Accounting: "not_applicable", Error: checkpointSafeError{Category: "none"}}
+	if a := r.intent.assignment; a != nil {
+		p.AssignmentID, p.Epoch = a.row.AssignmentID, a.row.Epoch
+	}
+	observer := &checkpointNativeObserver{journal: j, reservation: reservation, id: newID(), physical: p, collaboration: h, correlation: r.intent.correlation, agentID: r.intent.lease.agent.c.id}
+	r.checkpoint = observer
+	r.context = context.WithValue(r.context, checkpointNativeKey{}, observer)
+	return observer.observe("intent", "", false, nil, nil)
+}
+
+type checkpointNativeFinalization struct {
+	observer *checkpointNativeObserver
+	safe     checkpointSafeError
+}
+
+type checkpointNativeUpdate struct {
+	observer    *checkpointNativeObserver
+	physical    checkpointPhysicalRecord
+	transaction *checkpointJournalTransaction
+}
+
+func (u *checkpointNativeUpdate) commit() {
+	if u == nil {
+		return
+	}
+	o := u.observer
+	o.physical = u.physical
+	o.sequence++
+	if u.transaction != nil {
+		u.transaction.commit()
+		o.journal.producerMu.Unlock()
+	}
+	o.mu.Unlock()
+}
+
+// Preflight under the original owner lock, before changing that owner. The
+// returned transaction must commit synchronously, without user code or waits.
+func (o *checkpointNativeObserver) prepare(phase, task string, invoked bool, money *checkpointMoneyRecord, safe checkpointSafeError) (*checkpointNativeUpdate, error) {
+	if o == nil {
+		return nil, nil
+	}
+	o.mu.Lock()
+	poisoned := o.err != nil
+	p := checkpointNativePhysical(o.physical, phase, task, invoked, safe)
+	// These owners must finish physical cleanup even after observation fails.
+	retain := phase == "returned" || phase == "finalizing" || phase == "accounted"
+	if money != nil {
+		o.money = money
+	}
+	if poisoned && phase != "waited" {
+		if retain {
+			return &checkpointNativeUpdate{observer: o, physical: p}, o.err
+		}
+		o.mu.Unlock()
+		return nil, o.err
+	}
+	if poisoned && p.Accepted {
+		money = o.money
+	}
+	j := o.journal
+	j.producerMu.Lock()
+	j.mu.Lock()
+	position := j.snapshot.Position
+	j.mu.Unlock()
+	id := o.id + "-" + strconv.FormatUint(o.sequence+1, 10)
+	record := checkpointJournalRecord{ID: id, TransactionID: id, Owner: "controller", Kind: "native", Mutation: "physical", Disposition: "observed", Terminal: phase == "waited", Before: position, Native: &checkpointNativeRecord{Incomplete: poisoned, IntentID: o.id, Phase: phase, Physical: p, Money: money, LedgerRecorded: (phase == "accounted" || poisoned && phase == "waited") && o.ledgerRecorded}, Error: checkpointSafeError{Category: "none"}}
+	if phase == "waited" {
+		record.Error = safe
+	}
+	stage, err := j.stage(o.reservation, record)
+	if err != nil && poisoned && phase == "waited" && money != nil {
+		record.Native.Money = nil // Unrepresentable money cannot prevent physical settlement.
+		stage, err = j.stage(o.reservation, record)
+	}
+	var tx *checkpointJournalTransaction
+	if err == nil {
+		tx, err = j.transaction(stage)
+	}
+	if err != nil {
+		o.err = err
+		j.producerMu.Unlock()
+		if retain {
+			return &checkpointNativeUpdate{observer: o, physical: p}, err
+		}
+		o.mu.Unlock()
+		return nil, err
+	}
+	return &checkpointNativeUpdate{o, p, tx}, nil
+}
+func (o *checkpointNativeObserver) observe(phase, task string, invoked bool, money *checkpointMoneyRecord, cause error) error {
+	u, err := o.prepare(phase, task, invoked, money, checkpointClassifyError(cause))
+	u.commit()
+	return err
+}
+func (o *checkpointNativeObserver) matches(owner *Collaboration, c *controller, correlation Correlation) bool {
+	return o == nil || o.collaboration == owner && o.correlation == correlation && o.agentID == c.id
+}
+
+func (o *checkpointNativeObserver) accounting(cost Spending, invoked bool, ledger *Ledger, recorded bool, ledgerErr error) error {
+	if o == nil {
+		return nil
+	}
+	coverage := "unknown"
+	// Only the original accounting owner can attest the limited no-model zero.
+	if !invoked && cost.EstimatedUSD != nil && *cost.EstimatedUSD == 0 && len(cost.Models) == 0 {
+		coverage = "no_model"
+	} else if cost.EstimatedUSD != nil {
+		coverage = "complete"
+	} else if cost.KnownEstimatedUSD > 0 {
+		coverage = "partial"
+	}
+	persistence := "memory_only"
+	if ledgerErr != nil {
+		persistence = "failed"
+	} else if ledger.file != nil {
+		persistence = "confirmed"
+	}
+	money, err := checkpointProjectSpending(cost, "observed", coverage, persistence)
+	o.mu.Lock()
+	money.AssignmentID, money.Epoch = o.physical.AssignmentID, o.physical.Epoch
+	o.ledgerRecorded = recorded
+	if err != nil {
+		o.err = err
+	}
+	o.mu.Unlock()
+	if err != nil {
+		return o.observe("accounted", cost.TaskID, invoked, nil, nil)
+	}
+	return o.observe("accounted", cost.TaskID, invoked, &money, nil)
+}
+
+func checkpointTerminalValidation(kind string, options checkpointJournalOptions) uint64 {
+	if kind == "native" {
+		return 3*options.MaxBytes + options.MaxRecordBytes
+	}
+	return 2*options.MaxBytes + options.MaxRecordBytes
+}
