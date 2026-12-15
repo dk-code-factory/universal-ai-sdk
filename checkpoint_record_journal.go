@@ -76,6 +76,7 @@ type checkpointJournalChange struct {
 	After  *checkpointStateRecord `json:"after"`
 }
 type checkpointJournalRecord struct {
+	Callback      *checkpointCallbackRecord `json:"callback,omitempty"`
 	Native        *checkpointNativeRecord   `json:"native,omitempty"`
 	ID            string                    `json:"id"`
 	Sequence      uint64                    `json:"sequence"`
