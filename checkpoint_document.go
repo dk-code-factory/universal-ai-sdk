@@ -25,10 +25,14 @@ func checkpointDocumentFeatures() []string { return []string{"owner_records_v1",
 func checkpointRoleFeatures() []string {
 	return []string{"owner_records_v1", "participant_roles_v1", "whole_history_v1"}
 }
-
 func newCheckpointDocumentCodec(l checkpointReadLimits) (*checkpointCodec, error) {
+	features := checkpointRoleFeatures()
+	// Three-feature role artifacts cannot fit this baseline-only reader ceiling.
+	if l.MaxFeatures == 2 {
+		features = checkpointDocumentFeatures()
+	}
 	return newCheckpointCodec(checkpointPayloadSchema{
-		profile: "collaboration-state-v1", features: checkpointRoleFeatures(), requiredFeatures: checkpointDocumentFeatures(),
+		profile: "collaboration-state-v1", features: features, requiredFeatures: checkpointDocumentFeatures(),
 		canonicalize: func(raw json.RawMessage, l checkpointReadLimits) (json.RawMessage, uint64, error) {
 			d, err := checkpointDecodeDocument(raw, l)
 			if err != nil {

@@ -34,7 +34,6 @@ func reservationDocument(t *testing.T, n int, supervisor bool) checkpointStateDo
 	}
 	return d
 }
-
 func newReservationFixture(t *testing.T, generic, supervisor bool) *reservationFixture {
 	t.Helper()
 	f := &reservationFixture{p: new(CheckpointPreparation), backend: newForkTestBackend()}
@@ -89,7 +88,6 @@ func newReservationFixture(t *testing.T, generic, supervisor bool) *reservationF
 	}
 	return f
 }
-
 func reservationGates(f *reservationFixture) []bool {
 	var out []bool
 	for _, b := range f.req.Bindings {
@@ -99,7 +97,6 @@ func reservationGates(f *reservationFixture) []bool {
 	}
 	return out
 }
-
 func TestCheckpointReservationCompletePublicCandidatesAndNoAuthority(t *testing.T) {
 	for _, generic := range []bool{false, true} {
 		t.Run(map[bool]string{false: "tools", true: "bridge"}[generic], func(t *testing.T) {
@@ -109,6 +106,7 @@ func TestCheckpointReservationCompletePublicCandidatesAndNoAuthority(t *testing.
 			if err != nil {
 				t.Fatal(err)
 			}
+			collabDone(t, task.done)
 			if _, err = task.Wait(context.Background()); err != nil {
 				t.Fatal(err)
 			}
@@ -166,8 +164,7 @@ func TestCheckpointReservationCompletePublicCandidatesAndNoAuthority(t *testing.
 			if err := f.h.AttachSupervisor("other", a, SupervisorOptions{}); !errors.Is(err, ErrClosed) {
 				t.Fatal(err)
 			}
-			// An unrelated started conversation can use concurrency=1 while a
-			// validator is blocked, proving no native admission slot is retained.
+			// Unrelated work uses the sole native slot while validation is blocked.
 			probe, err := a.c.team.Start(context.Background(), "same")
 			if err != nil {
 				t.Fatal(err)
@@ -176,10 +173,12 @@ func TestCheckpointReservationCompletePublicCandidatesAndNoAuthority(t *testing.
 			if err != nil {
 				t.Fatal(err)
 			}
+			collabDone(t, pt.done)
 			if _, err := pt.Wait(context.Background()); err != nil {
 				t.Fatal(err)
 			}
 			unblock()
+			collabDone(t, r.Done())
 			if err := r.Wait(context.Background()); err != nil {
 				t.Fatal(err)
 			}
@@ -211,7 +210,6 @@ func TestCheckpointReservationCompletePublicCandidatesAndNoAuthority(t *testing.
 		})
 	}
 }
-
 func TestCheckpointReservationRejectsCompleteSetAtomically(t *testing.T) {
 	for _, mode := range []string{"missing", "extra", "duplicate", "duplicate-id", "wrong-old", "wrong-handle", "wrong-catalog", "wrong-alias", "closed", "lost", "busy", "busy-turn", "leased", "nil", "receipt", "callbacks", "bound", "timeout", "catalog-version", "supervisor-schema", "original-binding"} {
 		t.Run(mode, func(t *testing.T) {
@@ -309,7 +307,6 @@ func TestCheckpointReservationRejectsCompleteSetAtomically(t *testing.T) {
 		})
 	}
 }
-
 func TestCheckpointReservationActualReturnAndStaleReadset(t *testing.T) {
 	for _, mode := range []string{"reject", "cancel", "timeout", "core-close", "candidate-close", "policy", "resource", "grant", "bind"} {
 		t.Run(mode, func(t *testing.T) {
@@ -390,6 +387,7 @@ func TestCheckpointReservationActualReturnAndStaleReadset(t *testing.T) {
 				t.Fatal(err)
 			}
 			unblock()
+			collabDone(t, r.Done())
 			if err := r.Wait(context.Background()); err == nil {
 				t.Fatal("stale/cancelled validation accepted")
 			}
@@ -407,7 +405,6 @@ func TestCheckpointReservationActualReturnAndStaleReadset(t *testing.T) {
 		})
 	}
 }
-
 func TestCheckpointReservationSourceRolesAndHistoricalReadCompatibility(t *testing.T) {
 	old := preparationSource(t, documentFixture(t, 3))
 	var p CheckpointPreparation
@@ -449,11 +446,13 @@ func TestCheckpointReservationSourceRolesAndHistoricalReadCompatibility(t *testi
 	if err := legacy.validateHeader(source.candidate.envelope.Header); !errors.Is(err, ErrCheckpointUnsupported) {
 		t.Fatal(err)
 	}
-	if _, err := ReadCheckpoint(bytes.NewReader(old.Bytes()), CheckpointReadLimits{}); err != nil {
+	if _, err := ReadCheckpoint(bytes.NewReader(old.Bytes()), CheckpointReadLimits{MaxFeatures: 2}); err != nil {
 		t.Fatal("old inert read", err)
 	}
+	if _, err := ReadCheckpoint(bytes.NewReader(source.Bytes()), CheckpointReadLimits{MaxFeatures: 2}); err == nil {
+		t.Fatal("artifact exceeded feature ceiling")
+	}
 }
-
 func TestCheckpointRoleHistoryRequiresOriginalLeaseEvidence(t *testing.T) {
 	for _, tc := range []struct {
 		name                   string

@@ -474,6 +474,7 @@ func TestCheckpointPreparationAcceptedAtomicJournalAndApprovedContent(t *testing
 					t.Fatal(err)
 				}
 				defer reservation.Close()
+				collabDone(t, reservation.Done())
 				if err := reservation.Wait(context.Background()); err != nil {
 					t.Fatal(err)
 				}

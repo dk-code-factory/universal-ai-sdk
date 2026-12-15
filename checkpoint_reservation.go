@@ -75,8 +75,7 @@ func (r *CheckpointReservation) Done() <-chan struct{} {
 	return r.done
 }
 
-// Wait does not start/retry validators. Its context bounds only this wait; the
-// original reservation context and Close govern the physical attempt lifetime.
+// Wait bounds only this call; the original context and Close govern the attempt.
 func (r *CheckpointReservation) Wait(ctx context.Context) error {
 	if r == nil || ctx == nil {
 		return checkpointFailure(errCheckpointInvalid, "reservation_wait", nil)
@@ -211,7 +210,7 @@ func (p *CheckpointPreparation) ReserveCandidates(ctx context.Context, req Check
 	if p.core == nil || p.receipt.source == nil {
 		return bad(errCheckpointInvalid, "reservation_preparation")
 	}
-	if req.Preparation.id != p.receipt.id || req.Preparation.digest != p.receipt.digest || req.Preparation.source != p.receipt.source || req.Preparation.confirmed != p.receipt.confirmed {
+	if req.Preparation != p.receipt {
 		return bad(errCheckpointConflict, "reservation_preparation")
 	}
 	if p.reservation != nil {
@@ -344,7 +343,6 @@ func (p *CheckpointPreparation) ReserveCandidates(ctx context.Context, req Check
 	}
 	return r, nil
 }
-
 func (r *CheckpointReservation) validate(req CheckpointReservationRequest) {
 	var err error
 	for _, validate := range []func(context.Context, CheckpointReservationView) error{req.ValidateRecovery, req.ValidateGrants, req.ValidateProfile} {
@@ -401,8 +399,7 @@ func (r *CheckpointReservation) validate(req CheckpointReservationRequest) {
 	p.mu.Unlock()
 }
 
-// owner.mu precedes h.mu and sorted c.mu. A cancelled callback still owns the
-// attempt; no later attempt can reuse this owner or clear another gate.
+// Only this attempt clears its gates; owner.mu precedes h.mu and sorted c.mu.
 func (r *CheckpointReservation) releaseLocked() {
 	if !r.held {
 		return
