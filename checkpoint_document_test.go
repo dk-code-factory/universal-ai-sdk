@@ -636,9 +636,16 @@ func TestCheckpointDocumentAdmittedHistoricalProfile(t *testing.T) {
 				bad.Journal.Records[i].ReservationID = "accepted-action"
 			}
 			documentRecount(t, &bad)
-			if _, err := checkpointDecodeDocument(documentJSON(t, bad), checkpointReadLimits{}); !errors.Is(err, errCheckpointInvalid) {
-				t.Fatal("invalid historical reference admitted", err)
+			_, err := checkpointDecodeDocument(documentJSON(t, bad), checkpointReadLimits{})
+			want := "graph_reference"
+			if kind == "readset" {
+				want = "document_historical_reference"
 			}
+			var failure *checkpointError
+			if !errors.Is(err, errCheckpointInvalid) || !errors.As(err, &failure) || failure.Operation() != want {
+				t.Fatal("historical reference failed at wrong guard", want, err)
+			}
+			t.Log(kind, failure.Operation())
 		})
 	}
 }
