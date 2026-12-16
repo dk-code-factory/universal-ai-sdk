@@ -30,7 +30,32 @@ func statusStart(t *testing.T, f *assignedFixture, input chan AssignedWork, id s
 	input <- assignedInput(id, false)
 	a := collabReceive(t, f.h.AssignedAdmissions())
 	journalFailIf(t, !a.Admitted, a)
-	return []collaborationToolSession{collabReceive(t, f.sessions), collabReceive(t, f.sessions)}
+	sessions := []collaborationToolSession{collabReceive(t, f.sessions), collabReceive(t, f.sessions)}
+	statusWaitQueued(t, f, id, sessions)
+	return sessions
+}
+
+// A backend can enter before the queued event updates the collaboration's read
+// set. Freeze that startup state before proposing or exhausting journal bounds.
+func statusWaitQueued(t *testing.T, f *assignedFixture, id string, sessions []collaborationToolSession) {
+	t.Helper()
+	collabEventually(t, func() bool {
+		f.h.mu.Lock()
+		defer f.h.mu.Unlock()
+		for _, session := range sessions {
+			found := false
+			for _, assignment := range f.h.byID[id].assigned.assignments {
+				if assignment.row.TaskID == session.request.TaskID {
+					found = true
+					break
+				}
+			}
+			if !found {
+				return false
+			}
+		}
+		return true
+	})
 }
 func statusFinish(sessions []collaborationToolSession) {
 	for _, s := range sessions {
@@ -364,6 +389,8 @@ func TestCheckpointStatusPipelineReportsKeepOriginalOutput(t *testing.T) {
 		o.Journal = &CheckpointJournalOptions{Content: CheckpointJournalContent{Policy: CheckpointContentPolicy{Categories: []string{"reports"}}, Reports: CheckpointContentBounds{MaxBytes: 8192}}}
 	})
 	pipelineSubmit(t, f, input, "pipeline-status")
+	first := collabReceive(t, f.sessions)
+	statusWaitQueued(t, f, "pipeline-status", []collaborationToolSession{first})
 	statusPropose(t, f, "pipeline-status", "wrong-stage")
 	result := collabReceive(t, f.h.WorkStatusResults())
 	journalFailIf(t, result.State != "rejected" || !errors.Is(result.Err, ErrPipeline) || !reflect.DeepEqual(result.Stage, bad), result)
@@ -372,9 +399,8 @@ func TestCheckpointStatusPipelineReportsKeepOriginalOutput(t *testing.T) {
 	last := facts[len(facts)-1]
 	journalFailIf(t, last.Phase != "published" || last.Result.StageID != label || last.Result.AssignmentID != label || last.Result.OutputID != label || last.Returned.Stage.State != "included", last)
 	close(input)
-	for range 2 {
-		finishPeerSession(collabReceive(t, f.sessions))
-	}
+	finishPeerSession(first)
+	finishPeerSession(collabReceive(t, f.sessions))
 	collabReceive(t, f.h.AssignedOutcomes())
 	collabDone(t, f.h.Done())
 	count := 0
