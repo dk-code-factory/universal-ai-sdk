@@ -173,7 +173,8 @@ func TestToolBindingsScopeAndCopies(t *testing.T) {
 		policy.Scope = Scope{Paths: []string{"src/public"}}
 		spec.Roles["scoped"] = policy
 	})
-	ctx := context.Background()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
 	a, e := i.OpenAccess(ctx, AccessOptions{Role: "scoped", ToolPrefix: "facts"})
 	if e != nil {
 		t.Fatal(e)
@@ -245,7 +246,8 @@ func TestToolBindingsScopeAndCopies(t *testing.T) {
 }
 func TestReadModesAndStablePagination(t *testing.T) {
 	_, i := fixture(t, nil)
-	ctx := context.Background()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
 	publish(t, i, "seed", put("a", "one", 0), put("b", "two", 0), put("c", "three", 0))
 	accesses := map[ReadConsistency]*Access[string, testValue]{}
 	for _, mode := range []ReadConsistency{Pinned, ReadYourWrites, Latest} {
@@ -392,7 +394,8 @@ func TestConflictApprovalExactAndRepair(t *testing.T) {
 			return ReviewDecision{Kind: ReportConflict, Conflicts: []Conflict{{ID: "semantic", ChangeIndex: 0, Records: []ConflictRecord{{record.ID, record.Revision}}}}}, nil
 		})
 	})
-	ctx := context.Background()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
 	publish(t, i, "seed", put("a", "original", 0))
 	receipt, e := i.Submit(ctx, Proposal[testValue]{RequestKey: "repair", Changes: []Change[testValue]{put("a", "repair", 1)}})
 	if e != nil {
@@ -748,7 +751,8 @@ func TestPendingLimitCancellationAndSearchExport(t *testing.T) {
 			return ReviewDecision{Kind: Accept}, nil
 		})
 	})
-	ctx := context.Background()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
 	receipt, e := i.Submit(ctx, Proposal[testValue]{RequestKey: "cancel", Changes: []Change[testValue]{put("a", "cancelled", 0)}})
 	if e != nil {
 		t.Fatal(e)

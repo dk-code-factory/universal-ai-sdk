@@ -79,17 +79,15 @@ func (w *agentIngestor[K, T]) Ingest(ctx context.Context, r IngestRequest[K, T])
 	if r.Current == nil {
 		return proposal, ErrInvalidConfig
 	}
-	if r.Current != nil {
-		if e := r.Current.Export(ctx, Query{}, func(record Record[T]) error {
-			wire, e := encodeRecord(r.Current.contract, record)
-			if e != nil {
-				return e
-			}
-			records = append(records, wire)
-			return nil
-		}); e != nil {
-			return proposal, e
+	if e := r.Current.Export(ctx, Query{}, func(record Record[T]) error {
+		wire, e := encodeRecord(r.Current.contract, record)
+		if e != nil {
+			return e
 		}
+		records = append(records, wire)
+		return nil
+	}); e != nil {
+		return proposal, e
 	}
 	b, e := w.run(ctx, struct {
 		Key      K                         `json:"key"`

@@ -156,7 +156,7 @@ func (v *ReadView[T]) List(ctx context.Context, q Query) (Page[RecordSummary], e
 		offset = cursor.Offset
 		expires = cursor.Expires
 	}
-	keys := sortedRecordKeys(v.records)
+	keys := sortedKeys(v.records)
 	matches := []string{}
 	for _, key := range keys {
 		if recordMatches(v.records[key], scope, q.Search) {
@@ -205,7 +205,7 @@ func (v *ReadView[T]) Export(ctx context.Context, q Query, consume func(Record[T
 		return e
 	}
 	records := []Record[json.RawMessage]{}
-	for _, key := range sortedRecordKeys(v.records) {
+	for _, key := range sortedKeys(v.records) {
 		r := v.records[key]
 		if recordMatches(r, scope, q.Search) {
 			records = append(records, r)

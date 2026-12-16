@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"sort"
 	"time"
 )
 
@@ -395,12 +394,4 @@ func decodeProposal[T any](contract Contract[T], r Proposal[json.RawMessage]) (P
 		out.Changes = append(out.Changes, change)
 	}
 	return out, nil
-}
-func sortedRecordKeys(records map[string]Record[json.RawMessage]) []string {
-	keys := make([]string, 0, len(records))
-	for key := range records {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-	return keys
 }

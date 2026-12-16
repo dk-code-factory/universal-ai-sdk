@@ -313,6 +313,11 @@ reconciles missed events. A watched input without an explicit poll interval
 reconciles every thirty seconds. Timers, watches, and upstream checks run only
 while an interest exists. Filesystem events are never treated as content hashes.
 
+An upstream publication is attempted when its new head is observed. If capture
+or admission fails, configure polling, issue an explicit `Refresh`/`Notify`, or
+wait for a later publication to try again; the upstream event has no automatic
+retry guarantee.
+
 ## Retention and limits
 
 Storage modes:

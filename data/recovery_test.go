@@ -72,6 +72,8 @@ func TestLateBuildNeverMovesDesiredHeadBackward(t *testing.T) {
 	}
 }
 func TestFencedReviewCannotPublishOrReplay(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	var calls atomic.Int32
@@ -86,12 +88,12 @@ func TestFencedReviewCannotPublishOrReplay(t *testing.T) {
 			return ReviewDecision{Kind: Accept}, nil
 		})
 	})
-	receipt, e := i.Submit(context.Background(), Proposal[testValue]{RequestKey: "fenced", Changes: []Change[testValue]{put("a", "value", 0)}})
+	receipt, e := i.Submit(ctx, Proposal[testValue]{RequestKey: "fenced", Changes: []Change[testValue]{put("a", "value", 0)}})
 	if e != nil {
 		t.Fatal(e)
 	}
 	waitSignal(t, entered)
-	_ = c.options.Store.update(context.Background(), func(st *storeState) error {
+	_ = c.options.Store.update(ctx, func(st *storeState) error {
 		p := st.Proposals[receipt.ID]
 		p.Fence++
 		p.State.Status = Interrupted
@@ -99,7 +101,7 @@ func TestFencedReviewCannotPublishOrReplay(t *testing.T) {
 		return nil
 	})
 	close(release)
-	state, e := i.WaitProposal(context.Background(), receipt.ID)
+	state, e := i.WaitProposal(ctx, receipt.ID)
 	if e != nil || state.Status != Interrupted {
 		t.Fatal(state, e)
 	}
@@ -108,7 +110,7 @@ func TestFencedReviewCannotPublishOrReplay(t *testing.T) {
 	if calls.Load() != 1 {
 		t.Fatal("uncertain work replayed")
 	}
-	if e := c.options.Store.read(context.Background(), func(st *storeState) error {
+	if e := c.options.Store.read(ctx, func(st *storeState) error {
 		if _, exists := st.Snapshots[st.Instances[addressKey(i.address)].Head].Records["a"]; exists {
 			t.Error("stale worker published")
 		}
@@ -119,7 +121,8 @@ func TestFencedReviewCannotPublishOrReplay(t *testing.T) {
 }
 func TestRecoveryMarksExpiredWorkersInterrupted(t *testing.T) {
 	c, i := fixture(t, nil)
-	ctx := context.Background()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
 	if e := i.ensure(ctx); e != nil {
 		t.Fatal(e)
 	}
@@ -299,6 +302,8 @@ func TestPaginationCanContinueBeyondCursorPinCount(t *testing.T) {
 	}
 }
 func TestResolverReplacementAndRetainedReceipts(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
 	_, i := fixture(t, func(spec *PipelineSpec[string, testValue]) {
 		spec.Guard = GuardFunc[string, testValue](func(_ context.Context, r ReviewRequest[string, testValue]) (ReviewDecision, error) {
 			if r.Proposal.Changes[0].Record.Value.Text == "replacement" {
@@ -312,15 +317,15 @@ func TestResolverReplacementAndRetainedReceipts(t *testing.T) {
 		})
 	})
 	original := Proposal[testValue]{RequestKey: "original", Changes: []Change[testValue]{put("a", "original", 0)}}
-	receipt, e := i.Submit(context.Background(), original)
+	receipt, e := i.Submit(ctx, original)
 	if e != nil {
 		t.Fatal(e)
 	}
-	state, e := i.WaitProposal(context.Background(), receipt.ID)
+	state, e := i.WaitProposal(ctx, receipt.ID)
 	if e != nil || state.Status != Published || state.Proposal.Changes[0].Record.Value.Text != "replacement" {
 		t.Fatal(state, e)
 	}
-	retry, e := i.Submit(context.Background(), original)
+	retry, e := i.Submit(ctx, original)
 	if e != nil || retry != receipt {
 		t.Fatal("lost original receipt", retry, receipt, e)
 	}
@@ -408,7 +413,7 @@ func TestUncertainCommitReconcilesPublishedRoot(t *testing.T) {
 			if point == "after_objects" && !errors.Is(e, ErrInterrupted) || point != "after_objects" && !errors.Is(e, ErrCommitUncertain) {
 				t.Fatal(e)
 			}
-			_ = store.read(context.Background(), func(st *storeState) error {
+			if err := store.read(context.Background(), func(st *storeState) error {
 				want := "after"
 				if point == "after_objects" {
 					want = "before"
@@ -417,7 +422,9 @@ func TestUncertainCommitReconcilesPublishedRoot(t *testing.T) {
 					t.Fatal("wrong root after uncertain publication", st.Definitions[key].Name, want)
 				}
 				return nil
-			})
+			}); err != nil {
+				t.Fatal("could not reload root after uncertain publication", err)
+			}
 		})
 	}
 }
@@ -668,7 +675,8 @@ func TestDecisionReceiptsOutliveProposalHistory(t *testing.T) {
 			return ReviewDecision{Kind: Reject, Reason: "not accepted"}, nil
 		})
 	})
-	ctx := context.Background()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
 	original := Proposal[testValue]{RequestKey: "rejected", Changes: []Change[testValue]{put("bad", "no", 0)}}
 	receipt, e := i.Submit(ctx, original)
 	if e != nil {

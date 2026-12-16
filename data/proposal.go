@@ -351,6 +351,9 @@ func (i *Instance[K, T]) CancelProposal(ctx context.Context, id ProposalID) erro
 }
 func (i *Instance[K, T]) Approve(ctx context.Context, a Approval) (OverrideGrant, error) {
 	var grant OverrideGrant
+	if err := i.pipeline.catalog.check(); err != nil {
+		return grant, err
+	}
 	if !validText(a.RequestKey) || !validText(a.Actor) || !validText(a.Reason) || len(a.Conflicts) == 0 || !a.ExpiresAt.After(time.Now()) {
 		return grant, ErrInvalidConfig
 	}

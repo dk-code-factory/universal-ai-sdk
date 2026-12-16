@@ -206,6 +206,35 @@ func (i *Instance[K, T]) Refresh(ctx context.Context, o RefreshOptions) (*Run, e
 		}
 		captured = append(captured, ci)
 	}
+	// A per-input trigger retains the complete dataset selection. Resolve the
+	// excluded binding names when needed, without capturing or ingesting them.
+	missingSelection := false
+	for bindingID := range o.Sources {
+		if !seen[bindingID] {
+			missingSelection = true
+		}
+	}
+	if missingSelection {
+		selectedForCapture := map[string]bool{}
+		for _, input := range inputs {
+			selectedForCapture[input.ID] = true
+		}
+		for _, input := range i.pipeline.spec.Inputs {
+			if selectedForCapture[input.ID] {
+				continue
+			}
+			bindings, err := input.Sources(ctx, key, copyJSON(o.Sources))
+			if err != nil {
+				return nil, err
+			}
+			for _, binding := range bindings {
+				if !validText(binding.ID) || binding.Source == nil || seen[binding.ID] {
+					return nil, ErrInvalidConfig
+				}
+				seen[binding.ID] = true
+			}
+		}
+	}
 	for bindingID := range o.Sources {
 		if !seen[bindingID] {
 			return nil, ErrInvalidConfig

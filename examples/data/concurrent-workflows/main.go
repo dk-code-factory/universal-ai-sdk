@@ -21,6 +21,7 @@ func open(ctx context.Context, dir string) (*data.Store, *data.Catalog, *data.In
 	demo.Check(e)
 	spec, e := demo.Spec()
 	demo.Check(e)
+	spec.Retention = &data.RetentionPolicy{Snapshots: data.SnapshotRetention{KeepLast: 0}, Sources: data.SourceRetention{EvidenceMode: data.CapturedEvidence}, Pins: data.PinPolicy{LeaseDuration: time.Minute, RenewEvery: 20 * time.Second}, Budget: data.RetentionBudget{MaxBytes: 512 << 20, OnFull: data.RejectGrowth}}
 	spec.Inputs = []data.Input[string, demo.Value]{{ID: "shared-build", Revision: "1",
 		Sources: func(context.Context, string, data.SourceSelection) ([]data.SourceBinding, error) { return nil, nil },
 		Ingest: data.IngestorFunc[string, demo.Value](func(context.Context, data.IngestRequest[string, demo.Value]) (data.Proposal[demo.Value], error) {
@@ -34,6 +35,21 @@ func open(ctx context.Context, dir string) (*data.Store, *data.Catalog, *data.In
 	demo.Check(e)
 	return store, catalog, instance
 }
+func waitFiles(ctx context.Context, directory, prefix string) {
+	for {
+		_, first := os.Stat(filepath.Join(directory, prefix+"a"))
+		_, second := os.Stat(filepath.Join(directory, prefix+"b"))
+		if first == nil && second == nil {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			panic(ctx.Err())
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+}
+
 func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
@@ -50,20 +66,11 @@ func main() {
 		}
 		demo.Check(os.WriteFile(filepath.Join(os.Args[2], "receipt-"+os.Args[3]), []byte(run.ID()), 0600))
 		// Both processes capture before either makes an external write that changes the build identity.
-		for {
-			_, first := os.Stat(filepath.Join(os.Args[2], "receipt-a"))
-			_, second := os.Stat(filepath.Join(os.Args[2], "receipt-b"))
-			if first == nil && second == nil {
-				break
-			}
-			select {
-			case <-ctx.Done():
-				panic(ctx.Err())
-			case <-time.After(5 * time.Millisecond):
-			}
-		}
+		waitFiles(ctx, os.Args[2], "receipt-")
 		_, e = demo.Publish(ctx, instance, os.Args[3], demo.Put(os.Args[3], "from process", 0))
 		demo.Check(e)
+		demo.Check(os.WriteFile(filepath.Join(os.Args[2], "published-"+os.Args[3]), []byte("done"), 0600))
+		waitFiles(ctx, os.Args[2], "published-")
 		return
 	}
 	directory, e := os.MkdirTemp("", "data-concurrent-")
@@ -107,6 +114,7 @@ func main() {
 	}
 	view, e := handles[0].Acquire(ctx)
 	demo.Check(e)
+	snapshot := view.Snapshot().ID
 	pin, e := view.Pin(ctx, "workflow evidence")
 	demo.Check(e)
 	defer pin.Close()
@@ -127,6 +135,29 @@ func main() {
 		if index == 2 && record.Value.Text != "updated" || index < 2 && record.Value.Text == "updated" {
 			panic("read mode changed unexpectedly")
 		}
+	}
+	// Release competing read pins so only the named pin protects this history.
+	for _, access := range handles {
+		demo.Check(access.Close())
+	}
+	_, e = catalog.Collect(ctx)
+	demo.Check(e)
+	retained, e := instance.OpenSnapshot(ctx, snapshot)
+	demo.Check(e)
+	record, e := retained.Get(ctx, "a")
+	demo.Check(e)
+	if record.Revision != old.Revision {
+		panic("named pin did not preserve history")
+	}
+	demo.Check(retained.Close())
+	demo.Check(pin.Close())
+	_, e = catalog.Collect(ctx)
+	demo.Check(e)
+	if discarded, err := instance.OpenSnapshot(ctx, snapshot); !errors.Is(err, data.ErrNotFound) {
+		if discarded != nil {
+			_ = discarded.Close()
+		}
+		panic("unreferenced history was not collected")
 	}
 	fmt.Println("concurrent-workflows processes=2 records=3 shared_build=true modes=3 stale=rejected pin=protected")
 }
