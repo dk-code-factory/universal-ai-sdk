@@ -522,6 +522,9 @@ func (h *Collaboration) pipelinePolicyLocked(w *collaborationWork, a *assignedAs
 	}
 }
 func (h *Collaboration) pipelineStageDecisionLocked(w *collaborationWork, stage *PipelineStageReport, decision WorkStatusDecision, stageDecision *PipelineStageDecision) error {
+	return h.pipelineStageDecisionPreparedLocked(w, stage, decision, stageDecision, true)
+}
+func (h *Collaboration) pipelineStageDecisionPreparedLocked(w *collaborationWork, stage *PipelineStageReport, decision WorkStatusDecision, stageDecision *PipelineStageDecision, apply bool) error {
 	if stage == nil {
 		if stageDecision != nil {
 			return ErrPipeline
@@ -551,6 +554,13 @@ func (h *Collaboration) pipelineStageDecisionLocked(w *collaborationWork, stage 
 		// native Outcome stays attached and never becomes a success by itself.
 	default:
 		return ErrPipeline
+	}
+	if !apply {
+		capacity, _ := h.pipelineAppendCapacityLocked(w, a, "acceptance")
+		if capacity == nil {
+			return ErrWorkLimit
+		}
+		return nil
 	}
 	rec := h.pipelineAppendLocked(w, a, "acceptance", "committed")
 	if rec == nil {

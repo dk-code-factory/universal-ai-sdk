@@ -359,9 +359,14 @@ func TestCheckpointJournalResourceDimensionsAndDuplicateTransaction(t *testing.T
 func TestCheckpointJournalConcurrentSnapshots(t *testing.T) {
 	j := journalFixture(t, nil)
 	id := journalReserve(t, j, true)
+	observer := &checkpointNativeObserver{journal: j}
 	done := make(chan error, 1)
 	go func() {
 		for i := 0; i < 100; i++ {
+			if err := observer.outcome(Result{}, nil); err != nil {
+				done <- err
+				return
+			}
 			s, rows, err := j.read()
 			if err != nil {
 				done <- err
@@ -374,14 +379,20 @@ func TestCheckpointJournalConcurrentSnapshots(t *testing.T) {
 		}
 		done <- nil
 	}()
+	t.Cleanup(func() {
+		select {
+		case err := <-done:
+			journalError(t, err, nil)
+		case <-time.After(3 * time.Second):
+			t.Fatal("snapshot reader did not join")
+		}
+	})
 	for i := 0; i < 8; i++ {
-		journalAppend(t, j, id, journalRecord(j, time.Duration(i+1).String()))
-	}
-	select {
-	case err := <-done:
+		b, err := j.beginBatch()
 		journalError(t, err, nil)
-	case <-time.After(3 * time.Second):
-		t.Fatal("snapshot reader did not join")
+		defer b.abort()
+		journalAppend(t, b.draft, id, journalRecord(b.draft, time.Duration(i+1).String()))
+		b.commit()
 	}
 }
 

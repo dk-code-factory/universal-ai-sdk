@@ -2,6 +2,7 @@ package agents
 
 import (
 	"context"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -11,27 +12,34 @@ import (
 // They deliberately do not manufacture the work/membership state owned by the
 // other producers. Complete capture must bind these identities to that graph.
 type checkpointNativeRecord struct {
-	Incomplete     bool                     `json:"incomplete,omitempty"`
-	LedgerRecorded bool                     `json:"ledgerRecorded,omitempty"`
-	IntentID       string                   `json:"intentId"`
-	Phase          string                   `json:"phase"`
-	Physical       checkpointPhysicalRecord `json:"physical"`
-	Money          *checkpointMoneyRecord   `json:"money,omitempty"`
+	Supervisor        *checkpointRecipient     `json:"supervisor,omitempty"`
+	InitialAssignment bool                     `json:"initialAssignment,omitempty"`
+	Outcome           *checkpointOutcomeRecord `json:"outcome,omitempty"`
+	Incomplete        bool                     `json:"incomplete,omitempty"`
+	LedgerRecorded    bool                     `json:"ledgerRecorded,omitempty"`
+	IntentID          string                   `json:"intentId"`
+	Phase             string                   `json:"phase"`
+	Physical          checkpointPhysicalRecord `json:"physical"`
+	Money             *checkpointMoneyRecord   `json:"money,omitempty"`
 }
 
 type checkpointNativeKey struct{}
 type checkpointNativeObserver struct {
-	mu              sync.Mutex
-	journal         *checkpointJournal
-	collaboration   *Collaboration
-	correlation     Correlation
-	agentID         string
-	reservation, id string
-	sequence        uint64
-	money           *checkpointMoneyRecord
-	ledgerRecorded  bool
-	physical        checkpointPhysicalRecord
-	err             error
+	content           checkpointContentConfiguration
+	supervisor        *checkpointRecipient
+	initialAssignment bool
+	outcomeRecord     *checkpointOutcomeRecord
+	mu                sync.Mutex
+	journal           *checkpointJournal
+	collaboration     *Collaboration
+	correlation       Correlation
+	agentID           string
+	reservation, id   string
+	sequence          uint64
+	money             *checkpointMoneyRecord
+	ledgerRecorded    bool
+	physical          checkpointPhysicalRecord
+	err               error
 }
 
 // The same closed phase machine validates append and whole-history replay.
@@ -84,6 +92,9 @@ func checkpointValidateNative(r checkpointJournalRecord, previous []checkpointJo
 		return fail()
 	}
 	p := v.Physical
+	if s := v.Supervisor; s != nil && (!checkpointRecipientValid(*s) || s.AssignmentID == "" || s.Epoch == 0 || s.Participant != p.Participant || s.AgentID != p.AgentID || p.AssignmentID != "" || p.Epoch != 0) {
+		return fail()
+	}
 	if !checkpointRecordLabel(p.WorkID) || !checkpointRecordLabel(p.Participant) || !checkpointRecordLabel(p.AgentID) || p.Owner != "controller" || p.Kind != "native" {
 		return fail()
 	}
@@ -116,6 +127,9 @@ func checkpointValidateNative(r checkpointJournalRecord, previous []checkpointJo
 	before := checkpointPhysicalRecord{WorkID: p.WorkID, AssignmentID: p.AssignmentID, Epoch: p.Epoch, Participant: p.Participant, AgentID: p.AgentID, Owner: "controller", Kind: "native", Phase: "reserved", Acceptance: "not_accepted", Effects: "not_started", Accounting: "not_applicable", Error: checkpointSafeError{Category: "none"}}
 	allowed := v.Phase == "intent"
 	if prior != nil {
+		if prior.InitialAssignment != v.InitialAssignment || !reflect.DeepEqual(prior.Supervisor, v.Supervisor) {
+			return fail()
+		}
 		before = prior.Physical
 		next := map[string]string{"intent": "submitting waited", "submitting": "accepted waited", "accepted": "queued", "queued": "running finalizing", "running": "invoked finalizing", "invoked": "returned", "returned": "finalizing", "finalizing": "accounted", "accounted": "waited"}
 		allowed = checkpointOneOf(v.Phase, strings.Fields(next[prior.Phase])...)
@@ -142,6 +156,22 @@ func checkpointValidateNative(r checkpointJournalRecord, previous []checkpointJo
 	}
 	if want != p {
 		return fail()
+	}
+	if v.Outcome != nil {
+		if !v.Incomplete && v.Outcome.Error != r.Error || !p.Accepted && (v.Outcome.Content.State != "absent" || v.Outcome.Error != p.Error) {
+			return fail()
+		}
+		for _, old := range previous {
+			if n := old.Native; n != nil && n.IntentID == v.IntentID && n.Money != nil && (v.Outcome.AccountingTaskID != n.Money.TaskID || v.Outcome.AccountingRunID != n.Money.RunID) {
+				return fail()
+			}
+		}
+		if v.Phase != "waited" || v.Outcome.TaskID != p.TaskID || (v.Outcome.AgentID != p.AgentID && (p.Accepted || v.Outcome.AgentID != "")) {
+			return fail()
+		}
+		if err := checkpointValidateOutcome(*v.Outcome, content); err != nil {
+			return err
+		}
 	}
 	if v.LedgerRecorded && v.Phase != "accounted" && !v.Incomplete {
 		return fail()
@@ -199,7 +229,11 @@ func (h *Collaboration) checkpointNativeIntentLocked(r *collaborationIntentReque
 	if a := r.intent.assignment; a != nil {
 		p.AssignmentID, p.Epoch = a.row.AssignmentID, a.row.Epoch
 	}
-	observer := &checkpointNativeObserver{journal: j, reservation: reservation, id: newID(), physical: p, collaboration: h, correlation: r.intent.correlation, agentID: r.intent.lease.agent.c.id}
+	var supervisor *checkpointRecipient
+	if s := h.supervisor; s != nil && s.lease == r.intent.lease && checkpointOneOf(r.intent.kind, "supervisor", "schema_repair") {
+		supervisor = &checkpointRecipient{s.alias, s.lease.agent.c.id, s.roleID, s.lease.revision}
+	}
+	observer := &checkpointNativeObserver{content: j.snapshot.Options.Content, supervisor: supervisor, initialAssignment: r.intent.kind == "assignment", journal: j, reservation: reservation, id: newID(), physical: p, collaboration: h, correlation: r.intent.correlation, agentID: r.intent.lease.agent.c.id}
 	r.checkpoint = observer
 	r.context = context.WithValue(r.context, checkpointNativeKey{}, observer)
 	return observer.observe("intent", "", false, nil, nil)
@@ -260,13 +294,20 @@ func (o *checkpointNativeObserver) prepare(phase, task string, invoked bool, mon
 	position := j.snapshot.Position
 	j.mu.Unlock()
 	id := o.id + "-" + strconv.FormatUint(o.sequence+1, 10)
-	record := checkpointJournalRecord{ID: id, TransactionID: id, Owner: "controller", Kind: "native", Mutation: "physical", Disposition: "observed", Terminal: phase == "waited", Before: position, Native: &checkpointNativeRecord{Incomplete: poisoned, IntentID: o.id, Phase: phase, Physical: p, Money: money, LedgerRecorded: (phase == "accounted" || poisoned && phase == "waited") && o.ledgerRecorded}, Error: checkpointSafeError{Category: "none"}}
+	record := checkpointJournalRecord{ID: id, TransactionID: id, Owner: "controller", Kind: "native", Mutation: "physical", Disposition: "observed", Terminal: phase == "waited", Before: position, Native: &checkpointNativeRecord{Supervisor: o.supervisor, InitialAssignment: o.initialAssignment, Incomplete: poisoned, IntentID: o.id, Phase: phase, Physical: p, Money: money, LedgerRecorded: (phase == "accounted" || poisoned && phase == "waited") && o.ledgerRecorded}, Error: checkpointSafeError{Category: "none"}}
 	if phase == "waited" {
+		record.Native.Outcome = o.outcomeRecord
 		record.Error = safe
 	}
 	stage, err := j.stage(o.reservation, record)
 	if err != nil && poisoned && phase == "waited" && money != nil {
 		record.Native.Money = nil // Unrepresentable money cannot prevent physical settlement.
+		stage, err = j.stage(o.reservation, record)
+	}
+	if err != nil && phase == "waited" && record.Native.Outcome != nil {
+		o.err = err
+		record.Native.Incomplete = true
+		record.Native.Outcome = nil
 		stage, err = j.stage(o.reservation, record)
 	}
 	var tx *checkpointJournalTransaction
@@ -327,7 +368,7 @@ func (o *checkpointNativeObserver) accounting(cost Spending, invoked bool, ledge
 }
 
 func checkpointTerminalValidation(kind string, options checkpointJournalOptions) uint64 {
-	if kind == "native" || kind == "callback" || kind == "coordinator_request" || kind == "coordinator_validator" {
+	if kind == "status_policy" || kind == "native" || kind == "callback" || kind == "coordinator_request" || kind == "coordinator_validator" {
 		return 3*options.MaxBytes + options.MaxRecordBytes
 	}
 	return 2*options.MaxBytes + options.MaxRecordBytes

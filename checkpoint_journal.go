@@ -297,6 +297,9 @@ func (j *checkpointJournal) stage(id string, record checkpointJournalRecord) (*c
 	if err := checkpointValidateCoordinator(record, previous, checkpointReadLimits{MaxRecords: options.MaxHistory}, options.MaxRecordHistory); err != nil {
 		return nil, err
 	}
+	if err := checkpointValidateStatusPolicy(record, previous, options.Content, options.MaxRecordHistory); err != nil {
+		return nil, err
+	}
 	record.After, err = checkpointJournalNext(before, record.Mutation)
 	if err != nil {
 		return nil, err
@@ -320,6 +323,9 @@ func (j *checkpointJournal) stage(id string, record checkpointJournalRecord) (*c
 	result, err := checkpointJournalApply(rows, record.Changes, options.MaxRecordHistory)
 	if err != nil {
 		return nil, err
+	}
+	if !checkpointStatusGraph(record.StatusPolicy, result, previous) {
+		return nil, checkpointFailure(errCheckpointInvalid, "status_identity", nil)
 	}
 	// Unknown future row targets require every outstanding terminal slot.
 	if record.Terminal {
@@ -348,12 +354,21 @@ func (j *checkpointJournal) stage(id string, record checkpointJournalRecord) (*c
 	if (record.Callback != nil) != (reservation.Kind == "callback") {
 		return nil, checkpointFailure(errCheckpointInvalid, "callback_reservation", nil)
 	}
+	if (record.StatusPolicy != nil) != (reservation.Kind == "status_policy") {
+		return nil, checkpointFailure(errCheckpointInvalid, "status_reservation", nil)
+	}
+	if record.StatusPolicy != nil {
+		cost.History++
+		if !checkpointOneOf(record.StatusPolicy.Phase, "finalized", "published", "overflow") {
+			cost.Physical++
+		}
+	}
 	if record.Native != nil || record.Callback != nil {
 		cost.History++
 		cost.Physical++
 	}
 	validation := cost.Bytes + x.validationBytes
-	if record.Native != nil || record.Callback != nil || record.Coordinator != nil {
+	if record.Native != nil || record.Callback != nil || record.Coordinator != nil || record.StatusPolicy != nil {
 		validation += historyBytes
 	}
 	for _, row := range result {

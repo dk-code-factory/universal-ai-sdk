@@ -381,7 +381,7 @@ func checkpointProjectReport(c checkpointContentConfiguration, row WorkReport) (
 	if err != nil {
 		return checkpointReportRecord{}, err
 	}
-	return checkpointReportRecord{WorkID: row.Proposal.WorkID, AssignmentID: row.AssignmentID, AgentID: row.AgentID, Participant: row.Participant, TaskID: row.TaskID, Epoch: row.Epoch, Revision: row.Proposal.Revision, Kind: row.Proposal.Kind, Host: row.Host, Supervisor: row.Supervisor, Content: content}, nil
+	return checkpointReportRecord{Key: row.Proposal.Key, WorkID: row.Proposal.WorkID, AssignmentID: row.AssignmentID, AgentID: row.AgentID, Participant: row.Participant, TaskID: row.TaskID, Epoch: row.Epoch, Revision: row.Proposal.Revision, Kind: row.Proposal.Kind, Host: row.Host, Supervisor: row.Supervisor, Content: content}, nil
 }
 func checkpointProjectFence(c checkpointContentConfiguration, row WorkExecutionFence) (checkpointFenceRecord, error) {
 	reason, err := checkpointProjectText(c, "work_messages", row.Reason, nil, row.Reason != "", true)

@@ -38,7 +38,7 @@ func (h *Collaboration) pipelineRecordLocked(w *collaborationWork, a *assignedAs
 	}
 	return nil
 }
-func (h *Collaboration) pipelineAppendLocked(w *collaborationWork, a *assignedAssignment, kind, state string) *pipelineEvidence {
+func (h *Collaboration) pipelineAppendCapacityLocked(w *collaborationWork, a *assignedAssignment, kind string) (*pipelineCapacity, bool) {
 	var capacity *pipelineCapacity
 	for _, r := range h.coordinator.pipelineCapacity {
 		if r.work == w {
@@ -48,7 +48,7 @@ func (h *Collaboration) pipelineAppendLocked(w *collaborationWork, a *assignedAs
 	}
 	if capacity == nil {
 		h.stopLocked(ErrWorkLimit)
-		return nil
+		return nil, false
 	}
 	reserved := 0
 	for _, used := range capacity.terminal {
@@ -59,6 +59,13 @@ func (h *Collaboration) pipelineAppendLocked(w *collaborationWork, a *assignedAs
 	terminal := (kind == "seal" || (kind == "skipped" && a.initial == nil && h.pipelineSourceSettledLocked(w, a)) || kind == "terminal") && !capacity.terminal[a.pipelineStage]
 	if capacity.remaining == 0 || (!terminal && capacity.remaining <= reserved) || w.recipeRevision == ^uint64(0) {
 		h.stopLocked(ErrWorkLimit)
+		return nil, false
+	}
+	return capacity, terminal
+}
+func (h *Collaboration) pipelineAppendLocked(w *collaborationWork, a *assignedAssignment, kind, state string) *pipelineEvidence {
+	capacity, terminal := h.pipelineAppendCapacityLocked(w, a, kind)
+	if capacity == nil {
 		return nil
 	}
 	capacity.remaining--

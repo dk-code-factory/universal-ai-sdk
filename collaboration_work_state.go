@@ -172,6 +172,7 @@ type assignedWorkRecord struct {
 	workers         int
 }
 type workReportRecord struct {
+	checkpoint     *checkpointStatusObserver
 	stage          *PipelineStageReport
 	policyContext  context.Context
 	policyCancel   context.CancelCauseFunc
@@ -771,12 +772,20 @@ func (h *Collaboration) admitPipelineReportLocked(w *collaborationWork, report W
 		h.stopLocked(ErrCollaborationOverflow)
 		return WorkStatusResult{}, ErrCollaborationOverflow
 	}
-	if !h.assignedAdvanceLocked(w) {
+	if r.row.Revision == ^uint64(0) {
+		h.stopLocked(ErrWorkLimit)
 		return WorkStatusResult{}, ErrWorkLimit
 	}
 	report.ID = newID()
+	observer, observationErr := h.checkpointReportLocked(w, report, stage)
+	if observationErr != nil {
+		return WorkStatusResult{}, observationErr
+	}
+	if !h.assignedAdvanceLocked(w) {
+		return WorkStatusResult{}, ErrWorkLimit
+	}
 	result := WorkStatusResult{WorkID: p.WorkID, ReportID: report.ID, State: "pending"}
-	rec := &workReportRecord{report: report, stage: copyPipelineStageReport(stage), result: result}
+	rec := &workReportRecord{checkpoint: observer, report: report, stage: copyPipelineStageReport(stage), result: result}
 	r.reports[key] = rec
 	r.row.Reports = append(r.row.Reports, report)
 	if !report.Host && !report.Supervisor && stage == nil {
@@ -806,12 +815,14 @@ func (h *Collaboration) admitPipelineReportLocked(w *collaborationWork, report W
 	go h.evaluateWorkReport(w, rec, snapshot, pipelineSnapshot)
 	return result, nil
 }
-func (h *Collaboration) publishWorkStatusLocked(result WorkStatusResult) {
+func (h *Collaboration) publishWorkStatusLocked(result WorkStatusResult) bool {
 	select {
 	case h.assigned.results <- copyPipelineStatusResults([]WorkStatusResult{result})[0]:
+		return true
 	default:
 		h.stopLocked(ErrCollaborationOverflow)
 	}
+	return false
 }
 func (h *Collaboration) evaluateWorkReport(w *collaborationWork, rec *workReportRecord, snapshot AssignedWorkSnapshot, pipelineSnapshot PipelineWorkSnapshot) {
 	r := w.assigned
@@ -827,7 +838,12 @@ func (h *Collaboration) evaluateWorkReport(w *collaborationWork, rec *workReport
 	var decision WorkStatusDecision
 	var stageDecision *PipelineStageDecision
 	var err error
-	if w.pipeline != nil {
+	h.mu.Lock()
+	invokeErr := rec.checkpoint.invokeLocked()
+	h.mu.Unlock()
+	if invokeErr != nil {
+		err = invokeErr
+	} else if w.pipeline != nil {
 		d, e := h.pipeline.StatusPolicy(ctx, PipelineWorkReport{WorkReport: report, Stage: copyPipelineStageReport(rec.stage)}, copyPipelineWorkSnapshot(pipelineSnapshot))
 		decision = WorkStatusDecision{Revision: d.Revision, Status: d.Status, Reason: d.Reason}
 		stageDecision = copyPipelineStageDecision(d.Stage)
@@ -836,6 +852,9 @@ func (h *Collaboration) evaluateWorkReport(w *collaborationWork, rec *workReport
 		decision, err = h.assigned.options.StatusPolicy(ctx, report, copyAssignedWork(snapshot))
 	}
 	callbackErr := ctx.Err()
+	if observationErr := rec.checkpoint.returned(decision, stageDecision, err, callbackErr); observationErr != nil && err == nil {
+		err = observationErr
+	}
 	policyDeadline, _ := ctx.Deadline()
 	if rec.policyContext != nil {
 		policyDeadline = rec.policyDeadline
@@ -885,10 +904,28 @@ func (h *Collaboration) evaluateWorkReport(w *collaborationWork, rec *workReport
 	}
 	state := "unchanged"
 	if err == nil {
-		err = h.pipelineStageDecisionLocked(w, rec.stage, decision, stageDecision)
+		err = h.pipelineStageDecisionPreparedLocked(w, rec.stage, decision, stageDecision, false)
 		if err == nil && stageDecision != nil {
 			state = "committed"
 		}
+	}
+	if err == nil && decision.Status != "" && r.row.Revision == ^uint64(0) {
+		err = ErrWorkLimit
+	}
+	if err == nil && decision.Status != "" {
+		state = "committed"
+	}
+	if err != nil {
+		state = "rejected"
+	}
+	projectedResult := WorkStatusResult{WorkID: r.row.WorkID, ReportID: rec.report.ID, State: state, Decision: decision, Stage: stageDecision, Err: err}
+	if observationErr := rec.checkpoint.finalizeLocked(w, projectedResult); observationErr != nil {
+		err = observationErr
+		state = "rejected"
+		h.checkpointFailLocked(observationErr)
+	}
+	if err == nil {
+		err = h.pipelineStageDecisionLocked(w, rec.stage, decision, stageDecision)
 	}
 	if err == nil && decision.Status != "" {
 		if r.row.Revision == ^uint64(0) {
@@ -918,7 +955,8 @@ func (h *Collaboration) evaluateWorkReport(w *collaborationWork, rec *workReport
 	r.workers--
 	h.assigned.workers--
 	h.supervisorStatusResultLocked(rec)
-	h.publishWorkStatusLocked(rec.result)
+	published := h.publishWorkStatusLocked(rec.result)
+	rec.checkpoint.publishLocked(published)
 	h.signal()
 }
 

@@ -34,6 +34,9 @@ func (h *Collaboration) checkpointReserve(kind string, normal, terminal, history
 // checkpointCommitLocked preflights the entire original mutation before accepting
 // its provisional reservation. A failure leaves it cancellable without history.
 func (h *Collaboration) checkpointCommitLocked(id, kind string, terminal, claim bool, rows ...checkpointStateRecord) error {
+	return h.checkpointRowsLocked(id, checkpointJournalRecord{CapabilityDecisionID: h.checkpointOwners.decisionID, Owner: "collaboration", Kind: kind, Mutation: "logical", Disposition: "applied", Terminal: terminal, Error: checkpointSafeError{Category: "none"}}, claim, rows...)
+}
+func (h *Collaboration) checkpointRowsLocked(id string, record checkpointJournalRecord, claim bool, rows ...checkpointStateRecord) error {
 	j := h.journal
 	j.producerMu.Lock()
 	defer j.producerMu.Unlock()
@@ -49,7 +52,7 @@ func (h *Collaboration) checkpointCommitLocked(id, kind string, terminal, claim 
 			old = &before[i]
 			row.Version = old.Version
 		}
-		if old != nil && reflect.DeepEqual(*old, row) && !(row.Metadata != nil && (terminal || claim)) {
+		if old != nil && reflect.DeepEqual(*old, row) && !(row.Metadata != nil && (record.Terminal || claim)) {
 			continue
 		}
 		if old != nil {
@@ -58,14 +61,14 @@ func (h *Collaboration) checkpointCommitLocked(id, kind string, terminal, claim 
 		copy := row
 		changes = append(changes, checkpointJournalChange{Before: old, After: &copy})
 	}
-	if len(changes) == 0 {
+	if len(changes) == 0 && record.StatusPolicy == nil {
 		if claim {
 			return j.cancel(id)
 		}
 		return nil
 	}
 	name := newID()
-	record := checkpointJournalRecord{CapabilityDecisionID: h.checkpointOwners.decisionID, ID: name, TransactionID: name, Owner: "collaboration", Kind: kind, Mutation: "logical", Disposition: "applied", Terminal: terminal, Before: position, Changes: changes, Error: checkpointSafeError{Category: "none"}}
+	record.ID, record.TransactionID, record.Before, record.Changes = name, name, position, changes
 	stage, err := j.stage(id, record)
 	if err != nil {
 		return err
