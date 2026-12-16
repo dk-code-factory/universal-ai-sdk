@@ -23,6 +23,7 @@ type checkpointRuntimeOwners struct {
 	lifecycle    string
 	members      map[*collaborationLease]checkpointStateOwner
 	works        map[*collaborationWork]checkpointStateOwner
+	pendingWorks map[*collaborationWork]*checkpointWorkRecord
 }
 
 func (h *Collaboration) checkpointReserve(kind string, normal, terminal, history uint64) (string, error) {
@@ -302,6 +303,9 @@ func (h *Collaboration) checkpointWorkLocked(w *collaborationWork, state string,
 		return
 	}
 	v := *owner.row.Work
+	if pending := h.checkpointOwners.pendingWorks[w]; pending != nil {
+		v = *pending
+	}
 	terminal := checkpointOneOf(v.State, "completed", "failed", "cancelled")
 	if !terminal {
 		if state != "" {
@@ -330,11 +334,18 @@ func (h *Collaboration) checkpointWorkLocked(w *collaborationWork, state string,
 		v.Publication = publication
 	}
 	owner.row.Work = &v
-	h.checkpointOwners.works[w] = owner
 	if err := h.checkpointCommitLocked(owner.reservation, "work", settled, false, owner.row); err != nil {
+		// Cleanup retries the original terminal intent without exposing it as
+		// accepted state to independent status-policy transactions.
+		if h.checkpointOwners.pendingWorks == nil {
+			h.checkpointOwners.pendingWorks = make(map[*collaborationWork]*checkpointWorkRecord)
+		}
+		h.checkpointOwners.pendingWorks[w] = &v
 		h.checkpointFailLocked(err)
 		return
 	}
+	h.checkpointOwners.works[w] = owner
+	delete(h.checkpointOwners.pendingWorks, w)
 }
 func (h *Collaboration) checkpointFailLocked(err error) {
 	// Cleanup must continue even when journal bounds are exhausted. This is a

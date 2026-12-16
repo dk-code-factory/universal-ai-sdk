@@ -1,0 +1,431 @@
+# Typed data pipelines
+
+`github.com/dkropachev/universal-ai-sdk/data` provides typed, guarded datasets.
+One pipeline definition serves many keyed instances. A scoped access handle
+produces ordinary `[]agents.Tool`, exact tool names, and prompt instructions.
+Neither `agents.AgentConfig` nor `agents.Tool` needs additional fields.
+
+See the [offline example index](../examples/data/README.md),
+[public types](../data/types.go), and [package implementation](../data/).
+
+## Lifecycle and identity
+
+1. Create `NewMemoryStore(StoreOptions{})`, or on Linux call
+   `OpenFileStore(ctx, absoluteDirectory, StoreOptions{})`.
+2. Call `New(Options{Store: store, Namespace: "engineering"})`.
+3. Register `Define[K,T](catalog, PipelineSpec[K,T]{...})` before `catalog.Start(ctx)`.
+4. Select an instance with `pipeline.For(key)`. This validates and copies the key
+   through its codec, without creating stored data or starting work.
+5. Use host methods or `instance.OpenAccess(ctx, AccessOptions{Role: ...})`.
+6. Close access handles, maintenance handles, pins, and read views. Close the
+   catalog before the caller-owned store.
+
+Construction and registration perform no model work. Callback-only pipelines
+need no backend. Managed profiles compile into ordinary SDK configurations at
+startup; their agent instances are created lazily for independent jobs. Catalog
+startup's context controls initialization; `Close` owns background cancellation
+and joins workers. User callbacks and backends must honor their contexts.
+Submission, revision, approval, and refresh recheck admission after host callbacks
+and source capture. If shutdown wins before the commit, they return `ErrClosed`;
+queued work committed before shutdown remains owned and can be interrupted.
+
+An instance's identity is `(Namespace, PipelineID, canonical DataKey)`. Key
+punctuation has no authorization meaning. `Address()` returns this identity.
+Pipeline IDs and revisions must be nonempty. Contract and codec IDs include a
+version, for example `pr-decision/v1` and `repo-pr/v1`. Change the pipeline or
+input revision whenever output-affecting behavior changes. Incompatible key,
+record-schema, or pipeline-scope redefinitions return `ErrContractMismatch`.
+Pending work cannot publish through an obsolete pipeline definition.
+
+`PipelineSpec` contains `ID`, `Name`, `Description`, `Revision`, `Key`,
+`Contract`, `Scope`, `Mode`, `Inputs`, one required `Guard`, optional `Resolver`,
+`Roles`, `Concurrency`, `Retention`, and `Limits`. Default storage mode is
+`Durable`; default concurrency policy is `Revalidate`.
+
+## Contracts, records, and scope
+
+`StringKey()` accepts nonempty strings. `JSONKey[K](id, validate)` encodes typed
+keys with stable JSON object ordering and an optional typed validator.
+`JSONContract[T](id, schema, validate)` requires an explicit, valid,
+self-contained JSON Schema. External schema retrieval is disabled. Both encode
+and decode validate the schema and optional typed validator. Tools, upstream
+captures, and managed workers use the contract wire encoding for custom codecs. Registration
+freezes and validates the wire schema, including custom `Contract` codecs.
+
+A `Record[T]` contains:
+
+| Field | Meaning |
+|---|---|
+| `ID`, `Revision` | Host-assigned stable identity and revision |
+| `Key` | Unique short name within the instance |
+| `Title`, `Context` | Short title and full supporting context |
+| `Value` | Contract-validated payload |
+| `Scope` | Exact labels and repository-relative directory paths |
+| `Sources` | URI, revision, location, and quote claims |
+
+To rename a record, set `Change.Key` to its old key and `Change.Record.Key` to
+its new key. The host preserves its ID and increments its revision. Updates and
+deletes require the exact `ExpectedRevision`; creates use zero. Caller-supplied
+IDs cannot create records or replace an existing record's identity.
+
+Pipeline scope is inherited by records. Role, binding, and query scopes narrow
+that scope. Labels match exactly; normalized paths respect directory boundaries
+(`src/a` does not include `src/ab`). Records with unrestricted paths cannot be
+read through a path-restricted binding. An out-of-scope get returns
+`ErrNotFound`. Source references submitted by contributors remain claims for the
+guard to assess; captured revisions separately retain host provenance.
+
+## Immutable reads and freshness
+
+Host methods:
+
+```go
+instance.Acquire(ctx, data.AcquireOptions{Sources: selection, Freshness: data.RequireCurrent})
+instance.OpenSnapshot(ctx, snapshotID)
+view.Snapshot()
+view.Get(ctx, "record-key")
+view.List(ctx, data.Query{Scope: scope, Search: "text", Limit: 20, Cursor: cursor})
+view.Export(ctx, query, func(record data.Record[Payload]) error { /* consume */; return nil })
+view.Close()
+```
+
+A `ReadView` always represents one immutable snapshot. `SnapshotInfo` exposes
+ID, address, revision, creation time, exact source manifest, build key, and
+refresh status. `List` returns `Page[RecordSummary]`; summaries contain ID,
+revision, key, title, and scope. `Search` matches key, title, and context,
+case-insensitively. Host `Export` streams complete matching records; tool export
+is additionally byte-bounded.
+
+| Freshness | Behavior |
+|---|---|
+| `RequireCurrent` (default) | Capture sources and wait for the matching accepted build; fail if it fails |
+| `AllowStale` | Start refresh, allow an existing accepted snapshot, expose its actual manifest/status |
+| `CachedOnly` | Start no capture, ingestion, or model work; an explicit source selection without a cached head returns `ErrNotFound` |
+
+`SourceSelection` maps binding IDs to `SourceSelector{Ref: ...}` or an exact
+captured `Revision`. They are mutually exclusive. Exact revisions must remain
+available in the store; metadata-only evidence cannot supply omitted bytes.
+File and HTTP sources do not accept mutable refs. Git sources accept refs and
+record the exact commit identity.
+
+Pagination cursors bind the snapshot, query, and restrictions. They are
+integrity-protected and expire after five minutes. A continued paginated read
+keeps its original snapshot in every access consistency mode. Cursor-only pins
+have a fixed expiration and do not renew indefinitely. `ErrCursorExpired`
+identifies an expired or unavailable cursor; changing its query is forbidden.
+
+`catalog.List(ctx, InstanceQuery{PipelineID, Scope, Limit, Cursor})` returns
+instance addresses, names, descriptions, scopes, and current snapshots.
+
+## Roles and tools
+
+Configure named roles in `PipelineSpec.Roles`. Helpers return independent policies:
+
+| Policy | Operations | Default writes |
+|---|---|---|
+| `ReaderPolicy()` | List, get, search, export | None |
+| `ContributorPolicy()` | Propose, status, revise | Create; require source claims |
+| `EditorPolicy()` | All seven | Create, update, delete |
+
+`AccessPolicy` contains `Operations`, `Scope`, and `Writes`.
+`WritePolicy` has `AllowCreate`, `AllowUpdate`, `AllowDelete`, `RequireSources`.
+A host can customize these fields, including write-only update roles.
+
+```go
+access, err := instance.OpenAccess(ctx, data.AccessOptions{
+    Role: "editor", Principal: "review-workflow",
+    ToolPrefix: "pr_decisions", Consistency: data.ReadYourWrites,
+})
+// Handle err and defer access.Close().
+config := agents.AgentConfig{Provider: agents.Codex, Tools: access.Tools()}
+propose, err := access.Tool(data.OpPropose)
+prompt := fmt.Sprintf("Use %s to propose decisions.\n%s", propose.Name, access.Instructions())
+```
+
+`ToolNames()` exactly matches `Tools()` in stable operation order.
+`Tool(operation)` returns `ErrForbidden` for an unavailable operation. Returned
+schemas and definitions are independent copies. Names must match the SDK's
+`^[a-zA-Z][a-zA-Z0-9_]{0,63}$` rule. The default prefix is `data`; use distinct
+prefixes for overlapping tools installed on one agent. The SDK rejects duplicate
+names at agent construction.
+
+| Operation | Suffix | JSON arguments |
+|---|---|---|
+| `OpList` | `list` | `scope`, `limit`, `cursor` (optional) |
+| `OpGet` | `get` | `key` |
+| `OpSearch` | `search` | `search`, `scope`, `limit`, `cursor` |
+| `OpExport` | `export` | `scope`, `search` |
+| `OpPropose` | `propose` | `request_key`, `changes` |
+| `OpProposalStatus` | `proposal_status` | `proposal_id` |
+| `OpReviseProposal` | `revise_proposal` | `proposal_id`, `expected_revision`, `request_key`, `changes` |
+
+Direct invocation of returned handlers performs the same schema, access,
+revision, and byte-limit checks. Arguments cannot select another instance,
+elevate the role, stamp origin, approve a conflict, or publish directly.
+Handlers stamp base snapshot, binding authority, and host principal. Write-only
+bindings see their own proposal status and permitted guard feedback. Broader
+proposal inspection requires record-read authority and matching scope.
+
+Example propose wire arguments (replace `value` with your contract's payload):
+
+```json
+{"request_key":"review-1","changes":[{"kind":"put","key":"tests","expected_revision":1,"record":{"key":"tests","title":"Test policy","context":"Run tests before publishing.","value":{"text":"go test ./..."},"sources":[{"uri":"https://example.invalid/review","revision":"1"}]}}]}
+```
+
+Example receipt and status call:
+
+```json
+{"id":"host-generated-proposal-id","revision":1}
+```
+
+```json
+{"proposal_id":"host-generated-proposal-id"}
+```
+
+Tool names, schemas, and instructions are fixed before agent startup. Context
+injection and output interception adapters are outside v1.
+
+## Access consistency
+
+`AccessOptions` includes `Role`, `Scope`, `Principal`, `ToolPrefix`, `Sources`,
+`Freshness`, and `Consistency`.
+
+| Consistency | Behavior |
+|---|---|
+| `Pinned` (default) | Keep the initial snapshot until host `Advance` |
+| `ReadYourWrites` | Advance to the actual publication snapshot of the binding's own proposal |
+| `Latest` | Sample the accepted head for each new read |
+
+Rebased publications include concurrent accepted commits. `access.Acquire(ctx)`
+returns a new caller-owned scoped read view. `access.Advance(ctx, options)`
+explicitly acquires and pins a new snapshot. Access checks can schedule refresh
+through `OnAccess`; consistency still governs which accepted snapshot is read.
+`Advance` also moves maintenance interest to the new source selection.
+Closing access stops new calls and releases its views and maintenance interest.
+Already admitted proposals continue; cancellation is explicit.
+
+## Proposals, guards, resolvers, and approval
+
+`Submit(ctx, Proposal[T]{RequestKey, Base, Changes})` returns a durable
+`Submission{ID, Revision, RunID}` immediately after admission. The guard runs
+outside the submitting tool call. `Proposal`, `WaitProposal`, `ReviseProposal`,
+and `CancelProposal` provide host control. Revisions replace the entire proposed
+change set and require the expected proposal revision and a new request key.
+Identical retries return the retained receipt; reusing a request key with
+changed content returns `ErrConflict`.
+
+A proposal contains `Put`, `Delete`, or `RetractSource` changes. Retraction names
+an exact `SourceRevisionID`; removing one support leaves a record supported by
+other sources intact. Every accepted proposal publishes all changes atomically.
+
+Statuses: `Queued`, `Reviewing`, `ChangesRequested`, `Conflicted`, `Rejected`,
+`Published`, `Cancelled`, `Failed`, `Interrupted`. `ProposalState[T]` includes
+submission, typed proposal, status, decision, publication snapshot, timestamps,
+and safe failure code. After optional proposal-body history expires,
+`HistoryPruned` marks a retained decision receipt whose proposal body is omitted.
+Wait returns at a terminal review outcome, including a
+repair request or unresolved conflict.
+
+`Guard[K,T].Review` (or `GuardFunc`) receives the typed key and proposal, exact
+immutable review view, host-stamped `Origin`, and valid override grants. It
+returns `Accept`, `Reject`, `RequestChanges`, or `ReportConflict` with a reason,
+indexed repair requests, or stable conflict IDs and record IDs/revisions.
+
+An optional `Resolver`/`ResolverFunc` can return `KeepExisting`, `UseProposed`,
+`ReplaceProposal`, or `Unresolved`. A replacement is schema- and authority-checked
+and reviewed again. Resolver authority comes from host configuration.
+
+`Approve(ctx, Approval{RequestKey, ProposalID, ProposalRevision, Conflicts,
+Actor, Reason, ExpiresAt})` is host-only. It creates an `OverrideGrant` with a
+generated ID and exact proposal digest. Each `ConflictRef` must match a reported
+conflict and its record revisions. Expired grants, changed conflicting records,
+or newly reported conflicts need new resolution. Approval never bypasses
+contract, scope, source, or concurrency checks.
+
+Review starts against the proposal's base. Publication compares the relevant
+accepted head again. `Revalidate` reviews against changed state within the
+configured bound; `RejectStale` reports a conflict. Record revision checks remain
+mandatory during revalidation. There is no silent last-writer-wins behavior.
+
+## Inputs and captured provenance
+
+An `Input[K,T]` contains `ID`, `Revision`, `Sources`, `Ingest`, and `Triggers`.
+`SourceResolver[K]` returns ordered `SourceBinding{ID, Source}` values for the
+key and selection. `Source.Capture` receives the selector, previous capture, and
+byte limit. Captures record source identity, content digest, exact bytes, media
+type, safe URI, capture time, origin metadata, explicit absence, and optional
+upstream snapshot identity. IDs are generated from host-captured content.
+
+Built-in sources:
+
+| Constructor | Options |
+|---|---|
+| `FileSource` | Absolute `Path`, optional `MediaType` |
+| `GitFileSource` | Absolute `Directory`, repository-relative `Path`, default `Ref` |
+| `HTTPSource` | `URL`, required caller-owned `Client`, `Headers`, optional `MediaType` |
+| `PipelineSource(instance, acquireOptions)` | Canonical upstream records, contract/schema, and exact snapshot |
+
+HTTP credentials remain in host configuration; URIs exclude userinfo, query,
+and fragment. Capture errors and events exclude credentials and source content.
+An absent file, absent Git tree entry, or HTTP 404/410 is an explicit absence;
+other capture failures fail freshness checks.
+
+`Ingestor`/`IngestorFunc` receives key, captured sources, immutable current view,
+previous manifest, and optional repair decision. Its output describes a complete
+replacement of the selected inputs' contributions. The host reconciles removed
+support and adds captured provenance before guard review. Contributions from
+unselected inputs and independent supporting sources survive refresh. Input
+ownership is tracked separately from source claims, including when several
+inputs share an identical captured revision.
+
+Build identity includes address, exact ordered manifest, pipeline/input
+revisions, codec/contract IDs, and accepted override state. Identical builds
+share work across processes. Distinct manifests retain distinct snapshots.
+Desired generations prevent late builds from moving a selector backward.
+Pipeline sources pin exact upstream snapshots in the same store; nested capture
+rejects dependency cycles. Retention preserves exact upstream evidence.
+
+`AgentIngestor[K,T](AgentSpec{Config: ...})` and `AgentGuard[K,T](...)` compile
+generated typed proposal/decision schemas. An incompatible caller output schema
+fails explicitly. Set backend, accounting, concurrency, prices, and spending
+limits through `Options.Agents`, whose `Agents` map must be empty. Independent
+jobs use fresh SDK conversations. SDK provider support for native schemas still
+applies; an unsupported provider/setup is an error, without prompt emulation.
+
+External contributors use access tools and need no managed ingestion worker.
+
+## Refresh and maintenance
+
+`Refresh(ctx, RefreshOptions{Sources, InputIDs, RequestKey, Force})` resolves and
+captures sources, then returns a durable run handle. Capture and condition
+callbacks use the caller's context and active-run deadline. Model/ingestion work
+continues under the catalog after admission. `Force` intentionally creates a new
+build. `Run.ID`, `Run.Status`, and `Run.Wait` expose durable outcomes.
+
+`Maintain(ctx, selection)` creates explicit background interest until
+`Maintenance.Close`; access handles also maintain interest. `TriggerPolicy`
+contains `OnAccess`, `PollEvery`, `WatchFiles`, `Every`, and `Condition`.
+Conditions run outside store locks and receive key, event, previous manifest,
+current captured manifest when available, and last successful run time.
+
+Events distinguish access, source change, poll, interval, upstream publication,
+and host signal. `Notify(ctx, TriggerEvent{ID, Kind, Payload})` supplies an
+idempotent host signal. Native watches use fsnotify v1.8.0, watch directories to
+observe replacement, and trigger recapture. Overflow triggers rescan; polling
+reconciles missed events. A watched input without an explicit poll interval
+reconciles every thirty seconds. Timers, watches, and upstream checks run only
+while an interest exists. Filesystem events are never treated as content hashes.
+
+An upstream publication is attempted when its new head is observed. If capture
+or admission fails, configure polling, issue an explicit `Refresh`/`Notify`, or
+wait for a later publication to try again; the upstream event has no automatic
+retry guarantee.
+
+## Retention and limits
+
+Storage modes:
+
+| Mode | Meaning |
+|---|---|
+| `Durable` | Accepted current data is primary state, retained independently of source availability |
+| `Cache` | Unreferenced derived data may expire and rebuild |
+| `Ephemeral` | Eligible for collection after active references end |
+
+Call `catalog.Collect(ctx)` to collect eligible history. The returned
+`RetentionReport` counts snapshots, sources, proposals, runs, and reclaimed
+logical bytes. `view.Pin(ctx, "release evidence")` creates a named renewable pin;
+close it explicitly. Active reads, pending work, durable heads, and evidence
+closure are protected. Crashed-process pins expire with their leases.
+
+A nil retention policy selects these defaults:
+
+| Setting | Default |
+|---|---|
+| Superseded snapshots | Keep five; seven-day idle expiry; LRU |
+| Captured source evidence | Retain content; unreferenced TTL seven days |
+| Rejected proposal history | Seven days |
+| Run details | Fourteen days |
+| Unreferenced decisions | Ninety days |
+| Referenced decisions/approvals | Survive with retained snapshots |
+| Pin lease / renewal | Sixty / twenty seconds |
+| Per-pipeline budget | 512 MiB; reject growth when protected state exhausts it |
+
+An explicit `RetentionPolicy` replaces defaults. Zero age/idle/history/source
+TTLs disable their corresponding expiry. Pin lease and renewal must be positive,
+with renewal shorter than lease. `SnapshotRetention` has `KeepLast`, `MaxAge`,
+`IdleTTL`, `Eviction` (`LeastRecentlyUsed` or `OldestFirst`), and optional `Rank`
+callback. Ranking runs outside locks and protection is rechecked before deletion.
+`SourceRetention` selects `CapturedEvidence` or `ReferenceMetadata`; the latter
+can omit source bytes while preserving provenance and marks `ContentOmitted`.
+`HistoryRetention`, `PinPolicy`, and `RetentionBudget` control history, leases,
+and `MaxBytes`/`OnFull`. Protected data is never silently evicted.
+
+The pipeline budget counts serialized retained data and its durable indexes,
+including instance heads, selector generations, build and request receipts, source
+ownership, and generation-index entries. Shared evidence is charged to each
+pipeline that retains it. Definition configuration, process pins, and shared store
+bookkeeping are covered by the store budget.
+Pending jobs reserve bounded status, receipt, and completion metadata at admission;
+mutable timestamps and source-omission metadata are also reserved. Completed
+jobs release their unused reservation. Pipeline and store budgets both charge this
+capacity. Store accounting also reserves pin-expiry timestamps. Transaction
+admission preserves room for the largest document needed to claim pending work
+or renew a live pin, alongside the generation manifest. Lease renewal splits a
+batch when it exceeds capacity and checks expiry after acquiring storage, so it
+cannot revive expired ownership.
+
+Full review decisions also count toward retention and store limits. When feedback
+cannot fit, a compact receipt preserves proposal request-key retries. Pending
+repair or conflict feedback becomes `Failed` with failure code `retention_budget`.
+Cancellation and interruption retain their terminal outcome and existing failure
+code. Referenced published decisions and approvals remain protected.
+
+`Limits` defaults (catalog values can be overridden per pipeline):
+
+| Field | Default |
+|---|---|
+| `MaxPendingRuns`, `MaxPendingProposals` | 128 / 1,024 |
+| `MaxRecordBytes`, `MaxProposalBytes` | 256 KiB / 4 MiB |
+| `MaxSourceBytes`, `MaxExportBytes` | 16 MiB / 4 MiB |
+| `MaxPageSize`, `MaxCursorPins` | 100 / 16 per access |
+| `MaxRepairs`, `MaxRevalidations` | Three / three |
+| `MaxRunDuration` | Ten minutes |
+
+Zero limit fields inherit defaults; negative fields are invalid.
+`StoreOptions.MaxBytes` defaults to 1 GiB; `MaxTransactionBytes` defaults to
+64 MiB and counts newly written objects and the generation manifest.
+
+## Storage, recovery, errors, and events
+
+The portable memory store and Linux local file store share transactional state
+semantics. The file store uses short shared/exclusive flock transactions,
+immutable content objects, generation manifests, and one atomically replaced
+root. New objects are synced before root publication; the parent directory is
+synced after replacement. No storage lock spans model work, source network I/O,
+or a user callback. The directory is private host-owned storage; cooperative
+processes share the same lock inode. Supported filesystems are ext4, XFS,
+Btrfs, and overlayfs; other filesystem types are rejected. This is separate
+from checkpoint storage.
+
+Heads, jobs, decisions, leases, pins, and idempotency receipts are transactional.
+Workers have fencing generations and renewable leases. An expired worker cannot
+publish; uncertain model work becomes `Interrupted` and is not automatically
+replayed. A fresh host refresh/request is an explicit new action. After
+`ErrCommitUncertain`, inspect durable status and reconcile the original request
+key before retrying. Retrying identical submissions recovers retained receipts.
+
+Errors support `errors.Is`: `ErrInvalidConfig`, `ErrInvalidKey`,
+`ErrContractMismatch`, `ErrInvalidRecord`, `ErrNotFound`, `ErrForbidden`,
+`ErrConflict`, `ErrStale`, `ErrCursorExpired`, `ErrLimit`, `ErrBusy`, `ErrClosed`,
+`ErrInterrupted`, and `ErrCommitUncertain`.
+
+`Options.OnEvent` receives kind, address, run/proposal/snapshot identifiers,
+timestamp, and safe failure code. Record content, prompts, and credentials are
+excluded. Durable status APIs remain the source of truth. Keep callbacks quick
+and concurrency-safe; do not synchronously close the catalog from its callback.
+
+V1 excludes distributed storage, automatic schema migration, workflow-local data
+copies, semantic/vector search, and automatic context/output adapters.
+Follow-up work: [cost-aware eviction](https://github.com/dk-code-factory/universal-ai-sdk/issues/153),
+[checkpoint history thinning](https://github.com/dk-code-factory/universal-ai-sdk/issues/154),
+and [lifecycle archival](https://github.com/dk-code-factory/universal-ai-sdk/issues/155).

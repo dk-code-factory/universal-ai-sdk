@@ -41,12 +41,21 @@ jobs:
           fi
       - run: go mod download
       - run: go mod verify
-      - run: go test -race -count=1 ./...
+      # Each package has parallel suites and native subprocess fixtures. Run
+      # packages one at a time so their bounded deadlines do not compete.
+      - run: go test -race -count=1 -p 1 ./...
         env:
           # Native fixtures also run this race-instrumented test binary.
           GORACE: atexit_sleep_ms=0
       - run: go vet ./...
       - run: ./scripts/check-downstream.sh
+      - run: ./scripts/check-data-downstream.sh
+      - run: ./scripts/check-data-examples.sh
+        env:
+          DATA_EXAMPLE_RACE: '1'
+          GORACE: atexit_sleep_ms=0
+      - name: Build without CGO
+        run: CGO_ENABLED=0 go build ./...
       - name: Check dependency metadata
         run: |
           go mod tidy

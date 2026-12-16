@@ -51,3 +51,10 @@ go test -run '^TestLiveSmoke(Codex|Claude)$' -count=1 -v
 ```
 
 These reuse prepared credentials, including an existing `CLAUDE_CODE_OAUTH_TOKEN` environment value. They never invoke Login or installation. Each provider gets three short messages, a unique Go-tool sentinel, repeated-handle checks, conversation recall and accounting/cleanup assertions. Optional `UNIVERSAL_LIVE_CODEX_MODEL` and `UNIVERSAL_LIVE_CLAUDE_MODEL` select models explicitly. Keep the runtime's credential files private.
+
+## Typed data pipelines
+
+[Six offline data examples](data/README.md) cover PR decisions and scoped tools,
+managed repository-rule ingestion, external contributors, upstream composition,
+concurrent processes, and retention. Run `../scripts/check-data-examples.sh` from
+this directory, or `./scripts/check-data-examples.sh` from the repository root.

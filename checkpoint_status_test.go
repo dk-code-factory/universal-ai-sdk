@@ -30,7 +30,32 @@ func statusStart(t *testing.T, f *assignedFixture, input chan AssignedWork, id s
 	input <- assignedInput(id, false)
 	a := collabReceive(t, f.h.AssignedAdmissions())
 	journalFailIf(t, !a.Admitted, a)
-	return []collaborationToolSession{collabReceive(t, f.sessions), collabReceive(t, f.sessions)}
+	sessions := []collaborationToolSession{collabReceive(t, f.sessions), collabReceive(t, f.sessions)}
+	statusWaitQueued(t, f, id, sessions)
+	return sessions
+}
+
+// A backend can enter before the queued event updates the collaboration's read
+// set. Freeze that startup state before proposing or exhausting journal bounds.
+func statusWaitQueued(t *testing.T, f *assignedFixture, id string, sessions []collaborationToolSession) {
+	t.Helper()
+	collabEventually(t, func() bool {
+		f.h.mu.Lock()
+		defer f.h.mu.Unlock()
+		for _, session := range sessions {
+			found := false
+			for _, assignment := range f.h.byID[id].assigned.assignments {
+				if assignment.row.TaskID == session.request.TaskID {
+					found = true
+					break
+				}
+			}
+			if !found {
+				return false
+			}
+		}
+		return true
+	})
 }
 func statusFinish(sessions []collaborationToolSession) {
 	for _, s := range sessions {
@@ -364,6 +389,8 @@ func TestCheckpointStatusPipelineReportsKeepOriginalOutput(t *testing.T) {
 		o.Journal = &CheckpointJournalOptions{Content: CheckpointJournalContent{Policy: CheckpointContentPolicy{Categories: []string{"reports"}}, Reports: CheckpointContentBounds{MaxBytes: 8192}}}
 	})
 	pipelineSubmit(t, f, input, "pipeline-status")
+	first := collabReceive(t, f.sessions)
+	statusWaitQueued(t, f, "pipeline-status", []collaborationToolSession{first})
 	statusPropose(t, f, "pipeline-status", "wrong-stage")
 	result := collabReceive(t, f.h.WorkStatusResults())
 	journalFailIf(t, result.State != "rejected" || !errors.Is(result.Err, ErrPipeline) || !reflect.DeepEqual(result.Stage, bad), result)
@@ -372,9 +399,8 @@ func TestCheckpointStatusPipelineReportsKeepOriginalOutput(t *testing.T) {
 	last := facts[len(facts)-1]
 	journalFailIf(t, last.Phase != "published" || last.Result.StageID != label || last.Result.AssignmentID != label || last.Result.OutputID != label || last.Returned.Stage.State != "included", last)
 	close(input)
-	for range 2 {
-		finishPeerSession(collabReceive(t, f.sessions))
-	}
+	finishPeerSession(first)
+	finishPeerSession(collabReceive(t, f.sessions))
 	collabReceive(t, f.h.AssignedOutcomes())
 	collabDone(t, f.h.Done())
 	count := 0
@@ -467,4 +493,32 @@ func TestCheckpointStatusEnvelopeAllocationBound(t *testing.T) {
 		t.Logf("report bytes=%d allocated bytes/op=%d", len(content), allocation.AllocedBytesPerOp())
 		journalFailIf(t, allocation.AllocedBytesPerOp() > 8*int64(j.snapshot.Options.MaxRecordBytes), allocation)
 	}
+}
+
+func TestCheckpointFailedWorkWritePreservesOwnerProjection(t *testing.T) {
+	f, input := statusFixture(t, nil, func(context.Context, WorkReport, AssignedWorkSnapshot) (WorkStatusDecision, error) {
+		return WorkStatusDecision{}, nil
+	})
+	statusStart(t, f, input, "failed-write")
+	f.h.mu.Lock()
+	defer f.h.mu.Unlock()
+	work := f.h.byID["failed-write"]
+	before := f.h.checkpointOwners.works[work].row
+	journal := f.h.journal
+	journal.mu.Lock()
+	maximum, position := journal.snapshot.Options.MaxValidationBytes, journal.snapshot.Position
+	journal.snapshot.Options.MaxValidationBytes = journal.snapshot.ValidationUsed + journal.snapshot.ValidationReserved
+	journal.mu.Unlock()
+	defer func() {
+		journal.mu.Lock()
+		journal.snapshot.Options.MaxValidationBytes = maximum
+		journal.mu.Unlock()
+	}()
+	f.h.checkpointWorkLocked(work, "cancelled", true, false, "pending", context.Canceled)
+	journalError(t, f.h.err, errCheckpointLimit)
+	journal.mu.Lock()
+	afterPosition := journal.snapshot.Position
+	journal.mu.Unlock()
+	journalFailIf(t, afterPosition != position, "failed write changed journal position", position, afterPosition)
+	journalFailIf(t, !reflect.DeepEqual(before, f.h.checkpointOwners.works[work].row), "failed write advanced owner projection")
 }

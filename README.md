@@ -1,5 +1,9 @@
 # universal-ai-sdk
 
+Typed, guarded datasets are available in the [`data` package](docs/data-pipelines.md).
+One pipeline serves many keyed instances and provides scoped ordinary agent tools.
+See the [six offline data examples](examples/data/README.md).
+
 [![CI](https://github.com/dkropachev/universal-ai-sdk/actions/workflows/ci.yml/badge.svg)](https://github.com/dkropachev/universal-ai-sdk/actions/workflows/ci.yml)
 
 A Go library for workflows that coordinate Codex, Claude Code, and Antigravity. Each agent object owns a private native conversation, a FIFO message queue, Go tools, callbacks, and accounting. Your workflow imports the module and builds its own executable.
