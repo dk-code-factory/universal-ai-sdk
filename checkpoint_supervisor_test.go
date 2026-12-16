@@ -269,11 +269,29 @@ func TestCheckpointSupervisorHeldHostDecision(t *testing.T) {
 }
 
 func TestCheckpointSupervisorAdmissionHistoryBound(t *testing.T) {
-	f := supervisorJournalFixture(t, SupervisorOptions{MaxRepairs: 42}, nil)
+	testCheckpointSupervisorAdmissionRejected(t, SupervisorOptions{MaxRepairs: 42}, 0)
+}
+
+func TestCheckpointSupervisorAdmissionEscapedTerminalBound(t *testing.T) {
+	testCheckpointSupervisorAdmissionRejected(t, SupervisorOptions{}, 2704)
+}
+
+func testCheckpointSupervisorAdmissionRejected(t *testing.T, options SupervisorOptions, recordBytes uint64) {
+	t.Helper()
+	f := supervisorJournalFixture(t, options, nil)
 	source := f.start(t, "bounded")
 	defer finishPeerSession(source)
+	if recordBytes != 0 {
+		f.h.mu.Lock()
+		f.h.journal.snapshot.Options.MaxRecordBytes = recordBytes
+		f.h.mu.Unlock()
+	}
 	_, err := peerCall(t, source, map[string]any{"action": "propose", "key": "bounded", "content": "private proposal", "recipients": []string{"b"}})
 	journalError(t, err, ErrCheckpointLimit)
+	if recordBytes != 0 {
+		var failure *checkpointError
+		journalFailIf(t, !errors.As(err, &failure) || failure.Operation() != "supervisor_terminal_bytes", "wrong rejection owner", err)
+	}
 	f.h.mu.Lock()
 	s := f.h.supervisor
 	unchanged := len(s.records) == 0 && len(s.byRequest) == 0 && s.active == 0 && s.turns == 0 && len(s.rootTurns) == 0
@@ -344,6 +362,7 @@ func TestCheckpointSupervisorStrictDecisionHistory(t *testing.T) {
 	finishPeerSession(source)
 	call := collabReceive(t, f.calls)
 	reply := supervisorReplyFor(call, "accept")
+	reply.Decision.ID = strings.Repeat("\x01", 256)
 	reply.Decision.Effects.Grants = []CoordinatorGrant{{Participant: "b", Operations: []string{"peer"}}}
 	supervisorSend(call, reply)
 	result := collabReceive(t, f.h.SupervisorResults())
@@ -382,6 +401,14 @@ func TestCheckpointSupervisorStrictDecisionHistory(t *testing.T) {
 		}
 	}
 	journalFailIf(t, !deniedDecision, "original denied decision missing")
+	facts := supervisorFacts(t, f.h)
+	last := facts[len(facts)-1]
+	journalFailIf(t, last.DecisionID != reply.Decision.ID || !last.SchedulingDone || last.StatusPending || last.Incomplete, "escaped decision lost terminal", last)
+	for _, r := range snapshot.Reservations {
+		if r.Kind == "supervisor" {
+			journalFailIf(t, r.Normal.Entries+r.Terminal.Entries != 0, "escaped decision retained capacity", r)
+		}
+	}
 }
 func TestCheckpointSupervisorStatusReceiptWorkAndParticipant(t *testing.T) {
 	f := supervisorJournalFixture(t, SupervisorOptions{AllowStatusSuggestions: true}, func(o *CollaborationOptions) {
