@@ -135,27 +135,36 @@ type checkpointDeliveryRecord struct {
 	Content      checkpointContentValue `json:"content"`
 }
 type checkpointMetadataRecord struct {
+	Revision    uint64                 `json:"revision,omitempty"`
 	Participant string                 `json:"participant"`
 	Values      checkpointContentValue `json:"values"`
 }
 type checkpointGroupRecord struct {
+	Revision     uint64   `json:"revision,omitempty"`
 	Name         string   `json:"name"`
 	Participants []string `json:"participants"`
 }
 type checkpointGrantRecord struct {
-	RequestID   string              `json:"requestId"`
-	Participant string              `json:"participant"`
-	AgentID     string              `json:"agentId"`
-	WorkID      string              `json:"workId"`
-	Operation   string              `json:"operation"`
-	Resource    string              `json:"resource"`
-	Actions     []string            `json:"actions"`
-	Keys        []string            `json:"keys"`
-	Kind        string              `json:"kind"`
-	State       string              `json:"state"`
-	Remaining   uint64              `json:"remaining"`
-	ExpiresAt   checkpointTimestamp `json:"expiresAt"`
-	NeedsRebind bool                `json:"needsRebind"`
+	ID             string              `json:"id,omitempty"`
+	LeaseRevision  uint64              `json:"leaseRevision,omitempty"`
+	GrantRevision  uint64              `json:"grantRevision,omitempty"`
+	PolicyRevision uint64              `json:"policyRevision,omitempty"`
+	Uses           uint64              `json:"uses,omitempty"`
+	Operations     []string            `json:"operations,omitempty"`
+	AllowDelete    bool                `json:"allowDelete,omitempty"`
+	RequestID      string              `json:"requestId"`
+	Participant    string              `json:"participant"`
+	AgentID        string              `json:"agentId"`
+	WorkID         string              `json:"workId"`
+	Operation      string              `json:"operation"`
+	Resource       string              `json:"resource"`
+	Actions        []string            `json:"actions"`
+	Keys           []string            `json:"keys"`
+	Kind           string              `json:"kind"`
+	State          string              `json:"state"`
+	Remaining      uint64              `json:"remaining"`
+	ExpiresAt      checkpointTimestamp `json:"expiresAt"`
+	NeedsRebind    bool                `json:"needsRebind"`
 }
 type checkpointReportRecord struct {
 	WorkID       string                 `json:"workId"`

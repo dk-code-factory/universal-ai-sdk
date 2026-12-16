@@ -122,6 +122,9 @@ func checkpointBuildIdentityIndex(rows []checkpointStateRecord, content checkpoi
 			}
 		case "grant":
 			natural.a, natural.b = r.Grant.Kind, r.Grant.RequestID
+			if r.Grant.ID != "" {
+				natural.b = r.Grant.ID
+			}
 		case "dependency":
 			natural.a, natural.b = r.Dependency.Dependent, r.Dependency.Prerequisite
 		case "timer":
@@ -291,6 +294,10 @@ func checkpointValidateRecordGraph(r checkpointStateRecord, x *checkpointIdentit
 	case "grant":
 		v := r.Grant
 		valid = x.work(v.WorkID) && x.recipient(v.WorkID, checkpointRecipient{Participant: v.Participant, AgentID: v.AgentID})
+		if v.Kind == "operation" && v.ID != "" {
+			_, valid = x.participants[[2]string{v.Participant, v.AgentID}]
+			valid = valid && v.WorkID == "" && v.RequestID == ""
+		}
 	case "report":
 		v := r.Report
 		valid = x.work(v.WorkID)
