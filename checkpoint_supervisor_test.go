@@ -271,7 +271,6 @@ func TestCheckpointSupervisorHeldHostDecision(t *testing.T) {
 func TestCheckpointSupervisorAdmissionHistoryBound(t *testing.T) {
 	testCheckpointSupervisorAdmissionRejected(t, SupervisorOptions{MaxRepairs: 42}, 0)
 }
-
 func TestCheckpointSupervisorAdmissionEscapedTerminalBound(t *testing.T) {
 	testCheckpointSupervisorAdmissionRejected(t, SupervisorOptions{}, 2704)
 }
@@ -283,8 +282,13 @@ func testCheckpointSupervisorAdmissionRejected(t *testing.T, options SupervisorO
 	defer finishPeerSession(source)
 	if recordBytes != 0 {
 		f.h.mu.Lock()
-		f.h.journal.snapshot.Options.MaxRecordBytes = recordBytes
+		recordBytes, f.h.journal.snapshot.Options.MaxRecordBytes = f.h.journal.snapshot.Options.MaxRecordBytes, recordBytes
 		f.h.mu.Unlock()
+		t.Cleanup(func() {
+			f.h.mu.Lock()
+			f.h.journal.snapshot.Options.MaxRecordBytes = recordBytes
+			f.h.mu.Unlock()
+		})
 	}
 	_, err := peerCall(t, source, map[string]any{"action": "propose", "key": "bounded", "content": "private proposal", "recipients": []string{"b"}})
 	journalError(t, err, ErrCheckpointLimit)
@@ -293,6 +297,9 @@ func testCheckpointSupervisorAdmissionRejected(t *testing.T, options SupervisorO
 		journalFailIf(t, !errors.As(err, &failure) || failure.Operation() != "supervisor_terminal_bytes", "wrong rejection owner", err)
 	}
 	f.h.mu.Lock()
+	if recordBytes != 0 {
+		f.h.journal.snapshot.Options.MaxRecordBytes = recordBytes
+	}
 	s := f.h.supervisor
 	unchanged := len(s.records) == 0 && len(s.byRequest) == 0 && s.active == 0 && s.turns == 0 && len(s.rootTurns) == 0
 	f.h.mu.Unlock()

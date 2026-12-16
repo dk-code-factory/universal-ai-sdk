@@ -67,7 +67,7 @@ func (h *Collaboration) checkpointSupervisorAdmitLocked(s *collaborationSupervis
 	probe.Phase, probe.State, probe.SchedulingDone = "status_final", "cancelled", true
 	probe.Attempt, probe.StatusRevision = ^uint64(0), ^uint64(0)
 	probe.NativeIntentID, probe.StatusReportID = newID(), newID()
-	// Valid control bytes require six JSON bytes each in the terminal record.
+	// U+0001 requires six JSON bytes in the terminal record.
 	probe.DecisionID, probe.DecisionKind = strings.Repeat("\x01", 256), "request_repair"
 	probe.StatusState = "committed"
 	probe.Error = checkpointSafeError{Category: strings.Repeat("x", 256), Cancellation: "cancelled", Infrastructure: "collaboration_limit"}
