@@ -114,6 +114,18 @@ func checkpointRecipeDecodeShape(t reflect.Type) *checkpointJSONShape {
 	return nil
 }
 
+func checkpointRecipePolicyKinds(review, status bool, graph *CompiledPipelineGraph) map[string]bool {
+	installed := map[string]bool{"review_revise": review, "pipeline_status": status}
+	if graph != nil {
+		for _, s := range graph.graph.Stages {
+			installed["pipeline_transform"] = installed["pipeline_transform"] || s.Input.Apply != nil
+			installed["pipeline_branch"] = installed["pipeline_branch"] || s.Branch.Select != nil
+			installed["pipeline_join"] = installed["pipeline_join"] || s.Join != nil && s.Join.Select != nil
+		}
+	}
+	return installed
+}
+
 // Visit only normalized plain JSON data. Check its encoded size, depth and
 // value count before Marshal can allocate its whole output or sorted key list.
 // This path calls no caller serializer, String or Error method.
@@ -466,22 +478,16 @@ func checkpointRecipesValid(c checkpointOwnerConfiguration) bool {
 	if normalizeRoomOptions(&options) != nil || !reflect.DeepEqual(options.Room.Required, r.Required) || !reflect.DeepEqual(options.Room.Groups, r.Groups) {
 		return false
 	}
-	required := map[string]bool{}
-	if v.Connection != nil && v.Connection.Review != nil {
-		required["review_revise"] = true
-	}
+	var graph *CompiledPipelineGraph
 	if p := v.Pipeline; p != nil {
 		compiled, ok := checkpointRecipeGraph(p)
 		if !ok {
 			return false
 		}
-		required["pipeline_status"] = true
+		graph = compiled
 		aliases := map[string]bool{}
 		for _, s := range compiled.graph.Stages {
 			aliases[s.Participant] = true
-			required["pipeline_transform"] = required["pipeline_transform"] || s.Input.Apply != nil
-			required["pipeline_branch"] = required["pipeline_branch"] || s.Branch.Select != nil
-			required["pipeline_join"] = required["pipeline_join"] || s.Join != nil && s.Join.Select != nil
 		}
 		if len(aliases) != len(r.Required) || len(r.Groups) != 0 {
 			return false
@@ -492,6 +498,7 @@ func checkpointRecipesValid(c checkpointOwnerConfiguration) bool {
 			}
 		}
 	}
+	required := checkpointRecipePolicyKinds(v.Connection != nil && v.Connection.Review != nil, graph != nil, graph)
 	for _, q := range c.Requirements {
 		if checkpointOneOf(q.Kind, "pipeline_status", "pipeline_transform", "pipeline_branch", "pipeline_join", "review_revise") && !required[q.Kind] {
 			return false

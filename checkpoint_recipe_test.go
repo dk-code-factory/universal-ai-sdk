@@ -156,6 +156,11 @@ func TestCheckpointRecipesInstalledRoomAndConnection(t *testing.T) {
 					if explicit.Requirements[0].Identity != "known" || explicit.Requirements[0].Version != "v2" {
 						t.Fatal(explicit.Requirements)
 					}
+					missing := recipeClone(t, c)
+					missing.Requirements = nil
+					if checkpointValidateConfiguration(missing) {
+						t.Fatal("missing installed review policy accepted")
+					}
 				} else if q != nil {
 					t.Fatal("invented review recipe")
 				}
@@ -215,6 +220,11 @@ func TestCheckpointRecipesPipelinePrivacyAndPolicyIdentity(t *testing.T) {
 			for i, q := range c.Requirements {
 				if q.Kind != kinds[i] || !q.NeedsRebind || enabled && (q.Identity != "known" || q.HostID != "host-"+q.Kind || q.Version != "v3") || !enabled && (q.Identity != "unknown" || q.HostID+q.Version != "") {
 					t.Fatal("invented semantic version", q)
+				}
+				missing := recipeClone(t, c)
+				missing.Requirements = append(missing.Requirements[:i], missing.Requirements[i+1:]...)
+				if checkpointValidateConfiguration(missing) {
+					t.Fatal("missing installed pipeline policy accepted", q.Kind)
 				}
 			}
 			s, _, _ := runtimeJournalState(t, h)

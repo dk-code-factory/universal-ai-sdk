@@ -248,16 +248,13 @@ func (h *Collaboration) checkpointConfiguration(identities []CheckpointPolicyReq
 		timeout("limits.work", o.WorkTimeout)
 		timeout("limits.coordination", o.CoordinationTimeout)
 	}
-	if h.reviewEnabled() {
-		installed["review_revise"] = true
-	}
+	var recipeGraph *CompiledPipelineGraph
+	status := false
 	if h.pipeline != nil {
-		installed["pipeline_status"] = h.pipeline.StatusPolicy != nil
-		for _, s := range h.pipeline.Graph.graph.Stages {
-			installed["pipeline_transform"] = installed["pipeline_transform"] || s.Input.Apply != nil
-			installed["pipeline_branch"] = installed["pipeline_branch"] || s.Branch.Select != nil
-			installed["pipeline_join"] = installed["pipeline_join"] || s.Join != nil && s.Join.Select != nil
-		}
+		recipeGraph, status = h.pipeline.Graph, h.pipeline.StatusPolicy != nil
+	}
+	for kind, present := range checkpointRecipePolicyKinds(h.reviewEnabled(), status, recipeGraph) {
+		installed[kind] = present
 	}
 	known := map[string]CheckpointPolicyRequirement{}
 	for _, identity := range identities {
