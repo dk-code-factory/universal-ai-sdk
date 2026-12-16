@@ -64,6 +64,8 @@ type storedProposal struct {
 	Generation         uint64
 }
 type storedDecision struct {
+	Origin      Origin
+	Authority   *storedAuthority
 	CreatedAt   time.Time
 	FailureCode string
 	Address     Address
@@ -203,8 +205,9 @@ func (s *Store) update(ctx context.Context, f func(*storeState) error) error {
 	return s.transact(ctx, true, f)
 }
 
-// Callbacks are internal, bounded state operations. User callbacks and I/O never
-// run in this transaction. A failed mutation cannot change the memory store.
+// Callbacks are internal, bounded state operations. User callbacks and source
+// network I/O run outside transactions; file-store disk I/O runs under the lock.
+// A failed mutation cannot change the memory store.
 func (s *Store) transact(ctx context.Context, write bool, f func(*storeState) error) error {
 	if e := ctx.Err(); e != nil {
 		return e

@@ -275,7 +275,19 @@ func scopeAllows(restriction, record Scope) bool {
 	return true
 }
 func defaultLimits() Limits {
-	return Limits{128, 1024, 256 << 10, 4 << 20, 16 << 20, 4 << 20, 100, 16, 3, 3, 10 * 60 * 1e9}
+	return Limits{
+		MaxPendingRuns:      128,
+		MaxPendingProposals: 1024,
+		MaxRecordBytes:      256 << 10,
+		MaxProposalBytes:    4 << 20,
+		MaxSourceBytes:      16 << 20,
+		MaxExportBytes:      4 << 20,
+		MaxPageSize:         100,
+		MaxCursorPins:       16,
+		MaxRepairs:          3,
+		MaxRevalidations:    3,
+		MaxRunDuration:      10 * 60 * 1e9,
+	}
 }
 func mergeLimits(base, override Limits) (Limits, error) {
 	values := []*int{&base.MaxPendingRuns, &base.MaxPendingProposals, &base.MaxRecordBytes, &base.MaxProposalBytes, &base.MaxSourceBytes, &base.MaxExportBytes, &base.MaxPageSize, &base.MaxCursorPins, &base.MaxRepairs, &base.MaxRevalidations}

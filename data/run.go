@@ -319,6 +319,25 @@ func (i *Instance[K, T]) Refresh(ctx context.Context, o RefreshOptions) (*Run, e
 			base = head
 			buildKey = buildIdentity(instance.Override)
 		}
+		if len(selectedInputs) < len(i.pipeline.spec.Inputs) {
+			// Capture may overlap a publication by an excluded input. Its latest
+			// accepted revisions and records must share the same build base.
+			previous = copyJSON(st.Snapshots[head].Info.Manifest)
+			bindings := make([]ManifestBinding, 0, len(manifest.Bindings))
+			for _, binding := range manifest.Bindings {
+				if selectedInputs[binding.InputID] {
+					bindings = append(bindings, binding)
+				}
+			}
+			for _, binding := range previous.Bindings {
+				if !selectedInputs[binding.InputID] {
+					bindings = append(bindings, binding)
+				}
+			}
+			manifest.Bindings = bindings
+			base = head
+			buildKey = buildIdentity(instance.Override)
+		}
 		if generation > instance.Desired[selectionKey(o.Sources)] {
 			instance.Desired[selectionKey(o.Sources)] = generation
 		}
@@ -341,7 +360,7 @@ func (i *Instance[K, T]) Refresh(ctx context.Context, o RefreshOptions) (*Run, e
 						run.Generation = generation
 					}
 				}
-				return nil
+				return pipelineBudget(st, i.address, i.pipeline.policy.Budget.MaxBytes, order)
 			}
 		}
 		if existing := st.Builds[buildKey]; existing != "" {
@@ -367,7 +386,7 @@ func (i *Instance[K, T]) Refresh(ctx context.Context, o RefreshOptions) (*Run, e
 					}{id, requestHash})
 					st.Requests[request] = string(b)
 				}
-				return nil
+				return pipelineBudget(st, i.address, i.pipeline.policy.Budget.MaxBytes, order)
 			}
 		}
 		pending := 0

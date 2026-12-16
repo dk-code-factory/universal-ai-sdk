@@ -62,93 +62,100 @@ func applyChanges(st *storeState, base *storedSnapshot, proposal Proposal[json.R
 	records := copyJSON(base.Records)
 	supports := recordContributions(st, base)
 	for _, change := range proposal.Changes {
-		switch change.Kind {
-		case Put:
-			record := copyJSON(*change.Record)
-			old, exists := records[change.Key]
-			owners := supports[change.Key]
-			if owners == nil {
-				owners = map[string]contribution{}
-			}
-			if exists {
-				record.ID = old.ID
-				record.Revision = old.Revision + 1
-			} else {
-				record.ID = RecordID(newID())
-				record.Revision = 1
-			}
-			if replacement, ok := stored.Contributions[record.Key]; ok {
-				owners = copyJSON(replacement)
-			} else if stored.Manifest != nil {
-				input := stored.Origin.InputID
-				if input == "" {
-					input = "resolver"
-				}
-				support := contribution{Sources: copyJSON(record.Sources)}
-				for _, binding := range stored.Manifest.Bindings {
-					if binding.InputID == input {
-						support.Revisions = append(support.Revisions, binding.Revision)
-					}
-				}
-				owners["input:"+input] = support
-			} else {
-				owners["host"] = hostContribution(st, record.Sources)
-			}
-			record.Sources = contributionSources(owners)
-			delete(records, change.Key)
-			delete(supports, change.Key)
-			records[record.Key] = record
-			supports[record.Key] = owners
-		case Delete:
-			delete(records, change.Key)
-			delete(supports, change.Key)
-		case RetractSource:
-			source := st.Sources[change.SourceRevision]
-			for key, owners := range supports {
-				changed := false
-				for name, support := range owners {
-					if !contributionSupports(map[string]contribution{name: support}, change.SourceRevision) {
-						continue
-					}
-					changed = true
-					revisions := []SourceRevisionID{}
-					for _, revision := range support.Revisions {
-						if revision != change.SourceRevision {
-							revisions = append(revisions, revision)
-						}
-					}
-					refs := []SourceRef{}
-					for _, ref := range support.Sources {
-						if !matchesRevision(ref, change.SourceRevision, source) {
-							refs = append(refs, ref)
-						}
-					}
-					if !support.Host && len(revisions) == 0 || support.Host && len(refs) == 0 {
-						delete(owners, name)
-					} else {
-						support.Revisions = revisions
-						support.Sources = refs
-						owners[name] = support
-					}
-				}
-				if !changed {
-					continue
-				}
-				if len(owners) == 0 {
-					delete(records, key)
-					delete(supports, key)
-				} else {
-					record := records[key]
-					record.Sources = contributionSources(owners)
-					record.Revision++
-					records[key] = record
-				}
-			}
-		default:
-			return nil, nil, ErrInvalidRecord
+		if err := applyChange(st, records, supports, change, stored); err != nil {
+			return nil, nil, err
 		}
 	}
 	return records, supports, nil
+}
+
+func applyChange(st *storeState, records map[string]Record[json.RawMessage], supports contributions, change Change[json.RawMessage], stored *storedProposal) error {
+	switch change.Kind {
+	case Put:
+		record := copyJSON(*change.Record)
+		old, exists := records[change.Key]
+		owners := supports[change.Key]
+		if owners == nil {
+			owners = map[string]contribution{}
+		}
+		if exists {
+			record.ID = old.ID
+			record.Revision = old.Revision + 1
+		} else {
+			record.ID = RecordID(newID())
+			record.Revision = 1
+		}
+		if replacement, ok := stored.Contributions[record.Key]; ok {
+			owners = copyJSON(replacement)
+		} else if stored.Manifest != nil {
+			input := stored.Origin.InputID
+			if input == "" {
+				input = "resolver"
+			}
+			support := contribution{Sources: copyJSON(record.Sources)}
+			for _, binding := range stored.Manifest.Bindings {
+				if binding.InputID == input {
+					support.Revisions = append(support.Revisions, binding.Revision)
+				}
+			}
+			owners["input:"+input] = support
+		} else {
+			owners["host"] = hostContribution(st, record.Sources)
+		}
+		record.Sources = contributionSources(owners)
+		delete(records, change.Key)
+		delete(supports, change.Key)
+		records[record.Key] = record
+		supports[record.Key] = owners
+	case Delete:
+		delete(records, change.Key)
+		delete(supports, change.Key)
+	case RetractSource:
+		source := st.Sources[change.SourceRevision]
+		for key, owners := range supports {
+			changed := false
+			for name, support := range owners {
+				if !contributionSupports(map[string]contribution{name: support}, change.SourceRevision) {
+					continue
+				}
+				changed = true
+				revisions := []SourceRevisionID{}
+				for _, revision := range support.Revisions {
+					if revision != change.SourceRevision {
+						revisions = append(revisions, revision)
+					}
+				}
+				refs := []SourceRef{}
+				for _, ref := range support.Sources {
+					if !matchesRevision(ref, change.SourceRevision, source) {
+						refs = append(refs, ref)
+					}
+				}
+				if !support.Host && len(revisions) == 0 || support.Host && len(refs) == 0 {
+					delete(owners, name)
+				} else {
+					support.Revisions = revisions
+					support.Sources = refs
+					owners[name] = support
+				}
+			}
+			if !changed {
+				continue
+			}
+			if len(owners) == 0 {
+				delete(records, key)
+				delete(supports, key)
+			} else {
+				record := records[key]
+				record.Sources = contributionSources(owners)
+				record.Revision++
+				records[key] = record
+			}
+		}
+	default:
+		return ErrInvalidRecord
+	}
+	return nil
 }
 
 // Replacement claims belong to the same inputs as the reviewed contribution.

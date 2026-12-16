@@ -78,7 +78,12 @@ func (i *Instance[K, T]) submit(ctx context.Context, proposal Proposal[T], origi
 		if pendingProposalCount(st, i.address) >= i.pipeline.limits.MaxPendingProposals {
 			return ErrBusy
 		}
-		if e := validateChanges(st, base, raw, authority); e != nil {
+		validation := &storedProposal{Authority: authority, Origin: origin}
+		if build != nil {
+			validation.Contributions = build.Contributions
+			validation.Manifest = &build.Manifest
+		}
+		if e := validateChanges(st, base, raw, validation); e != nil {
 			return e
 		}
 		now := time.Now().UTC()
@@ -134,8 +139,10 @@ func pendingProposalCount(st *storeState, address Address) int {
 func pendingProposal(s ProposalStatus) bool {
 	return s == Queued || s == Reviewing || s == ChangesRequested || s == Conflicted
 }
-func validateChanges(st *storeState, base *storedSnapshot, p Proposal[json.RawMessage], authority *storedAuthority) error {
+func validateChanges(st *storeState, base *storedSnapshot, p Proposal[json.RawMessage], stored *storedProposal) error {
+	authority := stored.Authority
 	records := copyJSON(base.Records)
+	supports := recordContributions(st, base)
 	for _, change := range p.Changes {
 		if change.Kind == RetractSource {
 			if authority != nil && !authority.Writes.AllowDelete {
@@ -145,9 +152,12 @@ func validateChanges(st *storeState, base *storedSnapshot, p Proposal[json.RawMe
 				return ErrNotFound
 			}
 			for _, r := range records {
-				if (sourceSupported(r, change.SourceRevision, st) || contributionSupports(base.Contributions[r.Key], change.SourceRevision)) && authority != nil && !scopeAllows(authority.Scope, r.Scope) {
+				if (sourceSupported(r, change.SourceRevision, st) || contributionSupports(supports[r.Key], change.SourceRevision)) && authority != nil && !scopeAllows(authority.Scope, r.Scope) {
 					return ErrForbidden
 				}
+			}
+			if err := applyChange(st, records, supports, change, stored); err != nil {
+				return err
 			}
 			continue
 		}
@@ -183,10 +193,9 @@ func validateChanges(st *storeState, base *storedSnapshot, p Proposal[json.RawMe
 			if exists && r.ID != "" && r.ID != old.ID || !exists && r.ID != "" {
 				return ErrInvalidRecord
 			}
-			delete(records, change.Key)
-			records[r.Key] = *r
-		} else {
-			delete(records, change.Key)
+		}
+		if err := applyChange(st, records, supports, change, stored); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -266,7 +275,28 @@ func (i *Instance[K, T]) revise(ctx context.Context, id ProposalID, expectedRevi
 	}
 	e = c.admit(ctx, func(st *storeState) error {
 		p := st.Proposals[id]
-		if p == nil || p.Address != i.address {
+		if p == nil {
+			decision, ok := st.Decisions[id]
+			if !ok || decision.Address != i.address {
+				return ErrNotFound
+			}
+			if binding != "" && (decision.Authority == nil || decision.Authority.Binding != binding) {
+				return ErrForbidden
+			}
+			prior, ok := decision.Receipts[raw.RequestKey]
+			if !ok {
+				return ErrNotFound
+			}
+			if raw.Base == "" || binding != "" {
+				raw.Base = prior.Base
+			}
+			if prior.ExpectedRevision != expectedRevision || prior.Digest != digest([]any{raw, decision.Origin, decision.Authority}) {
+				return ErrConflict
+			}
+			receipt = prior.Submission
+			return nil
+		}
+		if p.Address != i.address {
 			return ErrNotFound
 		}
 		if binding != "" && (p.Authority == nil || p.Authority.Binding != binding) {
@@ -302,7 +332,12 @@ func (i *Instance[K, T]) revise(ctx context.Context, id ProposalID, expectedRevi
 		if base == nil || base.Info.Address != i.address {
 			return ErrNotFound
 		}
-		if e := validateChanges(st, base, raw, p.Authority); e != nil {
+		validation := *p
+		if len(builds) > 0 {
+			validation.Contributions = builds[0].Contributions
+			validation.Manifest = &builds[0].Manifest
+		}
+		if e := validateChanges(st, base, raw, &validation); e != nil {
 			return e
 		}
 		request := addressKey(i.address) + ":proposal:" + raw.RequestKey
@@ -599,7 +634,7 @@ func (i *Instance[K, T]) review(id ProposalID) {
 					if live == nil || live.Fence != p.Fence || live.Owner != c.owner || live.State.Status != Reviewing {
 						return ErrInterrupted
 					}
-					if err := validateChanges(st, &current, p.State.Proposal, p.Authority); err != nil {
+					if err := validateChanges(st, &current, p.State.Proposal, &p); err != nil {
 						return err
 					}
 					p.Contributions = replacementContributions(st, &current, p)
@@ -699,7 +734,7 @@ func (i *Instance[K, T]) review(id ProposalID) {
 				next = targetHead
 				return ErrStale
 			}
-			if e := validateChanges(st, &current, p.State.Proposal, p.Authority); e != nil {
+			if e := validateChanges(st, &current, p.State.Proposal, &p); e != nil {
 				return e
 			}
 			if len(p.Grants) > 0 && len(validGrants(live, &current)) != len(p.Grants) {
@@ -861,7 +896,7 @@ func (i *Instance[K, T]) finishProposal(id ProposalID, fence uint64, status Prop
 	}
 }
 func retainDecision(st *storeState, id ProposalID, p *storedProposal) {
-	st.Decisions[id] = storedDecision{Address: p.Address, CreatedAt: p.State.CreatedAt, FailureCode: p.State.FailureCode, State: p.State.Status, Submission: p.State.Submission, Decision: copyJSON(p.State.Decision), Grants: copyJSON(p.Grants), Snapshot: p.State.PublishedSnapshot, Receipts: copyJSON(p.Receipts), UpdatedAt: p.State.UpdatedAt}
+	st.Decisions[id] = storedDecision{Origin: p.Origin, Authority: copyJSON(p.Authority), Address: p.Address, CreatedAt: p.State.CreatedAt, FailureCode: p.State.FailureCode, State: p.State.Status, Submission: p.State.Submission, Decision: copyJSON(p.State.Decision), Grants: copyJSON(p.Grants), Snapshot: p.State.PublishedSnapshot, Receipts: copyJSON(p.Receipts), UpdatedAt: p.State.UpdatedAt}
 }
 
 func validateRunFence(st *storeState, build *buildPublication) error {

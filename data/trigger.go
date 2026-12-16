@@ -140,7 +140,7 @@ func (i *Instance[K, T]) Maintain(ctx context.Context, selection SourceSelection
 		defer ticker.Stop()
 		lastPoll := map[string]time.Time{}
 		lastInterval := map[string]time.Time{}
-		lastUpstream := map[string]string{}
+		var lastUpstreamSignature string
 		now := time.Now()
 		for _, input := range i.pipeline.spec.Inputs {
 			lastPoll[input.ID] = now
@@ -217,16 +217,16 @@ func (i *Instance[K, T]) Maintain(ctx context.Context, selection SourceSelection
 					}
 					if len(heads) > 0 {
 						signature = digest(heads)
-						if lastUpstream["heads"] == "" {
-							lastUpstream["heads"] = digest(captured)
+						if lastUpstreamSignature == "" {
+							lastUpstreamSignature = digest(captured)
 						}
 					}
 					return nil
 				})
-				if signature != "" && lastUpstream["heads"] != "" && signature != lastUpstream["heads"] {
+				if signature != "" && lastUpstreamSignature != "" && signature != lastUpstreamSignature {
 					_ = i.trigger(life, selection, TriggerEvent{ID: newID(), Kind: UpstreamPublication}, func(Input[K, T]) bool { return true })
 				}
-				lastUpstream["heads"] = signature
+				lastUpstreamSignature = signature
 			}
 		}
 	})
