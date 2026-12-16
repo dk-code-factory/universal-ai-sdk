@@ -33,7 +33,7 @@ func (h *Collaboration) checkpointPipelineEpochsLocked(plan *workEffectsPlan) er
 			owner := h.checkpointOwners.works[change.work]
 			if owner.row.Work != nil {
 				work := *owner.row.Work
-				work.OwnerRevision = change.work.assigned.row.Revision + 1
+				work.OwnerRevision = workOwnershipVersion(change.work) + 1
 				owner.row.Work = &work
 				rows = append(rows, owner.row)
 				h.checkpointOwners.works[change.work] = owner

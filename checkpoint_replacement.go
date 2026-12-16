@@ -11,6 +11,7 @@ import (
 // the request never certifies that a held host factory or validator returned.
 // Catalogs, capabilities, preparation digests and Agent handles are absent.
 type checkpointReplacementObservation struct {
+	Commit             *checkpointReplacementCommit `json:"commit,omitempty"`
 	Request            checkpointReplacementRecord  `json:"request"`
 	SourceLease        uint64                       `json:"sourceLease"`
 	Phase              string                       `json:"phase"`
@@ -207,6 +208,9 @@ func checkpointValidateReplacementPreparation(r checkpointJournalRecord, previou
 	}
 	fail := func() error { return checkpointFailure(errCheckpointInvalid, "replacement_history", nil) }
 	q := v.Request
+	if v.Commit != nil && (v.Phase != "outcome" || v.Result == nil || !v.Result.Applied || r.ReplacementBatch == nil) {
+		return fail()
+	}
 	if r.Owner != "replacement" || r.Kind != replacementObservationKind(v.Phase) || !checkpointOneOf(v.Phase, "admitted", "outcome", "factory", "factory_returned", "candidate", "validator", "validator_returned") || r.Disposition != "observed" || r.Terminal != replacementObservationTerminal(v.Phase) || r.Error != v.Error || !v.Error.valid() || len(r.Changes)+len(r.References) != 0 || r.RequestID+r.RootID+r.ParentID != "" || r.Attempt != 0 || r.Native != nil || r.Callback != nil || r.Coordinator != nil || r.StatusPolicy != nil || r.PeerDecision != nil || r.DeliveryEvent != nil || r.Supervisor != nil || v.SourceLease == 0 || !checkpointOptionalLabel(v.DecisionID) || !checkpointOptionalLabel(v.CandidateAgentID) || !checkpointValidateReplacement(q, l) || !q.Deadline.Present || q.State != "pending" || q.Applied || q.FactoryReturned || q.Validated || q.DecisionID+q.CandidateAgentID != "" || len(q.Operations) != 0 || q.Error.Category != "none" || q.FactoryError.Category != "none" {
 		return fail()
 	}

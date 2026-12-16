@@ -619,12 +619,21 @@ func (h *Collaboration) replacementCommitLocked(r *replacementRecord) error {
 	s := h.ownership
 	source, target := r.source.agent.c, r.candidate.c
 	controllers := []*controller{source, target}
+	for _, current := range h.leases {
+		if current.agent.c != source && current.agent.c != target {
+			controllers = append(controllers, current.agent.c)
+		}
+	}
 	sort.Slice(controllers, func(i, j int) bool { return controllers[i].id < controllers[j].id })
 	for _, v := range controllers {
 		v.mu.Lock()
 	}
 	var writeStop *replacementCommitStop
+	var checkpointCut *checkpointReplacementCut
 	defer func() {
+		if checkpointCut != nil {
+			checkpointCut.commit(h.coordinatorRevisionLocked(controllers...))
+		}
 		for i := len(controllers) - 1; i >= 0; i-- {
 			controllers[i].mu.Unlock()
 		}
@@ -636,6 +645,9 @@ func (h *Collaboration) replacementCommitLocked(r *replacementRecord) error {
 		}
 	}()
 	if source.closed || source.ctx.Err() != nil || source.membership != r.source || source.lease != h || !r.reserved || !target.forkReserved || target.closed || target.ctx.Err() != nil || target.interruptLost || target.unfinishedLocked() || target.lease != nil || !h.replacementCandidateReadyLocked(target, p) {
+		return ErrReplacement
+	}
+	if p.Revision != h.coordinatorRevisionLocked(controllers...) || r.readset != h.workReadSetLocked() || !reflect.DeepEqual(p.Assignments, h.replacementAssignmentsLocked(r.source)) {
 		return ErrReplacement
 	}
 	if h.membershipRevision == ^uint64(0) || c.revision == ^uint64(0) || s.revision == ^uint64(0) || target.collaborationTools.grantRevision == ^uint64(0) {
@@ -719,18 +731,22 @@ func (h *Collaboration) replacementCommitLocked(r *replacementRecord) error {
 		cancel()
 		return ErrCollaborationOverflow
 	}
-	fences := []*ownershipFence{}
-	for _, change := range plan.changes {
-		if change.fence != nil {
-			fences = append(fences, change.fence)
-		}
-	}
+	checkpointPlan := &workEffectsPlan{changes: append([]plannedOwnership(nil), plan.changes...)}
 	for _, change := range legacy {
-		fences = append(fences, change.fence)
+		checkpointPlan.changes = append(checkpointPlan.changes, plannedOwnership{work: change.w, old: change.old, next: change.next, fence: change.fence})
 	}
-	if err := h.checkpointReplacementFencesLocked(fences); err != nil {
+	sort.Slice(checkpointPlan.changes, func(i, j int) bool {
+		a, b := checkpointPlan.changes[i], checkpointPlan.changes[j]
+		if a.work.row.WorkID == b.work.row.WorkID {
+			return a.old.row.AssignmentID < b.old.row.AssignmentID
+		}
+		return a.work.row.WorkID < b.work.row.WorkID
+	})
+	var checkpointErr error
+	checkpointCut, checkpointErr = h.checkpointReplacementCutLocked(r, lease, checkpointPlan)
+	if checkpointErr != nil {
 		cancel()
-		return err
+		return checkpointErr
 	}
 	// No failure-return path remains. Synchronous output stops are held until
 	// this complete ownership/alias write set and its terminal record are visible.

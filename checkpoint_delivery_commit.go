@@ -2,8 +2,9 @@ package agents
 
 import "time"
 
-// A prepared cache is installed only after the shared journal cut publishes.
-// Existing synchronous retirement hooks then see their already recorded state.
+// Callers serialize cache installation, publication and original mutation under
+// their owner locks. Retirement hooks then see the already prepared terminal
+// state; no cache is installed while detached admission can still fail.
 func checkpointPrepareRequest(s *Collaboration, r *coordinatorRecord, state string, deadline time.Time, installs *[]func()) error {
 	if r == nil || r.checkpoint == nil {
 		return nil
