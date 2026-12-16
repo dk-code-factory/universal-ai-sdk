@@ -55,9 +55,6 @@ func (h *Collaboration) checkpointCapabilityBatchLocked(build func(*Collaboratio
 	}
 	owners := *h.checkpointOwners
 	owners.members, owners.works, owners.capabilities = maps.Clone(owners.members), maps.Clone(owners.works), maps.Clone(owners.capabilities)
-	if owners.capabilities == nil {
-		owners.capabilities = map[string]checkpointStateOwner{}
-	}
 	shadow := &Collaboration{journal: b.draft, checkpointOwners: &owners, leases: h.leases, membershipRevision: h.membershipRevision, peers: h.peers}
 	if err := build(shadow); err != nil {
 		return err
@@ -70,24 +67,15 @@ func (h *Collaboration) checkpointCapabilityRowLocked(row checkpointStateRecord,
 	if h.journal == nil {
 		return nil
 	}
-	// Descriptive no-ops must not require fresh capacity during lease retirement.
-	if row.Grant == nil {
-		h.journal.mu.Lock()
-		unchanged := slices.ContainsFunc(h.journal.rows, func(old checkpointStateRecord) bool {
-			candidate := row
-			candidate.Version = old.Version
-			return old.Kind == row.Kind && old.ID == row.ID && reflect.DeepEqual(old, candidate)
-		})
-		h.journal.mu.Unlock()
-		if unchanged {
-			return nil
-		}
-	}
 	owners := h.checkpointOwners
-	if owners.capabilities == nil {
-		owners.capabilities = map[string]checkpointStateOwner{}
+	key := row.ID
+	if row.Grant == nil {
+		key = row.Kind + ":" + row.ID
 	}
-	old, exists := owners.capabilities[row.ID]
+	old, exists := owners.capabilities[key]
+	if exists && row.Grant == nil && !terminal && reflect.DeepEqual(old.row, row) {
+		return nil
+	}
 	if exists && old.row.Grant != nil && row.Grant != nil {
 		row.Grant.Uses = old.row.Grant.Uses
 		if use {
@@ -125,7 +113,7 @@ func (h *Collaboration) checkpointCapabilityRowLocked(row checkpointStateRecord,
 	}
 	// Uses and mutable descriptive rows have independent bounded transactions;
 	// an issued capability keeps its protected terminal reservation untouched.
-	oneShot := row.Grant == nil || row.Grant.Kind == "operation" || use && !terminal
+	oneShot := row.Group != nil || row.Metadata != nil && exists && !terminal || row.Grant != nil && (row.Grant.Kind == "operation" || use && !terminal)
 	if !exists || oneShot {
 		// Pad terminal positions, versions, uses and decision labels. The current
 		// remaining allowance bounds later retirement, including unused permits.
@@ -135,6 +123,9 @@ func (h *Collaboration) checkpointCapabilityRowLocked(row checkpointStateRecord,
 			v.State = "reassigned"
 			v.Uses = ^uint64(0)
 			future.Grant = &v
+		}
+		if row.Metadata != nil {
+			future.Metadata = &checkpointMetadataRecord{Participant: row.Metadata.Participant, Revision: ^uint64(0), Values: row.Metadata.Values}
 		}
 		future.Version = ^uint64(0)
 		position := checkpointPosition{^uint64(0), ^uint64(0), ^uint64(0)}
@@ -163,12 +154,12 @@ func (h *Collaboration) checkpointCapabilityRowLocked(row checkpointStateRecord,
 	if member != nil {
 		owners.members[member] = memberOwner
 	}
-	if row.Grant != nil && (!oneShot || !exists) {
-		owners.capabilities[row.ID] = checkpointStateOwner{id, row}
+	if oneShot && exists {
+		id = old.reservation
 	}
-	if row.Grant != nil && oneShot && exists {
-		old.row = row
-		owners.capabilities[row.ID] = old
+	owners.capabilities[key] = checkpointStateOwner{id, row}
+	if terminal && row.Metadata != nil {
+		delete(owners.capabilities, key)
 	}
 	return nil
 }
@@ -198,7 +189,7 @@ func (h *Collaboration) checkpointRevokeLeaseLocked(lease *collaborationLease) e
 	}
 	return nil
 }
-func (h *Collaboration) checkpointCapabilityEndLocked(id, state string) {
+func (h *Collaboration) checkpointEndCapabilityOrFailLocked(id, state string) {
 	if h.journal == nil {
 		return
 	}
@@ -206,12 +197,16 @@ func (h *Collaboration) checkpointCapabilityEndLocked(id, state string) {
 		h.checkpointFailLocked(err)
 	}
 }
-func (h *Collaboration) checkpointMetadataLocked(alias string, values map[string]string, revision uint64) error {
+func (h *Collaboration) checkpointMetadataLocked(alias string, values map[string]string, revision uint64, retire ...bool) error {
+	terminal := len(retire) != 0 && retire[0]
+	if _, exists := h.checkpointOwners.capabilities["metadata:"+alias]; terminal && !exists {
+		return nil
+	}
 	v, err := checkpointProjectMetadata(h.journal.snapshot.Options.Content, values, true)
 	if err != nil {
 		return err
 	}
-	return h.checkpointCapabilityRowLocked(checkpointStateRecord{Kind: "metadata", ID: alias, Metadata: &checkpointMetadataRecord{Participant: alias, Revision: revision, Values: v}}, false, false)
+	return h.checkpointCapabilityRowLocked(checkpointStateRecord{Kind: "metadata", ID: alias, Metadata: &checkpointMetadataRecord{Participant: alias, Revision: revision, Values: v}}, terminal, false)
 }
 func (h *Collaboration) checkpointGroupLocked(name string, aliases []string, revision uint64) error {
 	return h.checkpointCapabilityRowLocked(checkpointStateRecord{Kind: "group", ID: name, Group: &checkpointGroupRecord{Name: name, Participants: slices.Clone(aliases), Revision: revision}}, false, false)
@@ -244,7 +239,7 @@ func (h *Collaboration) checkpointCoordinatorCapabilitiesLocked(r *coordinatorRe
 		}
 		sort.Strings(names)
 		for _, name := range names {
-			if err := s.checkpointMetadataLocked(name, metadata[name], h.coordinator.revision+1); err != nil {
+			if err := s.checkpointMetadataLocked(name, metadata[name], h.coordinator.revision+1, slices.ContainsFunc(d.Effects.Membership, func(m CoordinatorMembership) bool { return m.Detach && m.Participant == name })); err != nil {
 				return err
 			}
 		}

@@ -49,7 +49,7 @@ func (h *Collaboration) checkpointCommitLocked(id, kind string, terminal, claim 
 			old = &before[i]
 			row.Version = old.Version
 		}
-		if old != nil && reflect.DeepEqual(*old, row) {
+		if old != nil && reflect.DeepEqual(*old, row) && !(row.Metadata != nil && (terminal || claim)) {
 			continue
 		}
 		if old != nil {

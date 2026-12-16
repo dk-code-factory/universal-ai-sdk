@@ -305,14 +305,41 @@ func TestCheckpointCapabilityRestoredOperationsProtectCombinedTerminal(t *testin
 	ownerDocumentValid(t, h)
 }
 func TestCheckpointCapabilityFullTableNoopRetirement(t *testing.T) {
-	h, _, agent := ownerJournalFixture(t, CollaborationOptions{Work: make(chan Work), Peers: &PeerOptions{}, Coordinator: &CoordinatorOptions{}}, &CheckpointJournalOptions{MaxReservations: 5}, backendFunc(func(context.Context, Request, func(Event)) (Response, error) { return Response{}, nil }))
-	journalError(t, h.Detach("p"), nil)
-	journalError(t, h.Attach("p", agent), nil)
-	before, _, _ := runtimeJournalState(t, h)
-	journalFailIf(t, len(before.Reservations) != 5, "table is not full")
-	journalError(t, h.Detach("p"), nil)
-	journalFailIf(t, h.Err() != nil || capabilityRow(t, h, agent.c.id).State != "revoked", "accepted lease retirement failed", h.Err())
-	ownerDocumentValid(t, h)
+	for name, updates := range map[string][]map[string]string{"never": nil, "empty": {{}}, "present": {{"status": "approved"}}, "deleted": {{"status": "approved"}, {}}, "reattach": {{}}} {
+		t.Run(name, func(t *testing.T) {
+			h, _, agent := ownerJournalFixture(t, CollaborationOptions{Work: make(chan Work), Peers: &PeerOptions{}, Coordinator: &CoordinatorOptions{}}, &CheckpointJournalOptions{MaxReservations: map[string]uint64{"never": 3}[name], Content: CheckpointJournalContent{Policy: CheckpointContentPolicy{Categories: []string{"metadata"}, MetadataKeys: []string{"status"}}}}, backendFunc(func(context.Context, Request, func(Event)) (Response, error) { return Response{}, nil }))
+			if name == "reattach" {
+				h.mu.Lock()
+				err := h.checkpointMetadataLocked("p", nil, 0)
+				h.mu.Unlock()
+				journalError(t, err, nil)
+				journalError(t, h.Detach("p"), nil)
+				journalError(t, h.Attach("p", agent), nil)
+			}
+			func() {
+				h.mu.Lock()
+				defer h.mu.Unlock()
+				for i, values := range updates {
+					h.coordinator.revision = uint64(i)
+					journalError(t, h.checkpointMetadataLocked("p", values, h.coordinator.revision), nil)
+					h.coordinator.metadata["p"] = values
+				}
+				h.journal.snapshot.Options.MaxReservations = uint64(len(h.journal.reservations))
+				if len(updates) != 0 {
+					journalError(t, h.checkpointMetadataLocked("p", updates[len(updates)-1], h.coordinator.revision), nil)
+				}
+			}()
+			before, _, _ := runtimeJournalState(t, h)
+			journalError(t, h.Detach("p"), nil)
+			after, rows, _ := runtimeJournalState(t, h)
+			journalFailIf(t, h.Err() != nil || capabilityRow(t, h, agent.c.id).State != "revoked" || len(after.Reservations) != len(before.Reservations), "accepted lease retirement failed", h.Err())
+			journalFailIf(t, before.Reserved.Entries-after.Reserved.Entries != uint64(1+min(1, len(updates))), "metadata terminal did not settle")
+			raw, err := json.Marshal(rows)
+			journalError(t, err, nil)
+			journalFailIf(t, len(updates) != 0 && !strings.Contains(string(raw), `"category":"metadata","state":"absent"`), "metadata retirement missing")
+			ownerDocumentValid(t, h)
+		})
+	}
 }
 func TestCheckpointCapabilityConfiguredGroupsBindAtomically(t *testing.T) {
 	for _, reject := range []bool{false, true} {

@@ -548,7 +548,7 @@ func (h *Collaboration) releaseLocked(participant string) {
 		revision++
 	}
 	if h.journal != nil && h.coordinator != nil {
-		if err := h.checkpointMetadataLocked(participant, nil, h.coordinator.revision); err != nil {
+		if err := h.checkpointMetadataLocked(participant, nil, h.coordinator.revision, true); err != nil {
 			h.checkpointFailLocked(err)
 		}
 	}

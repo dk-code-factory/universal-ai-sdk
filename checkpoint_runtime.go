@@ -139,7 +139,7 @@ func (h *Collaboration) initCheckpointJournal(options *CheckpointJournalOptions)
 	if err = j.accept(life); err != nil {
 		return err
 	}
-	h.checkpointOwners = &checkpointRuntimeOwners{lifecycle: life, members: map[*collaborationLease]checkpointStateOwner{}, works: map[*collaborationWork]checkpointStateOwner{}}
+	h.checkpointOwners = &checkpointRuntimeOwners{lifecycle: life, members: map[*collaborationLease]checkpointStateOwner{}, works: map[*collaborationWork]checkpointStateOwner{}, capabilities: map[string]checkpointStateOwner{}}
 	return nil
 }
 

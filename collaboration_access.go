@@ -255,7 +255,7 @@ func (h *Collaboration) participantEndGrantLocked(g *participantAccessGrant, sta
 	if g.row.State != "active" {
 		return
 	}
-	h.checkpointCapabilityEndLocked(g.row.ID, state)
+	h.checkpointEndCapabilityOrFailLocked(g.row.ID, state)
 	g.row.State = state
 	g.timer.Stop()
 	g.cancel()
@@ -265,7 +265,7 @@ func (h *Collaboration) participantEndPermitLocked(s *participantSelfPermit, sta
 	if s.row.State != "active" {
 		return
 	}
-	h.checkpointCapabilityEndLocked(s.row.ID, state)
+	h.checkpointEndCapabilityOrFailLocked(s.row.ID, state)
 	s.row.State = state
 	s.timer.Stop()
 	s.cancel()
