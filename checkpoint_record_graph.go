@@ -432,15 +432,30 @@ func checkpointValidateRecordCutHistory(rows []checkpointStateRecord, content ch
 		return err
 	}
 	x.history = history
-	// Only prior validated rows enter this map. Retaining their exact task
-	// binding allows later effects/fences to cite old epochs after reassignment.
-	for _, prior := range history {
-		if a := prior.Assignment; a != nil && a.TaskID != "" {
-			binding := checkpointTaskBinding{a.WorkID, checkpointRecipient{a.Participant, a.AgentID, a.AssignmentID, a.Epoch}}
-			if old, known := x.tasks[a.TaskID]; known && old != binding {
-				return checkpointFailure(errCheckpointInvalid, "graph_task_identity", nil)
+	// Historical task bindings are needed only by the new ownership evidence.
+	// Charge each map entry before retaining it; baseline cuts keep their limits.
+	needsTasks := false
+	for _, row := range rows {
+		needsTasks = needsTasks || row.Effect != nil && row.Effect.OwnershipRevision != 0 || row.Fence != nil && row.Fence.OwnershipRevision != 0
+	}
+	if needsTasks {
+		limits, _ = limits.normalized() // The same limits already passed index admission.
+		for _, prior := range history {
+			if a := prior.Assignment; a != nil && a.TaskID != "" {
+				binding := checkpointTaskBinding{a.WorkID, checkpointRecipient{a.Participant, a.AgentID, a.AssignmentID, a.Epoch}}
+				old, known := x.tasks[a.TaskID]
+				if known && old != binding {
+					return checkpointFailure(errCheckpointInvalid, "graph_task_identity", nil)
+				}
+				if !known {
+					cost := uint64(256 + len(a.TaskID) + len(a.WorkID) + len(a.Participant) + len(a.AgentID) + len(a.AssignmentID))
+					if uint64(len(x.tasks)) >= limits.MaxRecords || cost > limits.MaxValidationBytes-x.validationBytes {
+						return checkpointFailure(errCheckpointLimit, "graph_history_tasks", nil)
+					}
+					x.validationBytes += cost
+					x.tasks[a.TaskID] = binding
+				}
 			}
-			x.tasks[a.TaskID] = binding
 		}
 	}
 	for _, r := range x.records {

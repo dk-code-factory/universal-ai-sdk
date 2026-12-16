@@ -7,6 +7,7 @@ import (
 	"errors"
 	"reflect"
 	"slices"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -485,4 +486,21 @@ func TestCheckpointOwnershipRejectsOversizedFenceBeforeProjection(t *testing.T) 
 	if err := h.checkpointFenceWriteLocked(f, WorkExecutionFence{}, 1, &installs); err == nil || len(installs) != 0 {
 		t.Fatal("oversized fence allocation admitted")
 	}
+}
+
+func TestCheckpointOwnershipBoundsHistoricalTaskIndex(t *testing.T) {
+	rows := checkpointGraphFixture()
+	checkpointGraphRow(rows, "effect").Effect.OwnershipRevision = 2
+	history := map[checkpointReference]checkpointStateRecord{}
+	for i := 0; i < len(rows)+2; i++ {
+		row := checkpointGraphFixtureRecord("assignment", "old-"+strconv.Itoa(i))
+		row.Assignment.TaskID = "historical-" + strconv.Itoa(i)
+		history[checkpointReference{"assignment", row.ID, row.Version}] = row
+	}
+	err := checkpointValidateRecordCutHistory(rows, checkpointContentConfiguration{}, checkpointReadLimits{MaxRecords: uint64(len(rows))}, history)
+	if !errors.Is(err, ErrCheckpointLimit) {
+		t.Fatal("historical task map escaped record bound", err)
+	}
+	// A malformed deletion still reaches the ordinary journal deletion guard.
+	checkpointOwnershipGraph(checkpointJournalRecord{Changes: []checkpointJournalChange{{}}}, nil)
 }

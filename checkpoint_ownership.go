@@ -273,6 +273,9 @@ func (h *Collaboration) checkpointReplacementFencesLocked(fences []*ownershipFen
 // certify its own unknown task or rebind an old task to a current alias.
 func checkpointOwnershipGraph(r checkpointJournalRecord, previous []checkpointJournalRecord) bool {
 	for _, c := range r.Changes {
+		if c.After == nil {
+			continue
+		} // The ordinary journal apply rejects deletions.
 		if v := c.After.Effect; v != nil && (v.OwnershipRevision != 0 || r.Kind == "wrapped_effect") {
 			if v.OwnershipRevision == 0 || r.Kind != "wrapped_effect" || r.Owner != "collaboration" || r.Mutation != "physical" {
 				return false
