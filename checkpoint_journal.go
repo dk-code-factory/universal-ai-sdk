@@ -358,7 +358,7 @@ func (j *checkpointJournal) stage(id string, record checkpointJournalRecord) (*c
 	if !checkpointJournalHistoryFits(result, terminalHistory, options.MaxRecordHistory) {
 		return nil, checkpointFailure(errCheckpointLimit, "journal_terminal_history", nil)
 	}
-	if err := checkpointValidateRecordCutHistory(result, options.Content, l, history); err != nil {
+	if err := checkpointValidateRecordCutHistory(result, options.Content, l, history, previous...); err != nil {
 		return nil, err
 	}
 	raw, err := json.Marshal(record)

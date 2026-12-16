@@ -259,9 +259,7 @@ func TestCheckpointOwnershipHeldEffectAndHostDisposition(t *testing.T) {
 			collabReceive(t, f.h.AssignedOutcomes())
 			close(f.input)
 			collabDone(t, f.h.Done())
-			if f.h.Err() != nil {
-				t.Fatal(f.h.Err())
-			}
+			journalError(t, f.h.Err(), nil)
 		})
 	}
 }
@@ -474,9 +472,7 @@ func TestCheckpointOwnershipLateQueuedTaskAndRejectedCut(t *testing.T) {
 	}
 	close(f.input)
 	collabDone(t, f.h.Done())
-	if f.h.Err() != nil {
-		t.Fatal(f.h.Err())
-	}
+	journalError(t, f.h.Err(), nil)
 }
 func TestCheckpointOwnershipRejectsOversizedFenceBeforeProjection(t *testing.T) {
 	h := &Collaboration{journal: &checkpointJournal{snapshot: checkpointJournalSnapshot{Options: checkpointJournalOptions{MaxRecordBytes: 1024}}}}
@@ -498,9 +494,64 @@ func TestCheckpointOwnershipBoundsHistoricalTaskIndex(t *testing.T) {
 		history[checkpointReference{"assignment", row.ID, row.Version}] = row
 	}
 	err := checkpointValidateRecordCutHistory(rows, checkpointContentConfiguration{}, checkpointReadLimits{MaxRecords: uint64(len(rows))}, history)
-	if !errors.Is(err, ErrCheckpointLimit) {
-		t.Fatal("historical task map escaped record bound", err)
-	}
+	journalError(t, err, ErrCheckpointLimit, "historical task map escaped record bound")
 	// A malformed deletion still reaches the ordinary journal deletion guard.
 	checkpointOwnershipGraph(checkpointJournalRecord{Changes: []checkpointJournalChange{{}}}, nil)
+}
+
+func TestCheckpointOwnershipIntermediateAcceptedReplacement(t *testing.T) {
+	clock := newCoordinatorClock()
+	input, sessions := make(chan AssignedWork, 8), make(chan collaborationToolSession, 8)
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	// Ignore native cancellation; the fixture context still bounds actual return.
+	backend := backendFunc(func(_ context.Context, r Request, emit func(Event)) (Response, error) {
+		return toolSessionBackend(sessions).Run(ctx, r, emit)
+	})
+	opts := collaborationOptions{Journal: &CheckpointJournalOptions{}, CollaborationOptions: CollaborationOptions{AssignedWork: &AssignedWorkOptions{Work: input, StatusPolicy: rejectWorkPolicy}, Peers: &PeerOptions{}, Coordinator: &CoordinatorOptions{Clock: clock}, Participants: &ParticipantOptions{}, WorkLiveness: livenessOptions(clock)}}
+	ownershipOptions(&opts.CollaborationOptions)
+	f := newPipelineAssignedFixture(t, true, 2, opts, nil, backend)
+	t.Cleanup(cancel)
+	f.input, f.sessions = input, sessions
+	candidate := replacementCandidate(t, f, "a", true)
+	journalError(t, f.h.EnableReplacements(ReplacementOptions{Factory: func(context.Context, ReplacementPreparation) (*Agent, error) { return candidate, nil }, Validate: func(context.Context, ReplacementCandidate) error { return nil }}), nil)
+	admitOwnershipWork(t, f, ownershipWork("intermediate", "a"))
+	initial := collabReceive(t, sessions)
+	close(initial.finish)
+	collabEventually(t, func() bool { return findOwnershipWork(t, f.h, "intermediate").Assignments[0].Outcome != nil })
+	livenessTick(f.h, clock, 100*time.Millisecond)
+	first := collabReceive(t, sessions)
+	close(first.finish)
+	collabEventually(t, func() bool { return !livenessRow(t, f.h, "intermediate", "a").PhysicalOutstanding })
+	livenessTick(f.h, clock, 50*time.Millisecond)
+	livenessTick(f.h, clock, 0)
+	second := collabReceive(t, sessions)
+	coordinatorFinishOnCleanup(t, second)
+	request := replacementRequest(t, f.h, "intermediate-replace")
+	record, err := f.h.RequestReplacement(context.Background(), request)
+	journalError(t, err, nil)
+	replacementApprove(t, f.h, record)
+	result := replacementAwait(t, f.h, request.ID, func(r ReplacementRecord) bool { return r.Applied || r.Err != nil })
+	if !result.Applied {
+		t.Fatal(result)
+	}
+	_, fence, _ := checkpointEffectRows(t, f.h)
+	if fence.WorkID != initial.request.WorkID || fence.Participant != initial.request.Participant || fence.AgentID != initial.request.AgentID || fence.Epoch != 1 || len(f.team.Ledger().Entries()) != 2 || len(fence.TaskIDs) != 3 || !slices.Contains(fence.TaskIDs, initial.request.TaskID) || !slices.Contains(fence.TaskIDs, first.request.TaskID) || !slices.Contains(fence.TaskIDs, second.request.TaskID) || fence.PhysicalSettled {
+		t.Fatal("original accepted tasks lost or retargeted", fence)
+	}
+	checkpointPipelineDocument(t, f.h)
+	for _, proof := range []checkpointPhysicalRecord{{AgentID: candidate.c.id, Accepted: true}, {AgentID: initial.request.AgentID}} {
+		forged, err := checkpointCopyData(nativeDocument(t, f.h), 64<<20)
+		journalError(t, err, nil)
+		for _, r := range forged.Journal.Records {
+			if n := r.Native; n != nil && n.Phase == "accepted" && n.Physical.TaskID == first.request.TaskID {
+				n.Physical.AgentID, n.Physical.Accepted = proof.AgentID, proof.Accepted
+			}
+		}
+		_, err = checkpointDecodeDocument(documentJSON(t, forged), checkpointReadLimits{})
+		journalError(t, err, ErrCheckpointInvalid)
+	}
+	close(second.finish)
+	collabEventually(t, func() bool { _, row, _ := checkpointEffectRows(t, f.h); return row.PhysicalSettled })
+	checkpointPipelineDocument(t, f.h)
+	journalFailIf(t, len(f.team.Ledger().Entries()) != 3, "late native return changed accounting cardinality")
 }

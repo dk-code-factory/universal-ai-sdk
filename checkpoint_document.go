@@ -406,7 +406,7 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 		if err := charge(resultBytes); err != nil {
 			return err
 		}
-		if err := checkpointValidateRecordCutHistory(result, content, cutLimits, history); err != nil {
+		if err := checkpointValidateRecordCutHistory(result, content, cutLimits, history, d.Journal.Records[:recordIndex]...); err != nil {
 			return err
 		}
 		for _, c := range r.Changes {
