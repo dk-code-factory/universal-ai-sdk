@@ -227,6 +227,9 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 		if (r.ReplacementPreparation != nil) != (replacementReservations[r.ReservationID] != "") || r.ReplacementPreparation != nil && r.Kind != replacementReservations[r.ReservationID] {
 			return checkpointFailure(errCheckpointInvalid, "document_replacement_reservation", nil)
 		}
+		if err := checkpointLivenessHistory(r, d.Journal.Records[:recordIndex]); err != nil {
+			return err
+		}
 		if err := checkpointValidateReplacementPreparation(r, d.Journal.Records[:recordIndex], content, cutLimits, options.MaxRecordHistory); err != nil {
 			return err
 		}

@@ -75,11 +75,15 @@ type workLivenessKey struct {
 	assignment *assignedAssignment // nil denotes the original legacy assignment
 }
 type workLivenessRecord struct {
-	key               workLivenessKey
-	lease             *collaborationLease
-	row               WorkLivenessState
-	logical, physical *workLivenessPing
-	escalation        *workLivenessEscalation
+	checkpointPrepared bool
+	owner              *collaborationLiveness
+	checkpointID       string
+	checkpoint         *checkpointStateOwner
+	key                workLivenessKey
+	lease              *collaborationLease
+	row                WorkLivenessState
+	logical, physical  *workLivenessPing
+	escalation         *workLivenessEscalation
 }
 type workLivenessPing struct {
 	record     *workLivenessRecord
@@ -90,6 +94,7 @@ type workLivenessPing struct {
 	acceptance atomic.Uint32 // 0 pending, 1 dispatch claimed, 2 invalid
 }
 type workLivenessEscalation struct {
+	checkpoint         string
 	record             *workLivenessRecord
 	index              int
 	generation         uint64
@@ -223,7 +228,7 @@ func (l *collaborationLiveness) reserveLocked(w *collaborationWork) error {
 	}
 	add := func(a *assignedAssignment, lease *collaborationLease, correlation Correlation, agentID, assignmentID string, epoch uint64) {
 		key := workLivenessKey{w, a}
-		r := &workLivenessRecord{key: key, lease: lease, row: WorkLivenessState{Correlation: correlation, AgentID: agentID, AssignmentID: assignmentID, Epoch: epoch, Generation: 1, Deadline: deadline}}
+		r := &workLivenessRecord{owner: l, checkpointID: newID(), key: key, lease: lease, row: WorkLivenessState{Correlation: correlation, AgentID: agentID, AssignmentID: assignmentID, Epoch: epoch, Generation: 1, Deadline: deadline}}
 		l.rows = append(l.rows, r)
 		l.byKey[key] = r
 	}
@@ -280,6 +285,7 @@ func (l *collaborationLiveness) announcedLocked(w *collaborationWork, a *assigne
 	r.row.Armed = true
 	r.row.LastUpdate = now
 	r.row.NextDeadline = due
+	l.checkpointLocked(r)
 	l.owner.signal()
 }
 
@@ -313,6 +319,7 @@ func (l *collaborationLiveness) updatedLocked(w *collaborationWork, a *assignedA
 	r.row.LastReportID = report.ID
 	r.row.LastUpdate = now
 	r.row.NextDeadline = due
+	l.checkpointLocked(r)
 	l.owner.signal()
 }
 func (l *collaborationLiveness) invalidateLocked(r *workLivenessRecord, reason string) {
@@ -341,6 +348,7 @@ func (l *collaborationLiveness) retireLocked(r *workLivenessRecord, reason strin
 	r.row.Armed = false
 	r.row.Reason = reason
 	r.row.NextDeadline = time.Time{}
+	l.checkpointLocked(r)
 }
 func (l *collaborationLiveness) retireWorkLocked(w *collaborationWork, reason string) {
 	if l == nil {
@@ -426,6 +434,7 @@ func (l *collaborationLiveness) advanceLocked() []*workLivenessPing {
 				r.logical = nil
 				r.row.LogicalOutstanding = false
 				r.row.NextDeadline = now
+				l.checkpointLocked(r)
 				l.publishPingLocked(r.row.Pings[p.index])
 				l.escalateLocked(r, now, "response_timeout")
 			}
@@ -442,6 +451,7 @@ func (l *collaborationLiveness) advanceLocked() []*workLivenessPing {
 				r.row.Retired = true
 				r.row.Reason = "ping_limit"
 				r.row.NextDeadline = time.Time{}
+				l.checkpointLocked(r)
 			}
 			continue
 		}
@@ -462,6 +472,12 @@ func (l *collaborationLiveness) advanceLocked() []*workLivenessPing {
 		r.physical = p
 		r.row.LogicalOutstanding = true
 		r.row.PhysicalOutstanding = true
+		l.checkpointLocked(r)
+		if l.owner.journal != nil && l.owner.checkpointOwners.failed {
+			l.retireLocked(r, "failed")
+			l.pingSettledLocked(p, Result{}, l.owner.err)
+			break
+		}
 		l.publishPingLocked(row)
 		claims = append(claims, p)
 	}
@@ -482,6 +498,7 @@ func (l *collaborationLiveness) pingQueuedLocked(p *workLivenessPing, taskID str
 	if p.acceptance.Load() == 1 {
 		row.State = "accepted"
 	}
+	l.checkpointLocked(p.record)
 	l.publishPingLocked(*row)
 }
 func (l *collaborationLiveness) pingSettledLocked(p *workLivenessPing, result Result, err error) {
@@ -504,6 +521,7 @@ func (l *collaborationLiveness) pingSettledLocked(p *workLivenessPing, result Re
 	}
 	r.physical = nil
 	r.row.PhysicalOutstanding = false
+	l.checkpointLocked(r)
 	l.publishPingLocked(*row)
 	l.owner.signal()
 }
@@ -574,8 +592,17 @@ func (l *collaborationLiveness) escalateLocked(r *workLivenessRecord, now time.T
 		r.row.Escalations[e.index].State = "running"
 		l.workers++
 		l.handlers[e] = struct{}{}
+		if !l.checkpointHandlerLocked(e, false) {
+			e.cancel()
+			e.returned = true
+			delete(l.handlers, e)
+			l.workers--
+			l.checkpointHandlerLocked(e, true)
+			return
+		}
 		go l.runHandler(e, copyWorkEscalation(row))
 	}
+	l.checkpointLocked(r)
 	l.publishEscalationLocked(r.row.Escalations[e.index])
 }
 func (l *collaborationLiveness) publishEscalationLocked(row WorkEscalation) {
@@ -609,6 +636,7 @@ func (l *collaborationLiveness) runHandler(e *workLivenessEscalation, input Work
 	e.returned = true
 	delete(l.handlers, e)
 	l.workers--
+	l.checkpointHandlerLocked(e, true)
 	if !e.timedOut {
 		state := "handled"
 		if !ok || !l.escalationCurrentLocked(e) {

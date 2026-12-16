@@ -142,10 +142,11 @@ type AssignedWorkOutcome struct{ Work AssignedWorkSnapshot }
 
 type assignmentContextKey struct{}
 type assignedAssignment struct {
-	pipelineStage   int // graph index; interpreted only for a pipeline root
-	pipelineContext context.Context
-	pipelineCancel  context.CancelFunc
-	retiredDone     chan struct{} // Generation authority for queued pipeline inputs.
+	checkpointLiveness *workLivenessRecord
+	pipelineStage      int // graph index; interpreted only for a pipeline root
+	pipelineContext    context.Context
+	pipelineCancel     context.CancelFunc
+	retiredDone        chan struct{} // Generation authority for queued pipeline inputs.
 
 	workID         string // Immutable execution provenance, distinct from inherited context values.
 	retired        bool

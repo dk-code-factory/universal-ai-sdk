@@ -1262,7 +1262,11 @@ func (h *Collaboration) retireOwnershipLivenessLocked(w *collaborationWork, old,
 	if previous != nil {
 		deadline = previous.row.Deadline
 	}
-	r := &workLivenessRecord{key: workLivenessKey{w, next}, lease: next.lease, row: WorkLivenessState{Correlation: Correlation{CollaborationID: h.id, WorkID: w.row.WorkID, Participant: next.row.Participant}, AgentID: next.row.AgentID, AssignmentID: next.row.AssignmentID, Epoch: next.row.Epoch, Generation: 1, Deadline: deadline}}
+	r := &workLivenessRecord{owner: l, checkpointID: newID(), key: workLivenessKey{w, next}, lease: next.lease, row: WorkLivenessState{Correlation: Correlation{CollaborationID: h.id, WorkID: w.row.WorkID, Participant: next.row.Participant}, AgentID: next.row.AgentID, AssignmentID: next.row.AssignmentID, Epoch: next.row.Epoch, Generation: 1, Deadline: deadline}}
+	if next.checkpointLiveness != nil {
+		r = next.checkpointLiveness
+		next.checkpointLiveness = nil
+	}
 	l.rows = append(l.rows, r)
 	l.byKey[r.key] = r
 }

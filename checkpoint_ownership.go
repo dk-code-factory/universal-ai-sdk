@@ -173,7 +173,10 @@ func (h *Collaboration) checkpointOwnershipCutLocked(p *workEffectsPlan) error {
 		if err := s.checkpointPipelineEpochsLocked(p); err != nil {
 			return err
 		}
-		return h.checkpointOwnershipPlanLocked(s, p, &installs)
+		if err := h.checkpointOwnershipPlanLocked(s, p, &installs); err != nil {
+			return err
+		}
+		return h.checkpointLivenessTransfer(s, p, &installs)
 	})
 	if err == nil {
 		for _, install := range installs {

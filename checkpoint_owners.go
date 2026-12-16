@@ -62,7 +62,7 @@ func (h *Collaboration) checkpointRowsLocked(id string, record checkpointJournal
 		copy := row
 		changes = append(changes, checkpointJournalChange{Before: old, After: &copy})
 	}
-	if len(changes) == 0 && record.Kind != "assignment_return" && record.StatusPolicy == nil && record.PeerDecision == nil && record.DeliveryEvent == nil && record.Supervisor == nil && record.ReplacementPreparation == nil {
+	if len(changes) == 0 && record.Kind != "assignment_return" && record.Kind != "liveness_settled" && record.StatusPolicy == nil && record.PeerDecision == nil && record.DeliveryEvent == nil && record.Supervisor == nil && record.ReplacementPreparation == nil {
 		if claim {
 			return j.cancel(id)
 		}
@@ -245,7 +245,27 @@ func (h *Collaboration) checkpointLifetimeFits(row checkpointStateRecord, additi
 
 // Admission projects the already created original deadline, before work becomes
 // visible or any native intent can be enqueued. No future membership is inferred.
-func (h *Collaboration) checkpointAdmitLocked(w *collaborationWork, timeout int64, roomRevision CoordinatorRevision) error {
+func (h *Collaboration) checkpointAdmitLocked(w *collaborationWork, timeout int64, revision CoordinatorRevision) error {
+	if h.journal == nil || h.liveness == nil {
+		return h.checkpointAdmitStateLocked(w, timeout, revision)
+	}
+	var installs []func()
+	err := h.checkpointCapabilityBatchLocked(func(s *Collaboration) error {
+		s.limits, s.deliverySequence = h.limits, h.deliverySequence
+		if err := s.checkpointAdmitStateLocked(w, timeout, revision); err != nil {
+			return err
+		}
+		return h.checkpointLivenessAdmit(s, w, &installs)
+	})
+	if err == nil {
+		for _, install := range installs {
+			install()
+		}
+	}
+	return err
+}
+
+func (h *Collaboration) checkpointAdmitStateLocked(w *collaborationWork, timeout int64, roomRevision CoordinatorRevision) error {
 	if h.journal == nil {
 		return nil
 	}
