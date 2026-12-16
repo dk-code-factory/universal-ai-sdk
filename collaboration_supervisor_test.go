@@ -36,6 +36,10 @@ type supervisorFixture struct {
 
 func newSupervisorFixture(t *testing.T, concurrency int, options SupervisorOptions, adjust func(*CollaborationOptions), extras ...func(*supervisorFixture, *Options, *SupervisorOptions)) *supervisorFixture {
 	t.Helper()
+	return newSupervisorJournalFixture(t, concurrency, options, adjust, nil, extras...)
+}
+func newSupervisorJournalFixture(t *testing.T, concurrency int, options SupervisorOptions, adjust func(*CollaborationOptions), journal *CheckpointJournalOptions, extras ...func(*supervisorFixture, *Options, *SupervisorOptions)) *supervisorFixture {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	f := &supervisorFixture{work: make(chan Work, 16), assigned: make(chan AssignedWork, 8), control: make(chan CollaborationControl, 8), sessions: make(chan collaborationToolSession, 32), calls: make(chan supervisorTestCall, 16), cancel: cancel}
 	o := CollaborationOptions{Work: f.work, Control: f.control, EventCapacity: 2048, OutcomeCapacity: 64, WorkTimeout: 10 * time.Second, Peers: &PeerOptions{Timeout: 8 * time.Second, ReceiptCapacity: 128}, Coordinator: &CoordinatorOptions{Timeout: 5 * time.Second, RequestCapacity: 128, ResultCapacity: 128}}
@@ -46,7 +50,7 @@ func newSupervisorFixture(t *testing.T, concurrency int, options SupervisorOptio
 		o.AssignedWork.Work = f.assigned
 	}
 	var err error
-	f.h, err = NewCollaboration(ctx, o)
+	f.h, err = newCollaboration(ctx, collaborationOptions{CollaborationOptions: o, Journal: journal})
 	if err != nil {
 		cancel()
 		t.Fatal(err)
@@ -372,12 +376,17 @@ func TestSupervisorStaleDecisionAndHostGrantDenial(t *testing.T) {
 func TestSupervisorStatusSuggestionsRemainHostPolicy(t *testing.T) {
 	t.Parallel()
 
-	for _, approve := range []bool{false, true} {
-		t.Run(fmt.Sprint(approve), func(t *testing.T) {
+	for _, mode := range []struct{ approve, journal bool }{{false, false}, {true, false}, {false, true}, {true, true}} {
+		approve := mode.approve
+		t.Run(fmt.Sprint(mode), func(t *testing.T) {
 			t.Parallel()
 
 			reports := make(chan WorkReport, 1)
-			f := newSupervisorFixture(t, 2, SupervisorOptions{AllowStatusSuggestions: true}, func(o *CollaborationOptions) {
+			var journal *CheckpointJournalOptions
+			if mode.journal {
+				journal = &CheckpointJournalOptions{}
+			}
+			f := newSupervisorJournalFixture(t, 2, SupervisorOptions{AllowStatusSuggestions: true}, func(o *CollaborationOptions) {
 				o.Work = nil
 				o.AssignedWork = &AssignedWorkOptions{StatusPolicy: func(_ context.Context, r WorkReport, s AssignedWorkSnapshot) (WorkStatusDecision, error) {
 					reports <- r
@@ -387,7 +396,7 @@ func TestSupervisorStatusSuggestionsRemainHostPolicy(t *testing.T) {
 					}
 					return d, nil
 				}}
-			})
+			}, journal)
 			f.assigned <- AssignedWork{ID: "status", Goal: "aggregate", Assignments: []WorkAssignment{{Participant: "a", Responsibility: "author"}}}
 			if admission := collabReceive(t, f.h.AssignedAdmissions()); !admission.Admitted {
 				t.Fatal(admission)

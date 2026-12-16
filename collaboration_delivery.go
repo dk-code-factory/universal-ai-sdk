@@ -391,6 +391,7 @@ func (h *Collaboration) bindNativeTaskLocked(r *collaborationIntentRequest, task
 	}
 }
 func (h *Collaboration) rejectNativeIntentLocked(r *collaborationIntentRequest, err error) {
+	_ = r.checkpoint.outcome(Result{}, err)
 	if e := r.checkpoint.observe("waited", "", false, nil, err); e != nil {
 		err = errors.Join(err, e)
 	}
@@ -472,6 +473,7 @@ func (h *Collaboration) dispatchNativeIntentsLocked() {
 }
 func (h *Collaboration) finishNativeIntentLocked(q *collaborationIntentQueue, r *collaborationIntentRequest, result Result, err error, bound bool) {
 	if !bound {
+		_ = r.checkpoint.outcome(Result{}, err)
 		if e := r.checkpoint.observe("waited", "", false, nil, err); e != nil {
 			err = errors.Join(err, e)
 			h.stopLocked(e)
@@ -608,6 +610,9 @@ func (h *Collaboration) submitNativeIntent(q *collaborationIntentQueue, r *colla
 			c.cancelQueued(task)
 		}
 		result, err = task.Wait(context.Background())
+	}
+	if observeErr := r.checkpoint.outcome(result, err); observeErr != nil {
+		err = errors.Join(err, observeErr)
 	}
 	if observeErr := r.checkpoint.observe("waited", result.TaskID, false, nil, err); observeErr != nil {
 		err = errors.Join(err, observeErr)

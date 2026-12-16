@@ -167,6 +167,7 @@ type checkpointGrantRecord struct {
 	NeedsRebind    bool                `json:"needsRebind"`
 }
 type checkpointReportRecord struct {
+	Key          string                 `json:"key,omitempty"`
 	WorkID       string                 `json:"workId"`
 	AssignmentID string                 `json:"assignmentId"`
 	AgentID      string                 `json:"agentId"`

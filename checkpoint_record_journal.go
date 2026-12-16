@@ -76,28 +76,29 @@ type checkpointJournalChange struct {
 	After  *checkpointStateRecord `json:"after"`
 }
 type checkpointJournalRecord struct {
-	CapabilityDecisionID string                       `json:"capabilityDecisionId,omitempty"`
-	Coordinator          *checkpointCoordinatorRecord `json:"coordinator,omitempty"`
-	Callback             *checkpointCallbackRecord    `json:"callback,omitempty"`
-	Native               *checkpointNativeRecord      `json:"native,omitempty"`
-	ID                   string                       `json:"id"`
-	Sequence             uint64                       `json:"sequence"`
-	TransactionID        string                       `json:"transactionId"`
-	ReservationID        string                       `json:"reservationId"`
-	Owner                string                       `json:"owner"`
-	Kind                 string                       `json:"kind"`
-	Mutation             string                       `json:"mutation"`    // audit, logical, physical or mixed
-	Disposition          string                       `json:"disposition"` // applied, rejected, stale, conflict or observed
-	Terminal             bool                         `json:"terminal"`
-	Before               checkpointPosition           `json:"before"`
-	After                checkpointPosition           `json:"after"`
-	RequestID            string                       `json:"requestId"`
-	RootID               string                       `json:"rootId"`
-	ParentID             string                       `json:"parentId"`
-	Attempt              uint64                       `json:"attempt"`
-	References           []checkpointReference        `json:"references"`
-	Changes              []checkpointJournalChange    `json:"changes"`
-	Error                checkpointSafeError          `json:"error"`
+	CapabilityDecisionID string                        `json:"capabilityDecisionId,omitempty"`
+	StatusPolicy         *checkpointStatusPolicyRecord `json:"statusPolicy,omitempty"`
+	Coordinator          *checkpointCoordinatorRecord  `json:"coordinator,omitempty"`
+	Callback             *checkpointCallbackRecord     `json:"callback,omitempty"`
+	Native               *checkpointNativeRecord       `json:"native,omitempty"`
+	ID                   string                        `json:"id"`
+	Sequence             uint64                        `json:"sequence"`
+	TransactionID        string                        `json:"transactionId"`
+	ReservationID        string                        `json:"reservationId"`
+	Owner                string                        `json:"owner"`
+	Kind                 string                        `json:"kind"`
+	Mutation             string                        `json:"mutation"`    // audit, logical, physical or mixed
+	Disposition          string                        `json:"disposition"` // applied, rejected, stale, conflict or observed
+	Terminal             bool                          `json:"terminal"`
+	Before               checkpointPosition            `json:"before"`
+	After                checkpointPosition            `json:"after"`
+	RequestID            string                        `json:"requestId"`
+	RootID               string                        `json:"rootId"`
+	ParentID             string                        `json:"parentId"`
+	Attempt              uint64                        `json:"attempt"`
+	References           []checkpointReference         `json:"references"`
+	Changes              []checkpointJournalChange     `json:"changes"`
+	Error                checkpointSafeError           `json:"error"`
 }
 type checkpointJournalReservationRecord struct {
 	ID                 string                  `json:"id"`
