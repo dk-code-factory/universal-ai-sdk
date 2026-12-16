@@ -236,6 +236,11 @@ func checkpointValidateSupervisor(r checkpointJournalRecord, records []checkpoin
 	if v.Phase == "proposal" && (!checkpointRecordLabel(v.DecisionID) || !checkpointOneOf(v.DecisionKind, "accept", "redirect", "update", "revise", "request_repair", "reject", "stop")) || v.Applied && v.DecisionID == "" {
 		return fail()
 	}
+	// The original C3 result marks a decision applied exactly when its error is
+	// nil. Later status and terminal observations have independent error causes.
+	if v.Phase == "decision" && (v.Applied != (v.Error.Category == "none") || v.State != "submitted") {
+		return fail()
+	}
 	if v.Phase == "returned" || v.Incomplete {
 		// A genuinely unaccepted turn can have no native observer. Once one
 		// exists, only its original physical wait can certify this return.

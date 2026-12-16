@@ -47,6 +47,21 @@ func TestCheckpointSupervisorRepairAndOriginalNative(t *testing.T) {
 	snapshot, _ := journalRead(t, f.h.journal)
 	var natives int
 	for i, r := range snapshot.Records {
+		if s := r.Supervisor; s != nil && s.Phase == "decision" {
+			journalError(t, checkpointValidateSupervisor(r, snapshot.Records[:i], 128), nil)
+			for _, mode := range []string{"unapplied", "error", "state"} {
+				copy, forged := r, *s
+				if mode == "unapplied" {
+					forged.Applied = false
+				} else if mode == "state" {
+					forged.State = "pending"
+				} else {
+					forged.Error = checkpointSafeError{Category: "ownership_conflict"}
+				}
+				copy.Supervisor, copy.Error = &forged, forged.Error
+				journalError(t, checkpointValidateSupervisor(copy, snapshot.Records[:i], 128), ErrCheckpointInvalid, mode)
+			}
+		}
 		if s := r.Supervisor; s != nil && (s.Phase == "proposal" || s.Phase == "finished") {
 			forged := *s
 			if s.Phase == "proposal" {
@@ -318,24 +333,41 @@ func TestCheckpointSupervisorStrictDecisionHistory(t *testing.T) {
 	reply.Decision.Effects.Grants = []CoordinatorGrant{{Participant: "b", Operations: []string{"peer"}}}
 	supervisorSend(call, reply)
 	result := collabReceive(t, f.h.SupervisorResults())
-	journalFailIf(t, result.Decision == nil || result.Decision.Applied, "fixture did not deny", result)
+	journalFailIf(t, result.Decision == nil || result.Decision.Applied || !errors.Is(result.Decision.Err, ErrCoordinatorGrant), "fixture did not deny", result)
 	snapshot, _ := journalRead(t, f.h.journal)
+	var deniedPhysical bool
+	for _, r := range snapshot.Records {
+		if c := r.Coordinator; c != nil && c.DecisionID == reply.Decision.ID && c.Phase == "returned" && c.Physical != nil && c.Physical.Error.Category != "none" {
+			deniedPhysical = true
+		}
+	}
+	journalFailIf(t, !deniedPhysical, "original denied validator missing")
+	var deniedDecision bool
 	for i, r := range snapshot.Records {
-		if s := r.Supervisor; s != nil && s.Phase == "finished" {
-			for _, mode := range []string{"commit", "intent"} {
+		journalError(t, checkpointValidateSupervisor(r, snapshot.Records[:i], 128), nil)
+		if s := r.Supervisor; s != nil && (s.Phase == "decision" || s.Phase == "finished") {
+			modes := []string{"commit", "intent"}
+			if s.Phase == "decision" {
+				deniedDecision = true
+				modes = append(modes, "error")
+			}
+			for _, mode := range modes {
 				t.Run(mode, func(t *testing.T) {
 					copy := *s
 					if mode == "commit" {
 						copy.Applied = true
+					} else if mode == "error" {
+						copy.Error = checkpointSafeError{Category: "none"}
 					} else {
 						copy.NativeIntentID = "unrelated-native"
 					}
-					r.Supervisor = &copy
+					r.Supervisor, r.Error = &copy, copy.Error
 					journalError(t, checkpointValidateSupervisor(r, snapshot.Records[:i], 128), ErrCheckpointInvalid, "fabricated supervisor history")
 				})
 			}
 		}
 	}
+	journalFailIf(t, !deniedDecision, "original denied decision missing")
 }
 func TestCheckpointSupervisorStatusReceiptWorkAndParticipant(t *testing.T) {
 	f := supervisorJournalFixture(t, SupervisorOptions{AllowStatusSuggestions: true}, func(o *CollaborationOptions) {
