@@ -87,6 +87,33 @@ type checkpointPipelineRecipe struct {
 	NeedsRebind bool                     `json:"needsRebind"`
 }
 
+// Charge recipe slice storage cumulatively against the reader's byte ceiling,
+// across current and historical rows, before decoding any typed descriptor.
+// Only this closed DTO is inspected; raw JSON remains under lexical bounds.
+func checkpointRecipeDecodeShape(t reflect.Type) *checkpointJSONShape {
+	if t == reflect.TypeOf(json.RawMessage{}) {
+		return nil
+	}
+	switch t.Kind() {
+	case reflect.Pointer:
+		return checkpointRecipeDecodeShape(t.Elem())
+	case reflect.Slice:
+		return &checkpointJSONShape{itemBytes: uint64(t.Elem().Size()), element: checkpointRecipeDecodeShape(t.Elem())}
+	case reflect.Struct:
+		s := &checkpointJSONShape{fields: map[string]*checkpointJSONShape{}}
+		for i := 0; i < t.NumField(); i++ {
+			f := t.Field(i)
+			name := strings.Split(f.Tag.Get("json"), ",")[0]
+			if name == "" {
+				name = f.Name
+			}
+			s.fields[name] = checkpointRecipeDecodeShape(f.Type)
+		}
+		return s
+	}
+	return nil
+}
+
 // Visit only normalized plain JSON data. Check its encoded size, depth and
 // value count before Marshal can allocate its whole output or sorted key list.
 // This path calls no caller serializer, String or Error method.
@@ -288,7 +315,7 @@ func checkpointRecipeContents(v *checkpointInstalledRecipes) []checkpointContent
 }
 
 // Reconstruction below is validation only. Placeholder callbacks and omitted
-// schemas never leave this function, install authority, or execute model work.
+// schemas stay in this validation call chain and never install authority.
 func checkpointRecipeContractValue(v checkpointRecipeContract) (PipelineValueContract, bool) {
 	if !checkpointOwnerCounts(v.MaxBytes) || v.MaxBytes == 0 || v.Schema.Category != "work_messages" {
 		return PipelineValueContract{}, false

@@ -6,9 +6,67 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
+
+func TestCheckpointRecipesDecodeAllocationBudget(t *testing.T) {
+	d := documentFixture(t, 4)
+	candidate, err := documentCodec(t, checkpointReadLimits{}).encode(documentHeader(d), documentJSON(t, d))
+	if err != nil {
+		t.Fatal(err)
+	}
+	makeRow := func(n int) string {
+		return `{"policy":{"configuration":{"recipes":{"pipeline":{"stages":[` + strings.Repeat("{},", n-1) + `{}]}}}}}`
+	}
+	row := makeRow(100)
+	for _, payload := range []string{
+		`{"records":[` + row + `]}`,
+		`{"journal":{"records":[{"changes":[{"before":` + row + `}]}]}}`,
+		`{"journal":{"records":[{"changes":[{"after":` + row + `}]}]}}`,
+		`{"records":[` + makeRow(6) + `],"journal":{"records":[{"changes":[{"before":` + makeRow(6) + `}]}]}}`,
+	} {
+		e := candidate.envelope
+		e.Payload, e.Header.Records = json.RawMessage(payload), 1
+		raw := documentResign(t, e)
+		if err := checkpointScanEnvelopeJSON(raw, documentCodec(t, checkpointReadLimits{}).limits); err != nil || len(raw) >= 4096 {
+			t.Fatal("fixture must pass generic bounds", err, len(raw))
+		}
+		_, err := ReadCheckpoint(bytes.NewReader(raw), CheckpointReadLimits{MaxBytes: 4096, MaxStringBytes: 4096})
+		var failure *CheckpointError
+		if !errors.Is(err, ErrCheckpointLimit) || !errors.As(err, &failure) || failure.Operation() != "json_shape_allocation" {
+			t.Fatal("recipe allocation must be rejected before typed decode", err)
+		}
+	}
+}
+
+func TestCheckpointRecipesAllocationShapeBoundaries(t *testing.T) {
+	shape := checkpointRecipeDecodeShape(reflect.TypeOf(checkpointInstalledRecipes{}))
+	l, _ := (checkpointReadLimits{}).normalized()
+	raw := []byte(`{"pipeline":{"stages":[{},{}]}}`)
+	l.MaxBytes = int64(2 * reflect.TypeOf(checkpointRecipeStage{}).Size())
+	if err := checkpointScanJSONShape(raw, l, shape); err != nil {
+		t.Fatal("exact descriptor storage ceiling", err)
+	}
+	l.MaxBytes--
+	if err := checkpointScanJSONShape(raw, l, shape); !errors.Is(err, ErrCheckpointLimit) {
+		t.Fatal("descriptor storage ceiling exceeded", err)
+	}
+	for _, empty := range []string{`{"pipeline":{"stages":[]}}`, `{"pipeline":{"stages":null}}`} {
+		if err := checkpointScanJSONShape([]byte(empty), l, shape); err != nil {
+			t.Fatal("empty collections allocate no elements", err)
+		}
+	}
+	h, _ := recipePrepared(t, recipePipelineOptions(recipePipeline(t, true), &CheckpointJournalOptions{}))
+	s, rows, _ := runtimeJournalState(t, h)
+	d := checkpointStateDocument{Schema: 1, Identity: checkpointDocumentIdentity{CheckpointID: "checkpoint", StoreID: "store", Generation: 1, JournalFirst: 1}, OriginID: s.OriginID, CollaborationID: h.ID(), Features: checkpointDocumentFeatures(), Position: s.Position, Content: s.Options.Content, Lifecycle: *rows[2].Lifecycle, Records: rows, Journal: s}
+	encoded := documentJSON(t, d)
+	l.MaxBytes, l.MaxStringBytes = int64(len(encoded)), len(encoded)
+	if _, err := checkpointDecodeDocument(encoded, l); err != nil {
+		t.Fatal("complete canonical recipe at its byte ceiling", err)
+	}
+}
 
 func recipePrepared(t *testing.T, o collaborationOptions) (*Collaboration, checkpointOwnerConfiguration) {
 	t.Helper()
