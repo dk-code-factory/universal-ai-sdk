@@ -255,7 +255,7 @@ func (i *Instance[K, T]) Acquire(ctx context.Context, o AcquireOptions) (*ReadVi
 	e := i.pipeline.catalog.options.Store.read(ctx, func(st *storeState) error {
 		instance := st.Instances[addressKey(i.address)]
 		id = instance.Heads[selectionKey(o.Sources)]
-		if id == "" {
+		if id == "" && !explicitSelection(o.Sources) {
 			id = instance.Head
 		}
 		if snap := st.Snapshots[id]; snap != nil {
@@ -283,6 +283,15 @@ func (i *Instance[K, T]) Acquire(ctx context.Context, o AcquireOptions) (*ReadVi
 func (i *Instance[K, T]) OpenSnapshot(ctx context.Context, id SnapshotID) (*ReadView[T], error) {
 	return newReadView(ctx, i.pipeline.catalog, i.address, id, i.pipeline.spec.Contract, i.pipeline.limits, i.pipeline.policy.Pins.LeaseDuration, Scope{})
 }
+func explicitSelection(s SourceSelection) bool {
+	for _, selector := range s {
+		if selector.Ref != "" || selector.Revision != "" {
+			return true
+		}
+	}
+	return false
+}
+
 func selectionKey(s SourceSelection) string {
 	if s == nil {
 		s = SourceSelection{}

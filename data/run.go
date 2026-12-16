@@ -530,6 +530,27 @@ func (i *Instance[K, T]) reconcile(ctx context.Context, current *ReadView[T], in
 	if e != nil {
 		return out, nil, e
 	}
+	// Preserve explicit rename operations while reconciling complete input ownership.
+	renames := map[string]string{}
+	renamed := map[string]bool{}
+	for _, proposal := range proposals {
+		for _, change := range proposal.Changes {
+			if change.Kind != Put || change.Record == nil || change.Key == "" || change.Key == change.Record.Key {
+				continue
+			}
+			old, ok := records[change.Key]
+			_, occupied := records[change.Record.Key]
+			if !ok || occupied || old.Revision != change.ExpectedRevision || renamed[change.Key] || renames[change.Record.Key] != "" {
+				return out, nil, ErrConflict
+			}
+			renames[change.Record.Key] = change.Key
+			renamed[change.Key] = true
+			desired[change.Record.Key] = desired[change.Key]
+			supports[change.Record.Key] = supports[change.Key]
+			delete(desired, change.Key)
+			delete(supports, change.Key)
+		}
+	}
 	selected := map[string]bool{}
 	for _, input := range inputs {
 		selected["input:"+input.input.ID] = true
@@ -593,7 +614,14 @@ func (i *Instance[K, T]) reconcile(ctx context.Context, current *ReadView[T], in
 		}
 	}
 	for _, key := range sortedKeys(changed) {
-		old, existed := records[key]
+		if renamed[key] {
+			continue
+		}
+		changeKey := key
+		if oldKey := renames[key]; oldKey != "" {
+			changeKey = oldKey
+		}
+		old, existed := records[changeKey]
 		record, exists := desired[key]
 		expected := uint64(0)
 		if existed {
@@ -606,7 +634,7 @@ func (i *Instance[K, T]) reconcile(ctx context.Context, current *ReadView[T], in
 		} else {
 			record.ID = ""
 			record.Revision = 0
-			out.Changes = append(out.Changes, Change[T]{Kind: Put, Key: key, ExpectedRevision: expected, Record: &record})
+			out.Changes = append(out.Changes, Change[T]{Kind: Put, Key: changeKey, ExpectedRevision: expected, Record: &record})
 		}
 	}
 	return out, supports, nil

@@ -150,3 +150,95 @@ func applyChanges(st *storeState, base *storedSnapshot, proposal Proposal[json.R
 	}
 	return records, supports, nil
 }
+
+// Replacement claims belong to the same inputs as the reviewed contribution.
+// Captured revisions and contributions from other writers remain host-owned.
+func replacementContributions(st *storeState, current *storedSnapshot, p storedProposal) contributions {
+	if p.Manifest == nil {
+		return p.Contributions
+	}
+	out := copyJSON(p.Contributions)
+	if out == nil {
+		out = contributions{}
+	}
+	selected := map[string]bool{}
+	if run := st.Runs[p.Origin.RunID]; run != nil {
+		for _, input := range run.Inputs {
+			selected["input:"+input] = true
+		}
+	}
+	if p.Origin.InputID != "" {
+		selected["input:"+p.Origin.InputID] = true
+	}
+	baseline := recordContributions(st, current)
+	for _, change := range p.State.Proposal.Changes {
+		if change.Kind != Put || change.Record == nil {
+			continue
+		}
+		record := change.Record
+		owners := out[record.Key]
+		if owners == nil {
+			owners = out[change.Key]
+		}
+		if owners == nil {
+			owners = baseline[change.Key]
+		}
+		owners = copyJSON(owners)
+		if owners == nil {
+			owners = map[string]contribution{}
+		}
+		// Keep unrelated claims with their existing owner instead of assigning them
+		// to the input whose corrected replacement happens to include them.
+		otherRefs := map[string]bool{}
+		for name, support := range owners {
+			if !selected[name] {
+				for _, ref := range support.Sources {
+					otherRefs[digest(ref)] = true
+				}
+			}
+		}
+		claims := []SourceRef{}
+		for _, ref := range record.Sources {
+			if !otherRefs[digest(ref)] {
+				claims = append(claims, ref)
+			}
+		}
+		names := []string{}
+		for _, name := range sortedKeys(selected) {
+			if _, exists := owners[name]; exists {
+				names = append(names, name)
+			}
+		}
+		if len(names) == 0 {
+			candidates := sortedKeys(selected)
+			if len(candidates) != 0 {
+				names = candidates[:1]
+			}
+		}
+		first := true
+		for _, name := range names {
+			support, exists := owners[name]
+			if !exists {
+				support = contribution{}
+				for _, binding := range p.Manifest.Bindings {
+					if name == "input:"+binding.InputID {
+						support.Revisions = append(support.Revisions, binding.Revision)
+					}
+				}
+			}
+			support.Sources = nil
+			for _, revision := range support.Revisions {
+				if source, ok := st.Sources[revision]; ok && !source.Absent {
+					support.Sources = mergeRefs(support.Sources, []SourceRef{{URI: source.URI, Revision: string(revision)}})
+				}
+			}
+			if first {
+				support.Sources = mergeRefs(support.Sources, claims)
+				first = false
+			}
+			owners[name] = support
+		}
+		out[record.Key] = owners
+	}
+	return out
+}

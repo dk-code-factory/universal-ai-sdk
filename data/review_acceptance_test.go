@@ -215,7 +215,7 @@ func TestDeniedTriggerDoesNotSupersedeAdmittedBuild(t *testing.T) {
 func TestManagedWorkerRejectsNonJSONSchemaWithoutPanic(t *testing.T) {
 	cyclic := map[string]any{}
 	cyclic["cycle"] = cyclic
-	for name, schema := range map[string]map[string]any{"unsupported": {"bad": func() {}}, "cyclic": cyclic} {
+	for name, schema := range map[string]map[string]any{"generated": nil, "compatible": nil, "unsupported": {"bad": func() {}}, "cyclic": cyclic} {
 		for _, role := range []string{"guard", "ingest"} {
 			t.Run(name+"/"+role, func(t *testing.T) {
 				store, err := NewMemoryStore(StoreOptions{})
@@ -223,19 +223,35 @@ func TestManagedWorkerRejectsNonJSONSchemaWithoutPanic(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer store.Close()
-				catalog, err := New(Options{Store: store, Namespace: "invalid-worker"})
+				backend := backendFunc(func(context.Context, agents.Request, func(agents.Event)) (agents.Response, error) {
+					t.Error("pipeline definition performed model work")
+					return agents.Response{}, errors.New("unexpected model work")
+				})
+				catalog, err := New(Options{Store: store, Namespace: "invalid-worker", Agents: agents.Options{Backend: backend}})
 				if err != nil {
 					t.Fatal(err)
 				}
 				defer catalog.Close()
 				spec := PipelineSpec[string, testValue]{ID: "invalid", Revision: "1", Key: StringKey(), Contract: testContract(t), Guard: acceptGuard()}
-				agent := AgentSpec{Config: agents.AgentConfig{OutputSchema: schema}}
+				outputSchema := schema
+				if name == "compatible" {
+					outputSchema = reviewSchema()
+					if role == "ingest" {
+						outputSchema = proposalSchema(spec.Contract.Schema(), true)
+					}
+				}
+				agent := AgentSpec{Config: agents.AgentConfig{Provider: agents.Codex, OutputSchema: outputSchema}}
 				if role == "guard" {
 					spec.Guard = AgentGuard[string, testValue](agent)
 				} else {
 					spec.Inputs = []Input[string, testValue]{{ID: "input", Revision: "1", Sources: func(context.Context, string, SourceSelection) ([]SourceBinding, error) { return nil, nil }, Ingest: AgentIngestor[string, testValue](agent)}}
 				}
-				if _, err = Define(catalog, spec); !errors.Is(err, ErrInvalidConfig) {
+				pipeline, err := Define(catalog, spec)
+				if name == "generated" || name == "compatible" {
+					if err != nil || pipeline == nil {
+						t.Fatal("valid managed worker definition rejected", err)
+					}
+				} else if !errors.Is(err, ErrInvalidConfig) {
 					t.Fatal("invalid worker schema did not return configuration error", err)
 				}
 			})

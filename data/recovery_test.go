@@ -455,9 +455,15 @@ func TestFileStoreProcessCrashLeavesWholeGeneration(t *testing.T) {
 			}
 			_ = store.update(context.Background(), func(st *storeState) error { st.Definitions[key] = storedDefinition{Name: "before"}; return nil })
 			_ = store.Close()
-			cmd := exec.Command(os.Args[0], "-test.run=^TestFileStoreProcessCrashLeavesWholeGeneration$")
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestFileStoreProcessCrashLeavesWholeGeneration$", "-test.timeout=10s")
+			cmd.WaitDelay = time.Second
 			cmd.Env = append(os.Environ(), "DATA_CRASH_POINT="+point, "DATA_CRASH_DIRECTORY="+dir)
 			output, e := cmd.CombinedOutput()
+			if ctx.Err() != nil {
+				t.Fatal("crash child exceeded local deadline", ctx.Err(), string(output))
+			}
 			var exit *exec.ExitError
 			if !errors.As(e, &exit) || exit.ExitCode() != 93 {
 				t.Fatal(e, string(output))

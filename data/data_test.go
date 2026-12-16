@@ -566,9 +566,21 @@ func TestFileStoreProcesses(t *testing.T) {
 	}
 	defer store.Close()
 	if e = store.read(context.Background(), func(st *storeState) error {
-		for _, instance := range st.Instances {
-			if len(st.Snapshots[instance.Head].Records) != 2 {
-				t.Fatalf("lost cross-process update: %+v", st.Snapshots[instance.Head].Records)
+		address := Address{Namespace: "test", PipelineID: "facts", DataKey: "key"}
+		instance := st.Instances[addressKey(address)]
+		if instance == nil {
+			t.Fatal("cross-process instance missing after reopen", address)
+		}
+		snapshot := st.Snapshots[instance.Head]
+		if snapshot == nil {
+			t.Fatal("cross-process current snapshot missing after reopen", instance.Head)
+		}
+		if len(snapshot.Records) != 2 {
+			t.Fatalf("lost cross-process update: %+v", snapshot.Records)
+		}
+		for _, key := range []string{"a", "b"} {
+			if _, ok := snapshot.Records[key]; !ok {
+				t.Fatal("cross-process record missing after reopen", key)
 			}
 		}
 		return nil

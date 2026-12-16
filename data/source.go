@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -55,6 +56,9 @@ func (s fileSource) Capture(ctx context.Context, r CaptureRequest) (SourceRevisi
 		return completeCapture(revision), nil
 	}
 	if e != nil {
+		if errors.Is(e, ErrInvalidConfig) {
+			return revision, ErrInvalidConfig
+		}
 		return revision, fmt.Errorf("data: file capture failed")
 	}
 	defer f.Close()
@@ -195,7 +199,10 @@ func sourceLimit(max int) int {
 }
 func readSource(r io.Reader, max int) ([]byte, error) {
 	max = sourceLimit(max)
-	b, e := io.ReadAll(io.LimitReader(r, int64(max)+1))
+	b, e := readBounded(r, int64(max))
+	if errors.Is(e, ErrLimit) {
+		return nil, ErrLimit
+	}
 	if e != nil {
 		return nil, fmt.Errorf("data: source read failed")
 	}

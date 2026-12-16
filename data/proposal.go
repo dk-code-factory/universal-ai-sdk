@@ -584,6 +584,8 @@ func (i *Instance[K, T]) review(id ProposalID) {
 					if err := validateChanges(st, &current, p.State.Proposal, p.Authority); err != nil {
 						return err
 					}
+					p.Contributions = replacementContributions(st, &current, p)
+					live.Contributions = copyJSON(p.Contributions)
 					live.State.Proposal = copyJSON(p.State.Proposal)
 					live.State.Submission.Revision++
 					live.Digest = p.Digest

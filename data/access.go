@@ -143,8 +143,11 @@ func (a *Access[K, T]) updateView(ctx context.Context) error {
 		e := a.instance.pipeline.catalog.options.Store.read(ctx, func(st *storeState) error {
 			instance := st.Instances[addressKey(a.instance.address)]
 			id = instance.Heads[selectionKey(a.options.Sources)]
-			if id == "" {
+			if id == "" && !explicitSelection(a.options.Sources) {
 				id = instance.Head
+			}
+			if id == "" {
+				return ErrNotFound
 			}
 			return nil
 		})

@@ -112,22 +112,22 @@ func TestCallbackPanicsReleaseReadPins(t *testing.T) {
 					spec.Inputs = []Input[string, testValue]{{ID: "input", Revision: "1", Sources: func(context.Context, string, SourceSelection) ([]SourceBinding, error) { return nil, nil }, Ingest: IngestorFunc[string, testValue](func(context.Context, IngestRequest[string, testValue]) (Proposal[testValue], error) { panic("ingest") })}}
 				}
 			})
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
 			if kind == "ingest" {
-				run, err := instance.Refresh(context.Background(), RefreshOptions{})
+				run, err := instance.Refresh(ctx, RefreshOptions{})
 				if err != nil {
 					t.Fatal(err)
 				}
-				outcome, err := run.Wait(context.Background())
+				outcome, err := run.Wait(ctx)
 				if err != nil || outcome.FailureCode != "callback_panic" {
-					t.Fatal("panic not recorded")
+					t.Fatal("panic not recorded", outcome, err)
 				}
 			} else {
-				receipt, err := instance.Submit(context.Background(), Proposal[testValue]{RequestKey: "panic", Changes: []Change[testValue]{put("a", "a", 0)}})
+				receipt, err := instance.Submit(ctx, Proposal[testValue]{RequestKey: "panic", Changes: []Change[testValue]{put("a", "a", 0)}})
 				if err != nil {
 					t.Fatal(err)
 				}
-				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-				defer cancel()
 				state, err := instance.WaitProposal(ctx, receipt.ID)
 				if err != nil || state.FailureCode != "callback_panic" {
 					t.Fatal(state, err)
@@ -234,11 +234,12 @@ func TestRunFinalizationNeverRewindsAcceptedHead(t *testing.T) {
 		inst := st.Instances[addressKey(instance.address)]
 		inst.Heads["selector"] = first.PublishedSnapshot
 		inst.Desired["selector"] = 1
-		st.Runs[id] = &storedRun{Address: instance.address, Owner: c.owner, Fence: 1, Outcome: RunOutcome{ID: id, Status: RunRunning}, Targets: map[string]uint64{"selector": 1}}
+		st.Runs[id] = &storedRun{Address: instance.address, Owner: c.owner, Fence: 1, Lease: time.Now().Add(time.Minute), Outcome: RunOutcome{ID: id, Status: RunRunning}, Targets: map[string]uint64{"selector": 1}}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
+	c.dispatch()
 	later := publish(t, instance, "later", put("later", "later", 0))
 	if !instance.finishRun(id, 1, RunSucceeded, first.PublishedSnapshot, "") {
 		t.Fatal("finalization not recorded")

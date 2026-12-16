@@ -51,7 +51,7 @@ func protectedSnapshots(st *storeState, now time.Time) map[SnapshotID]bool {
 		}
 	}
 	for _, p := range st.Proposals {
-		if p.State.Status == Queued || p.State.Status == Reviewing || p.State.Status == ChangesRequested || p.State.Status == Conflicted {
+		if pendingProposal(p.State.Status) {
 			protected[p.State.Proposal.Base] = true
 		}
 	}
@@ -127,7 +127,7 @@ func referencedSources(st *storeState) map[SourceRevisionID]bool {
 		}
 	}
 	for _, p := range st.Proposals {
-		if p.State.Status == Queued || p.State.Status == Reviewing || p.State.Status == ChangesRequested || p.State.Status == Conflicted {
+		if pendingProposal(p.State.Status) {
 			for id := range proposalSources(st, p) {
 				referenced[id] = true
 			}
@@ -225,7 +225,7 @@ func pipelineBudget(st *storeState, a Address, max int64, orders ...[]SnapshotID
 	for _, candidate := range candidates {
 		removeSnapshot(st, candidate.Info.ID)
 		for id, p := range st.Proposals {
-			if p.Address.Namespace == a.Namespace && p.Address.PipelineID == a.PipelineID && proposalTerminal(p.State.Status) && p.State.Status != ChangesRequested && p.State.Status != Conflicted && st.Snapshots[p.State.PublishedSnapshot] == nil {
+			if p.Address.Namespace == a.Namespace && p.Address.PipelineID == a.PipelineID && !pendingProposal(p.State.Status) && st.Snapshots[p.State.PublishedSnapshot] == nil {
 				retainDecision(st, id, p)
 				delete(st.Proposals, id)
 			}
@@ -403,7 +403,7 @@ func (c *Catalog) Collect(ctx context.Context) (RetentionReport, error) {
 			if !ok || p.Address.Namespace != c.options.Namespace {
 				continue
 			}
-			if !proposalTerminal(p.State.Status) || p.State.Status == ChangesRequested || p.State.Status == Conflicted {
+			if pendingProposal(p.State.Status) {
 				continue
 			}
 			if st.Snapshots[p.State.PublishedSnapshot] != nil {
@@ -439,7 +439,7 @@ func (c *Catalog) Collect(ctx context.Context) (RetentionReport, error) {
 			}
 		}
 		for _, p := range st.Proposals {
-			if p.State.Status == Queued || p.State.Status == Reviewing || p.State.Status == ChangesRequested || p.State.Status == Conflicted {
+			if pendingProposal(p.State.Status) {
 				for id := range proposalSources(st, p) {
 					contentNeeded[id] = true
 				}

@@ -97,7 +97,7 @@ is additionally byte-bounded.
 |---|---|
 | `RequireCurrent` (default) | Capture sources and wait for the matching accepted build; fail if it fails |
 | `AllowStale` | Start refresh, allow an existing accepted snapshot, expose its actual manifest/status |
-| `CachedOnly` | Start no capture, ingestion, or model work |
+| `CachedOnly` | Start no capture, ingestion, or model work; an explicit source selection without a cached head returns `ErrNotFound` |
 
 `SourceSelection` maps binding IDs to `SourceSelector{Ref: ...}` or an exact
 captured `Revision`. They are mutually exclusive. Exact revisions must remain

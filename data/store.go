@@ -393,7 +393,7 @@ func readPrivateFile(name string, max int64) ([]byte, error) {
 	if e != nil || !os.SameFile(info, actual) {
 		return nil, ErrConflict
 	}
-	b, e := io.ReadAll(io.LimitReader(f, max+1))
+	b, e := readBounded(f, max)
 	if e != nil {
 		return nil, e
 	}
@@ -402,6 +402,26 @@ func readPrivateFile(name string, max int64) ([]byte, error) {
 	}
 	return b, nil
 }
+
+// readBounded checks the first excess byte without overflowing an accepted limit.
+func readBounded(r io.Reader, max int64) ([]byte, error) {
+	b, err := io.ReadAll(io.LimitReader(r, max))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(b)) == max {
+		var extra [1]byte
+		n, err := io.ReadFull(r, extra[:])
+		if n != 0 {
+			return nil, ErrLimit
+		}
+		if err != io.EOF {
+			return nil, err
+		}
+	}
+	return b, nil
+}
+
 func syncDirectory(directory string) error {
 	f, e := os.Open(directory)
 	if e != nil {
