@@ -98,6 +98,9 @@ func (h *Collaboration) initCheckpointJournal(options *CheckpointJournalOptions)
 	}
 	j.snapshot.Options = copied.Options
 	configuration, err := h.checkpointConfiguration(j.snapshot.Options.PolicyRequirements)
+	if err == nil {
+		configuration.Recipes, err = h.checkpointRecipes(j.snapshot.Options.Content)
+	}
 	if err != nil {
 		return err
 	}
