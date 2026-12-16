@@ -15,28 +15,38 @@ type managedWorker struct {
 	schema  string
 }
 
-func (w *managedWorker) bind(c *Catalog, name string, schema map[string]any) error {
+func (w *managedWorker) bind(c *Catalog, name string, schema map[string]any) (func(), error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.catalog != nil {
 		if w.catalog == c && w.schema == digest(schema) {
-			return nil
+			return func() {}, nil
 		}
-		return ErrInvalidConfig
+		return nil, ErrInvalidConfig
 	}
 	config := w.spec.Config
 	if config.OutputSchema != nil && digest(config.OutputSchema) != digest(schema) {
-		return fmt.Errorf("%w: worker output schema is generated", ErrInvalidConfig)
+		return nil, fmt.Errorf("%w: worker output schema is generated", ErrInvalidConfig)
 	}
 	if c.options.Agents.Backend == nil {
-		return fmt.Errorf("%w: managed worker requires agent backend", ErrInvalidConfig)
+		return nil, fmt.Errorf("%w: managed worker requires agent backend", ErrInvalidConfig)
 	}
 	config.OutputSchema = copyJSON(schema)
+	previous, existed := c.profiles[name]
 	w.catalog = c
 	w.profile = name
 	w.schema = digest(schema)
 	c.profiles[name] = config
-	return nil
+	return func() {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		w.catalog, w.profile, w.schema = nil, "", ""
+		if existed {
+			c.profiles[name] = previous
+		} else {
+			delete(c.profiles, name)
+		}
+	}, nil
 }
 func (w *managedWorker) run(ctx context.Context, prompt any) (json.RawMessage, error) {
 	w.mu.Lock()

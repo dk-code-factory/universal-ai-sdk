@@ -197,7 +197,11 @@ func (i *Instance[K, T]) Maintain(ctx context.Context, selection SourceSelection
 					if instance == nil {
 						return nil
 					}
-					snapshot := st.Snapshots[instance.Head]
+					head := instance.Heads[selectionKey(selection)]
+					if head == "" && !explicitSelection(selection) {
+						head = instance.Head
+					}
+					snapshot := st.Snapshots[head]
 					if snapshot == nil {
 						return nil
 					}

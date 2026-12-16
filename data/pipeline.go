@@ -99,21 +99,34 @@ func Define[K, T any](catalog *Catalog, spec PipelineSpec[K, T]) (*Pipeline[K, T
 		return nil, e
 	}
 	p := &Pipeline[K, T]{catalog, spec, limits, policy}
+	committed := false
+	undos := []func(){}
+	defer func() {
+		if !committed {
+			for index := len(undos) - 1; index >= 0; index-- {
+				undos[index]()
+			}
+		}
+	}()
 	// Bind managed worker profiles before creating the ordinary SDK orchestrator.
 	if binder, ok := spec.Guard.(interface {
-		bind(*Catalog, string, map[string]any) error
+		bind(*Catalog, string, map[string]any) (func(), error)
 	}); ok {
-		if e = binder.bind(catalog, "data_guard_"+digest([]string{catalog.options.Namespace, spec.ID})[:32], reviewSchema()); e != nil {
-			return nil, e
+		undo, err := binder.bind(catalog, "data_guard_"+digest([]string{catalog.options.Namespace, spec.ID})[:32], reviewSchema())
+		if err != nil {
+			return nil, err
 		}
+		undos = append(undos, undo)
 	}
 	for _, input := range spec.Inputs {
 		if binder, ok := input.Ingest.(interface {
-			bind(*Catalog, string, map[string]any) error
+			bind(*Catalog, string, map[string]any) (func(), error)
 		}); ok {
-			if e = binder.bind(catalog, "data_ingest_"+digest([]string{catalog.options.Namespace, spec.ID, input.ID})[:32], proposalSchema(spec.Contract.Schema(), true)); e != nil {
-				return nil, e
+			undo, err := binder.bind(catalog, "data_ingest_"+digest([]string{catalog.options.Namespace, spec.ID, input.ID})[:32], proposalSchema(spec.Contract.Schema(), true))
+			if err != nil {
+				return nil, err
 			}
+			undos = append(undos, undo)
 		}
 	}
 	definition := storedDefinition{Retention: policy, Name: spec.Name, Description: spec.Description, ContractID: spec.Contract.ID(), KeyID: spec.Key.ID(), Schema: digest(spec.Contract.Schema()), Scope: spec.Scope, Revision: spec.Revision, Mode: spec.Mode}
@@ -131,6 +144,7 @@ func Define[K, T any](catalog *Catalog, spec PipelineSpec[K, T]) (*Pipeline[K, T
 		return nil, e
 	}
 	catalog.definitions[spec.ID] = p
+	committed = true
 	return p, nil
 }
 func (p *Pipeline[K, T]) describe() (string, string) { return p.spec.Name, p.spec.Description }

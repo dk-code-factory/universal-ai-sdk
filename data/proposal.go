@@ -75,13 +75,7 @@ func (i *Instance[K, T]) submit(ctx context.Context, proposal Proposal[T], origi
 			return ErrNotFound
 		}
 
-		pending := 0
-		for _, p := range st.Proposals {
-			if p.Address.Namespace == i.address.Namespace && p.Address.PipelineID == i.address.PipelineID && pendingProposal(p.State.Status) {
-				pending++
-			}
-		}
-		if pending >= i.pipeline.limits.MaxPendingProposals {
+		if pendingProposalCount(st, i.address) >= i.pipeline.limits.MaxPendingProposals {
 			return ErrBusy
 		}
 		if e := validateChanges(st, base, raw, authority); e != nil {
@@ -128,6 +122,15 @@ func (i *Instance[K, T]) submit(ctx context.Context, proposal Proposal[T], origi
 	return receipt, nil
 }
 func proposalTerminal(s ProposalStatus) bool { return s != Queued && s != Reviewing }
+func pendingProposalCount(st *storeState, address Address) int {
+	count := 0
+	for _, proposal := range st.Proposals {
+		if proposal.Address.Namespace == address.Namespace && proposal.Address.PipelineID == address.PipelineID && pendingProposal(proposal.State.Status) {
+			count++
+		}
+	}
+	return count
+}
 func pendingProposal(s ProposalStatus) bool {
 	return s == Queued || s == Reviewing || s == ChangesRequested || s == Conflicted
 }
@@ -288,6 +291,9 @@ func (i *Instance[K, T]) revise(ctx context.Context, id ProposalID, expectedRevi
 		}
 		if p.State.Status != ChangesRequested && p.State.Status != Conflicted && p.State.Status != Rejected {
 			return ErrConflict
+		}
+		if !pendingProposal(p.State.Status) && pendingProposalCount(st, i.address) >= i.pipeline.limits.MaxPendingProposals {
+			return ErrBusy
 		}
 		if raw.Base == "" {
 			raw.Base = proposalHead(st.Instances[addressKey(i.address)], p)
