@@ -352,15 +352,17 @@ func (i *Instance[K, T]) refresh(ctx context.Context, o RefreshOptions, readPin 
 		if st.Snapshots[head] == nil {
 			return ErrStale
 		}
+		// Capture runs outside storage locks. Select its ingestion base again
+		// before the admitted run protects it from collection.
+		base = head
+		previous = copyJSON(st.Snapshots[head].Info.Manifest)
 		if currentOverlay := hostState(st.Snapshots[head]); instance.Override != override || currentOverlay != overlay {
 			overlay = currentOverlay
-			base = head
 			buildKey = buildIdentity(instance.Override)
 		}
 		if len(selectedInputs) < len(i.pipeline.spec.Inputs) {
 			// Capture may overlap a publication by an excluded input. Its latest
 			// accepted revisions and records must share the same build base.
-			previous = copyJSON(st.Snapshots[head].Info.Manifest)
 			bindings := make([]ManifestBinding, 0, len(manifest.Bindings))
 			for _, binding := range manifest.Bindings {
 				if selectedInputs[binding.InputID] {
@@ -373,7 +375,6 @@ func (i *Instance[K, T]) refresh(ctx context.Context, o RefreshOptions, readPin 
 				}
 			}
 			manifest.Bindings = bindings
-			base = head
 			buildKey = buildIdentity(instance.Override)
 		}
 		if generation > instance.Desired[selectionKey(o.Sources)] {
