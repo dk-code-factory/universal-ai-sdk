@@ -257,12 +257,14 @@ func TestConditionsSeeCapturedManifestAndEvidenceMode(t *testing.T) {
 		t.Fatal(e)
 	}
 	var omitted bool
-	_ = c.options.Store.read(context.Background(), func(st *storeState) error {
+	if err := c.options.Store.read(context.Background(), func(st *storeState) error {
 		for _, source := range st.Sources {
 			omitted = source.ContentOmitted && len(source.Content) == 0
 		}
 		return nil
-	})
+	}); err != nil {
+		t.Fatal("could not read recovery state", err)
+	}
 	if !omitted {
 		t.Fatal("metadata evidence policy retained bytes")
 	}
@@ -480,7 +482,7 @@ func TestFileStoreProcessCrashLeavesWholeGeneration(t *testing.T) {
 				t.Fatal(e)
 			}
 			defer store.Close()
-			_ = store.read(context.Background(), func(st *storeState) error {
+			if err := store.read(context.Background(), func(st *storeState) error {
 				want := "after"
 				if point == "after_objects" {
 					want = "before"
@@ -489,7 +491,9 @@ func TestFileStoreProcessCrashLeavesWholeGeneration(t *testing.T) {
 					t.Fatal(st.Definitions[key].Name, want)
 				}
 				return nil
-			})
+			}); err != nil {
+				t.Fatal("could not read recovery state", err)
+			}
 		})
 	}
 }
@@ -655,13 +659,15 @@ func TestFencedRunCannotPublishThroughReviewWorker(t *testing.T) {
 	if e != nil || state.Status != Interrupted {
 		t.Fatal("fenced ingestion published through valid review lease", state, e)
 	}
-	_ = c.options.Store.read(ctx, func(st *storeState) error {
+	if err := c.options.Store.read(ctx, func(st *storeState) error {
 		instance := st.Instances[addressKey(i.address)]
 		if st.Snapshots[instance.Head].Info.Revision != 0 {
 			t.Fatal("fenced run changed accepted head")
 		}
 		return nil
-	})
+	}); err != nil {
+		t.Fatal("could not read recovery state", err)
+	}
 }
 func TestDecisionReceiptsOutliveProposalHistory(t *testing.T) {
 	c, i := fixture(t, func(spec *PipelineSpec[string, testValue]) {

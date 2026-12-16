@@ -38,7 +38,7 @@ func (i *Instance[K, T]) submit(ctx context.Context, proposal Proposal[T], origi
 	if e != nil {
 		return Submission{}, e
 	}
-	e = c.options.Store.update(ctx, func(st *storeState) error {
+	e = c.admit(ctx, func(st *storeState) error {
 		if st.Definitions[definitionKey(i.address.Namespace, i.address.PipelineID)].Revision != i.pipeline.spec.Revision {
 			return ErrContractMismatch
 		}
@@ -83,7 +83,7 @@ func (i *Instance[K, T]) submit(ctx context.Context, proposal Proposal[T], origi
 		}
 		now := time.Now().UTC()
 		receipt = Submission{ID: ProposalID(newID()), Revision: 1, RunID: origin.RunID}
-		p := &storedProposal{DefinitionRevision: i.pipeline.spec.Revision, State: ProposalState[json.RawMessage]{Submission: receipt, Proposal: raw, Status: Queued, CreatedAt: now, UpdatedAt: now}, Address: i.address, Origin: origin, Authority: copyJSON(authority), Digest: hash, Receipts: map[string]storedReceipt{raw.RequestKey: {Digest: hash, Submission: receipt, Base: raw.Base}}}
+		p := &storedProposal{DefinitionRevision: i.pipeline.spec.Revision, State: ProposalState[json.RawMessage]{Submission: receipt, Proposal: raw, Status: Queued, CreatedAt: now, UpdatedAt: now}, Address: i.address, Owner: c.owner, Origin: origin, Authority: copyJSON(authority), Digest: hash, Receipts: map[string]storedReceipt{raw.RequestKey: {Digest: hash, Submission: receipt, Base: raw.Base}}}
 		if authority != nil {
 			p.TargetSelector = authority.Selector
 		} else if raw.Base != instance.Head {
@@ -264,7 +264,7 @@ func (i *Instance[K, T]) revise(ctx context.Context, id ProposalID, expectedRevi
 	if e != nil {
 		return Submission{}, e
 	}
-	e = c.options.Store.update(ctx, func(st *storeState) error {
+	e = c.admit(ctx, func(st *storeState) error {
 		p := st.Proposals[id]
 		if p == nil || p.Address != i.address {
 			return ErrNotFound
@@ -324,7 +324,7 @@ func (i *Instance[K, T]) revise(ctx context.Context, id ProposalID, expectedRevi
 		p.State.Decision = ReviewDecision{}
 		p.State.FailureCode = ""
 		p.State.UpdatedAt = time.Now().UTC()
-		p.Owner = ""
+		p.Owner = c.owner
 		p.Fence++
 		p.Grants = nil
 		p.Digest = digest([]any{raw, p.Origin, p.Authority})
@@ -340,20 +340,24 @@ func (i *Instance[K, T]) revise(ctx context.Context, id ProposalID, expectedRevi
 	return receipt, nil
 }
 func (i *Instance[K, T]) CancelProposal(ctx context.Context, id ProposalID) error {
-	return i.pipeline.catalog.options.Store.update(ctx, func(st *storeState) error {
-		p := st.Proposals[id]
-		if p == nil || p.Address != i.address {
-			return ErrNotFound
-		}
-		if p.State.Status == Published {
-			return ErrConflict
-		}
-		p.State.Status = Cancelled
-		p.State.UpdatedAt = time.Now().UTC()
-		p.Fence++
-		retainDecision(st, id, p)
-		return nil
-	})
+	apply := func(compact bool) error {
+		return i.pipeline.catalog.options.Store.update(ctx, func(st *storeState) error {
+			p := st.Proposals[id]
+			if p == nil || p.Address != i.address {
+				return ErrNotFound
+			}
+			if p.State.Status == Published {
+				return ErrConflict
+			}
+			p.Fence++
+			return retainProposalOutcome(st, id, Cancelled, p.State.Decision, p.State.FailureCode, i.pipeline.policy.Budget.MaxBytes, compact)
+		})
+	}
+	err := apply(false)
+	if errors.Is(err, ErrLimit) {
+		err = apply(true)
+	}
+	return err
 }
 func (i *Instance[K, T]) Approve(ctx context.Context, a Approval) (OverrideGrant, error) {
 	var grant OverrideGrant
@@ -364,7 +368,12 @@ func (i *Instance[K, T]) Approve(ctx context.Context, a Approval) (OverrideGrant
 		return grant, ErrInvalidConfig
 	}
 	a = copyJSON(a)
-	e := i.pipeline.catalog.options.Store.update(ctx, func(st *storeState) error {
+	c := i.pipeline.catalog
+	order, e := i.pipeline.budgetOrder(ctx)
+	if e != nil {
+		return OverrideGrant{}, e
+	}
+	e = c.admit(ctx, func(st *storeState) error {
 		p := st.Proposals[a.ProposalID]
 		if p == nil || p.Address != i.address {
 			return ErrNotFound
@@ -401,9 +410,9 @@ func (i *Instance[K, T]) Approve(ctx context.Context, a Approval) (OverrideGrant
 		p.RunOwner = ""
 		p.State.Status = Queued
 		p.State.UpdatedAt = time.Now().UTC()
-		p.Owner = ""
+		p.Owner = c.owner
 		p.Fence++
-		return nil
+		return pipelineBudget(st, i.address, i.pipeline.policy.Budget.MaxBytes, order)
 	})
 	if e != nil {
 		return OverrideGrant{}, e
@@ -826,21 +835,29 @@ func validateDecision(d ReviewDecision, changes int) error {
 }
 func (i *Instance[K, T]) finishProposal(id ProposalID, fence uint64, status ProposalStatus, d ReviewDecision, code string) {
 	applied := false
-	e := i.pipeline.catalog.options.Store.update(context.Background(), func(st *storeState) error {
-		p := st.Proposals[id]
-		if p == nil || p.Owner != i.pipeline.catalog.owner || p.Fence != fence || p.State.Status != Reviewing {
+	actualStatus, actualCode := status, code
+	apply := func(compact bool) error {
+		applied = false
+		return i.pipeline.catalog.options.Store.update(context.Background(), func(st *storeState) error {
+			p := st.Proposals[id]
+			if p == nil || p.Owner != i.pipeline.catalog.owner || p.Fence != fence || p.State.Status != Reviewing {
+				return nil
+			}
+			if err := retainProposalOutcome(st, id, status, d, code, i.pipeline.policy.Budget.MaxBytes, compact); err != nil {
+				return err
+			}
+			decision := st.Decisions[id]
+			actualStatus, actualCode = decision.State, decision.FailureCode
+			applied = true
 			return nil
-		}
-		p.State.Status = status
-		p.State.Decision = d
-		p.State.FailureCode = code
-		p.State.UpdatedAt = time.Now().UTC()
-		retainDecision(st, id, p)
-		applied = true
-		return nil
-	})
+		})
+	}
+	e := apply(false)
+	if errors.Is(e, ErrLimit) {
+		e = apply(true)
+	}
 	if e == nil && applied {
-		i.pipeline.catalog.emit(Event{Kind: "proposal." + string(status), Address: i.address, ProposalID: id, FailureCode: code})
+		i.pipeline.catalog.emit(Event{Kind: "proposal." + string(actualStatus), Address: i.address, ProposalID: id, FailureCode: actualCode})
 	}
 }
 func retainDecision(st *storeState, id ProposalID, p *storedProposal) {

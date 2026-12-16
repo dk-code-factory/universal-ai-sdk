@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	agents "github.com/dkropachev/universal-ai-sdk"
 	"sort"
@@ -78,6 +79,9 @@ func (c *Catalog) Start(ctx context.Context) error {
 func (c *Catalog) check() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.checkLocked()
+}
+func (c *Catalog) checkLocked() error {
 	if c.closed {
 		return ErrClosed
 	}
@@ -85,6 +89,16 @@ func (c *Catalog) check() error {
 		return fmt.Errorf("%w: catalog must be started", ErrInvalidConfig)
 	}
 	return nil
+}
+
+// Admission commits are serialized with shutdown after user callbacks finish.
+func (c *Catalog) admit(ctx context.Context, update func(*storeState) error) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.checkLocked(); err != nil {
+		return err
+	}
+	return c.options.Store.update(ctx, update)
 }
 func (c *Catalog) launch(key string, work func()) bool {
 	c.mu.Lock()
@@ -198,29 +212,35 @@ func (c *Catalog) Close() error {
 		c.closeErr = team.Close()
 	}
 	c.wg.Wait()
-	e := c.options.Store.update(context.Background(), func(st *storeState) error {
-		for id, pin := range st.Pins {
-			if pin.Owner == c.owner {
-				delete(st.Pins, id)
+	finalize := func(compact bool) error {
+		return c.options.Store.update(context.Background(), func(st *storeState) error {
+			for id, pin := range st.Pins {
+				if pin.Owner == c.owner {
+					delete(st.Pins, id)
+				}
 			}
-		}
-		for id, p := range st.Proposals {
-			if p.Owner == c.owner && (p.State.Status == Reviewing || p.State.Status == Queued) {
-				p.State.Status = Interrupted
-				p.State.FailureCode = "catalog_closed"
-				p.State.UpdatedAt = time.Now()
-				retainDecision(st, id, p)
+			for id, p := range st.Proposals {
+				if p.Owner == c.owner && (p.State.Status == Reviewing || p.State.Status == Queued) {
+					max := st.Definitions[definitionKey(p.Address.Namespace, p.Address.PipelineID)].Retention.Budget.MaxBytes
+					if err := retainProposalOutcome(st, id, Interrupted, p.State.Decision, "catalog_closed", max, compact); err != nil {
+						return err
+					}
+				}
 			}
-		}
-		for _, r := range st.Runs {
-			if r.Owner == c.owner && (r.Outcome.Status == RunRunning || r.Outcome.Status == RunQueued) {
-				r.Outcome.Status = RunInterrupted
-				r.Outcome.FailureCode = "catalog_closed"
-				r.UpdatedAt = time.Now()
+			for _, r := range st.Runs {
+				if r.Owner == c.owner && (r.Outcome.Status == RunRunning || r.Outcome.Status == RunQueued) {
+					r.Outcome.Status = RunInterrupted
+					r.Outcome.FailureCode = "catalog_closed"
+					r.UpdatedAt = time.Now()
+				}
 			}
-		}
-		return nil
-	})
+			return nil
+		})
+	}
+	e := finalize(false)
+	if errors.Is(e, ErrLimit) {
+		e = finalize(true)
+	}
 	if c.closeErr == nil {
 		c.closeErr = e
 	}

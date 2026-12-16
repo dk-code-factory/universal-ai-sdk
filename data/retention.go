@@ -194,6 +194,61 @@ func pipelineBytes(st *storeState, a Address) int64 {
 	}
 	return total
 }
+
+// retainProposalOutcome keeps completion and retry receipts even when feedback
+// cannot fit. Callers use compact only after a conclusive storage limit failure.
+// Published evidence is committed by the publication transaction instead.
+func retainProposalOutcome(st *storeState, id ProposalID, status ProposalStatus, decision ReviewDecision, code string, max int64, compact bool, orders ...[]SnapshotID) error {
+	p := st.Proposals[id]
+	if p == nil {
+		return ErrNotFound
+	}
+	if status == Published || p.State.Status == Published {
+		return ErrConflict
+	}
+	before := pipelineBytes(st, p.Address)
+	p.State.Status = status
+	p.State.Decision = copyJSON(decision)
+	p.State.FailureCode = code
+	p.State.UpdatedAt = time.Now().UTC()
+	retainDecision(st, id, p)
+	if !compact {
+		if max == 0 || pipelineBytes(st, p.Address) <= max {
+			return nil
+		}
+		// A rejected full outcome must not consume optional history before its
+		// smaller failure receipt is considered.
+		full := copyJSON(*st)
+		if err := pipelineBudget(st, p.Address, max, orders...); err == nil {
+			return nil
+		}
+		*st = full
+		p = st.Proposals[id]
+	}
+	if pendingProposal(status) {
+		p.State.Status = Failed
+	}
+	p.State.Decision = ReviewDecision{}
+	if status != Interrupted && status != Cancelled || code == "" {
+		p.State.FailureCode = "retention_budget"
+	}
+	retainDecision(st, id, p)
+	if !compact {
+		if err := pipelineBudget(st, p.Address, max, orders...); err == nil {
+			return nil
+		}
+	}
+	// The single compact receipt replaces the optional proposal body and its
+	// duplicated receipts/grants. Request keys continue to resolve to this ID.
+	delete(st.Proposals, id)
+	if err := pipelineBudget(st, p.Address, max, orders...); err != nil && pipelineBytes(st, p.Address) > before {
+		return err
+	}
+	// A host may have lowered the budget below already protected data. Ending
+	// admitted work may shrink that state without evicting its protected evidence.
+	return nil
+}
+
 func pipelineBudget(st *storeState, a Address, max int64, orders ...[]SnapshotID) error {
 	if max == 0 || pipelineBytes(st, a) <= max {
 		return nil

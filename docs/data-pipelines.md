@@ -25,6 +25,9 @@ need no backend. Managed profiles compile into ordinary SDK configurations at
 startup; their agent instances are created lazily for independent jobs. Catalog
 startup's context controls initialization; `Close` owns background cancellation
 and joins workers. User callbacks and backends must honor their contexts.
+Submission, revision, approval, and refresh recheck admission after host callbacks
+and source capture. If shutdown wins before the commit, they return `ErrClosed`;
+queued work committed before shutdown remains owned and can be interrupted.
 
 An instance's identity is `(Namespace, PipelineID, canonical DataKey)`. Key
 punctuation has no authorization meaning. `Address()` returns this identity.
@@ -356,6 +359,12 @@ callback. Ranking runs outside locks and protection is rechecked before deletion
 can omit source bytes while preserving provenance and marks `ContentOmitted`.
 `HistoryRetention`, `PinPolicy`, and `RetentionBudget` control history, leases,
 and `MaxBytes`/`OnFull`. Protected data is never silently evicted.
+
+Full review decisions also count toward retention and store limits. When feedback
+cannot fit, a compact receipt preserves proposal request-key retries. Pending
+repair or conflict feedback becomes `Failed` with failure code `retention_budget`.
+Cancellation and interruption retain their terminal outcome and existing failure
+code. Referenced published decisions and approvals remain protected.
 
 `Limits` defaults (catalog values can be overridden per pipeline):
 

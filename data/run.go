@@ -102,7 +102,7 @@ func (i *Instance[K, T]) Refresh(ctx context.Context, o RefreshOptions) (*Run, e
 	var overlay string
 	var lastSuccessful time.Time
 	var generation uint64
-	e := c.options.Store.update(ctx, func(st *storeState) error {
+	e := c.admit(ctx, func(st *storeState) error {
 		instance := ensureInstance(st, i.address, i.pipeline.spec.Contract.ID())
 		if o.RequestKey != "" {
 			if old := st.Requests[addressKey(i.address)+":refresh:"+o.RequestKey]; old != "" {
@@ -308,7 +308,7 @@ func (i *Instance[K, T]) Refresh(ctx context.Context, o RefreshOptions) (*Run, e
 	if e != nil {
 		return nil, e
 	}
-	e = c.options.Store.update(ctx, func(st *storeState) error {
+	e = c.admit(ctx, func(st *storeState) error {
 		instance := st.Instances[addressKey(i.address)]
 		head := instance.Heads[selectionKey(o.Sources)]
 		if head == "" {
