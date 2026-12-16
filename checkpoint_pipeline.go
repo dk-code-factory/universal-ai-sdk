@@ -92,12 +92,15 @@ func (h *Collaboration) checkpointPipelineObserveLocked() {
 	}
 }
 func (h *Collaboration) checkpointPipelineLocked() error {
-	if h.journal == nil || h.pipeline == nil || h.coordinator == nil || h.checkpointOwners.failed {
+	if h.journal == nil || h.pipeline == nil || h.coordinator == nil {
 		return nil
 	}
 	// Only SDK-created bounded owners are visited. No events, caller serializers,
 	// guard channels, authority fingerprints or native capabilities are traversed.
 	for _, r := range h.coordinator.pipeline {
+		if h.checkpointOwners.failed && r.checkpoint == nil {
+			continue
+		}
 		v := checkpointProfileRecord{Kind: "pipeline_" + r.row.Kind, OriginalRevision: r.row.Revision, GraphRevision: 1, WorkID: r.row.WorkID, StageID: r.row.StageID, AssignmentID: r.row.AssignmentID, Epoch: r.row.Epoch, Phase: r.row.State, Consumed: r.row.Consumed, Selected: r.row.Selected, Error: checkpointClassifyError(r.row.Err)}
 		if r.row.Kind == "transform" {
 			v.Kind = "pipeline_input"
@@ -279,7 +282,7 @@ func checkpointPipelineProfileGraph(v *checkpointProfileRecord, x *checkpointIde
 		}
 		for _, ref := range v.SourceIDs {
 			read, ok := x.versioned(ref)
-			if !ok || read.Profile == nil || read.Profile.WorkID != v.WorkID {
+			if !ok || read.Profile == nil || read.Profile.WorkID != v.WorkID || read.Profile.OriginalRevision == 0 || read.Profile.OriginalRevision >= v.OriginalRevision {
 				return false
 			}
 		}
@@ -324,6 +327,11 @@ func checkpointPipelineProfileGraph(v *checkpointProfileRecord, x *checkpointIde
 			return false
 		}
 		if recipe != nil {
+			if checkpointOneOf(v.Kind, "pipeline_input", "pipeline_join") && !slices.ContainsFunc(v.Scope, func(s checkpointPipelineSlot) bool {
+				return s.Recipient.AssignmentID == dep.AssignmentID && s.Recipient.Epoch == dep.Epoch
+			}) {
+				return false
+			}
 			if dep.GraphRevision != v.GraphRevision || e.Profile.OriginalRevision != dep.EvidenceRevision || dep.EvidenceRevision > v.OriginalRevision || dep.OutputRevision > v.OriginalRevision {
 				return false
 			}

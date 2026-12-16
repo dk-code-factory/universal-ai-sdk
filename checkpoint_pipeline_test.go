@@ -122,6 +122,14 @@ func TestCheckpointPipelineDependenciesAndRevisionDomains(t *testing.T) {
 	checkpointPipelineDocument(t, f.h)
 	// Corruption must fail semantic/history validation rather than create authority.
 	for _, mutate := range []func(*checkpointProfileRecord){
+		func(v *checkpointProfileRecord) {
+			for id, row := range profiles {
+				if row.Profile.OriginalRevision == v.OriginalRevision {
+					v.SourceIDs = append(v.SourceIDs, checkpointReference{"profile", id, row.Version})
+				}
+			}
+		},
+		func(v *checkpointProfileRecord) { v.Scope = v.Scope[:1] },
 		func(v *checkpointProfileRecord) { v.GraphRevision++ },
 		func(v *checkpointProfileRecord) { v.StageID = "impossible" },
 		func(v *checkpointProfileRecord) { v.Dependencies[0].EvidenceRevision++ },
@@ -384,6 +392,10 @@ func TestCheckpointPipelineCoordinatorEpochCut(t *testing.T) {
 }
 
 func TestCheckpointPipelineBoundedClaimReturn(t *testing.T) {
+	t.Run("capacity", func(t *testing.T) { checkpointPipelineBoundedClaimReturn(t, false) })
+	t.Run("failed-owner", func(t *testing.T) { checkpointPipelineBoundedClaimReturn(t, true) })
+}
+func checkpointPipelineBoundedClaimReturn(t *testing.T, fail bool) {
 	g := pipelineLinearFixture(false)
 	g.Edges = nil
 	g.Stages = g.Stages[:1]
@@ -406,8 +418,15 @@ func TestCheckpointPipelineBoundedClaimReturn(t *testing.T) {
 	f.h.journal.snapshot.Options.MaxEntries = before.Used.Entries + before.Reserved.Entries
 	f.h.journal.mu.Unlock()
 	// Existing terminal capacity remains usable; another action cannot borrow it.
-	if _, err := f.h.journal.reserve("extra", checkpointJournalBudget{Entries: 1, Bytes: 1}, checkpointJournalBudget{Entries: 1, Bytes: 1}); !errors.Is(err, errCheckpointLimit) {
-		t.Fatal(err)
+	_, reserveErr := f.h.journal.reserve("extra", checkpointJournalBudget{Entries: 1, Bytes: 1}, checkpointJournalBudget{Entries: 1, Bytes: 1})
+	if !errors.Is(reserveErr, errCheckpointLimit) {
+		t.Fatal(reserveErr)
+	}
+	if fail {
+		f.h.mu.Lock()
+		f.h.checkpointFailLocked(reserveErr)
+		f.h.mu.Unlock()
+		collabEventually(t, func() bool { f.h.mu.Lock(); defer f.h.mu.Unlock(); return f.h.stopping })
 	}
 	once.Do(func() { close(release) })
 	collabEventually(t, func() bool { f.h.mu.Lock(); defer f.h.mu.Unlock(); return f.h.callbackActive == 0 })
@@ -415,7 +434,7 @@ func TestCheckpointPipelineBoundedClaimReturn(t *testing.T) {
 	found := false
 	for _, r := range rows {
 		if r.Profile != nil && r.Profile.Kind == "pipeline_input" {
-			found = r.Version == 2 && r.Profile.Phase == "committed"
+			found = r.Version == 2 && r.Profile.Phase == map[bool]string{false: "committed", true: "rejected"}[fail]
 		}
 	}
 	if !found {
