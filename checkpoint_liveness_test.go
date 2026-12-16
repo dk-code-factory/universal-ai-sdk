@@ -249,8 +249,8 @@ func TestCheckpointLivenessLegacyCloseAndAdmissionRollback(t *testing.T) {
 	clock := newCoordinatorClock()
 	input := make(chan Work, 2)
 	entered, finish, backend := ownerBlockedBackend(nil)
-	t.Cleanup(finish)
 	h, _, _ := ownerJournalFixture(t, CollaborationOptions{Work: input, WorkLiveness: livenessOptions(clock)}, &CheckpointJournalOptions{}, backend)
+	t.Cleanup(finish)
 	before, _, _ := runtimeJournalState(t, h)
 	h.mu.Lock()
 	h.journal.mu.Lock()
@@ -296,7 +296,6 @@ func TestCheckpointLivenessLegacyCloseAndAdmissionRollback(t *testing.T) {
 func TestCheckpointLivenessProtectedReturnAndHandlerReferences(t *testing.T) {
 	entered, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
-	t.Cleanup(func() { once.Do(func() { close(release) }) })
 	f, clock := checkpointTimerFixture(t, true, func(o *collaborationOptions) {
 		o.WorkLiveness.Handler = func(context.Context, WorkEscalation) error {
 			close(entered)
@@ -304,6 +303,7 @@ func TestCheckpointLivenessProtectedReturnAndHandlerReferences(t *testing.T) {
 			return errors.New("private handler")
 		}
 	})
+	t.Cleanup(func() { once.Do(func() { close(release) }) })
 	initial := checkpointTimerStart(t, f, "protected")
 	checkpointTimerInitialDone(t, f, initial)
 	livenessTick(f.h, clock, 100*time.Millisecond)
