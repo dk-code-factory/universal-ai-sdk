@@ -30,6 +30,26 @@ func validateRetention(p RetentionPolicy) error {
 	}
 	return nil
 }
+func protectedRuns(st *storeState, now time.Time) map[RunID]bool {
+	protected := map[RunID]bool{}
+	for id, run := range st.Runs {
+		if run.Outcome.Status == RunQueued || run.Outcome.Status == RunRunning {
+			protected[id] = true
+		}
+	}
+	for _, pin := range st.Pins {
+		if pin.Run != "" && pin.Expires.After(now) {
+			protected[pin.Run] = true
+		}
+	}
+	for _, proposal := range st.Proposals {
+		if pendingProposal(proposal.State.Status) && proposal.Origin.RunID != "" {
+			protected[proposal.Origin.RunID] = true
+		}
+	}
+	return protected
+}
+
 func protectedSnapshots(st *storeState, now time.Time) map[SnapshotID]bool {
 	protected := map[SnapshotID]bool{}
 	active := map[string]bool{}
@@ -55,8 +75,8 @@ func protectedSnapshots(st *storeState, now time.Time) map[SnapshotID]bool {
 			protected[p.State.Proposal.Base] = true
 		}
 	}
-	for _, r := range st.Runs {
-		if r.Outcome.Status == RunQueued || r.Outcome.Status == RunRunning {
+	for id := range protectedRuns(st, now) {
+		if r := st.Runs[id]; r != nil {
 			protected[r.Base] = true
 			protected[r.Outcome.Snapshot] = true
 		}
@@ -342,7 +362,9 @@ func pipelineBudget(st *storeState, a Address, max int64, orders ...[]SnapshotID
 	if max == 0 || pipelineBytes(st, a) <= max {
 		return nil
 	}
-	protected := protectedSnapshots(st, time.Now())
+	now := time.Now()
+	protected := protectedSnapshots(st, now)
+	runProtection := protectedRuns(st, now)
 	candidates := []*storedSnapshot{}
 	for id, snapshot := range st.Snapshots {
 		if snapshot.Info.Address.Namespace == a.Namespace && snapshot.Info.Address.PipelineID == a.PipelineID && !protected[id] {
@@ -375,7 +397,7 @@ func pipelineBudget(st *storeState, a Address, max int64, orders ...[]SnapshotID
 			}
 		}
 		for id, r := range st.Runs {
-			if r.Address.Namespace == a.Namespace && r.Address.PipelineID == a.PipelineID && r.Outcome.Status != RunQueued && r.Outcome.Status != RunRunning && st.Snapshots[r.Outcome.Snapshot] == nil {
+			if r.Address.Namespace == a.Namespace && r.Address.PipelineID == a.PipelineID && !runProtection[id] && st.Snapshots[r.Outcome.Snapshot] == nil {
 				delete(st.Runs, id)
 			}
 		}
@@ -563,18 +585,13 @@ func (c *Catalog) Collect(ctx context.Context) (RetentionReport, error) {
 				report.Proposals++
 			}
 		}
-		acquiringRuns := map[RunID]bool{}
-		for _, pin := range st.Pins {
-			if pin.Run != "" && pin.Expires.After(now) {
-				acquiringRuns[pin.Run] = true
-			}
-		}
+		runProtection := protectedRuns(st, now)
 		for id, run := range st.Runs {
 			policy, ok := policies[run.Address.PipelineID]
 			if !ok || run.Address.Namespace != c.options.Namespace || run.Outcome.Status == RunQueued || run.Outcome.Status == RunRunning {
 				continue
 			}
-			if acquiringRuns[id] {
+			if runProtection[id] {
 				continue
 			}
 			if policy.History.RunDetailsTTL > 0 && now.Sub(run.UpdatedAt) > policy.History.RunDetailsTTL {

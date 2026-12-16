@@ -519,13 +519,13 @@ func (i *Instance[K, T]) review(id ProposalID) {
 			sp.State.UpdatedAt = time.Now()
 			return nil
 		}
+		if sp.State.Status != Queued {
+			return nil
+		}
 		if sp.DefinitionRevision != i.pipeline.spec.Revision {
 			sp.State.Status = Interrupted
 			sp.State.FailureCode = "definition_changed"
 			sp.Fence++
-			return nil
-		}
-		if sp.State.Status != Queued {
 			return nil
 		}
 		sp.State.Status = Reviewing

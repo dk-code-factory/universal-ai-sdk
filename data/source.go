@@ -77,7 +77,10 @@ type gitSource struct{ options GitFileSourceOptions }
 
 func GitFileSource(o GitFileSourceOptions) Source { return gitSource{o} }
 func (s gitSource) watchPaths() []string {
-	return []string{filepath.Join(s.options.Directory, s.options.Path), filepath.Join(s.options.Directory, ".git", "HEAD"), filepath.Join(s.options.Directory, ".git", "refs", "heads")}
+	return []string{filepath.Join(s.options.Directory, s.options.Path), filepath.Join(s.options.Directory, ".git", "HEAD"), filepath.Join(s.options.Directory, ".git", "packed-refs")}
+}
+func (s gitSource) watchTrees() []string {
+	return []string{filepath.Join(s.options.Directory, ".git", "refs")}
 }
 func (s gitSource) Capture(ctx context.Context, r CaptureRequest) (SourceRevision, error) {
 	o := s.options
@@ -265,6 +268,10 @@ func (s pipelineSource[K, T]) Capture(ctx context.Context, r CaptureRequest) (So
 		return SourceRevision{}, ErrLimit
 	}
 	uri := "pipeline:" + addressKey(s.instance.address)
-	revision := SourceRevision{Identity: uri, URI: uri, Content: b, MediaType: "application/json", Upstream: &info}
+	origin := map[string]string{"pipeline_selection": selectionKey(s.options.Sources)}
+	if explicitSelection(s.options.Sources) {
+		origin["pipeline_selection_explicit"] = "true"
+	}
+	revision := SourceRevision{Identity: uri, URI: uri, Content: b, MediaType: "application/json", Upstream: &info, Origin: origin}
 	return completeCapture(revision), nil
 }

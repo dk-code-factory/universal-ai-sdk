@@ -54,6 +54,7 @@ func (i *Instance[K, T]) Maintain(ctx context.Context, selection SourceSelection
 	}
 	var watcher *fsnotify.Watcher
 	paths := []string{}
+	trees := []string{}
 	seen := map[string]bool{}
 	for _, input := range i.pipeline.spec.Inputs {
 		if !input.Triggers.WatchFiles {
@@ -74,36 +75,61 @@ func (i *Instance[K, T]) Maintain(ctx context.Context, selection SourceSelection
 					}
 				}
 			}
+			if source, ok := binding.Source.(interface{ watchTrees() []string }); ok {
+				trees = append(trees, source.watchTrees()...)
+			}
 		}
 	}
-	if len(paths) > 0 {
+	addWatches := func() error {
+		directories := map[string]bool{}
+		addNearest := func(directory string) {
+			for {
+				if info, err := os.Stat(directory); err == nil && info.IsDir() {
+					directories[directory] = true
+					return
+				}
+				parent := filepath.Dir(directory)
+				if parent == directory {
+					return
+				}
+				directory = parent
+			}
+		}
+		for _, p := range paths {
+			addNearest(filepath.Dir(p))
+		}
+		for _, tree := range trees {
+			addNearest(filepath.Clean(tree))
+			err := filepath.Walk(tree, func(p string, info os.FileInfo, err error) error {
+				if err != nil {
+					return err
+				}
+				if info.IsDir() {
+					directories[p] = true
+				}
+				return nil
+			})
+			if err != nil && !os.IsNotExist(err) {
+				return err
+			}
+		}
+		for _, directory := range sortedKeys(directories) {
+			if err := watcher.Add(directory); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if len(paths)+len(trees) > 0 {
 		watcher, e = fsnotify.NewWatcher()
 		if e != nil {
 			cancel()
 			return nil, e
 		}
-		directories := map[string]bool{}
-		for _, p := range paths {
-			directory := filepath.Dir(p)
-			for {
-				info, e := os.Stat(directory)
-				if e == nil && info.IsDir() {
-					break
-				}
-				parent := filepath.Dir(directory)
-				if parent == directory {
-					break
-				}
-				directory = parent
-			}
-			if !directories[directory] {
-				if e = watcher.Add(directory); e != nil {
-					_ = watcher.Close()
-					cancel()
-					return nil, e
-				}
-				directories[directory] = true
-			}
+		if e = addWatches(); e != nil {
+			_ = watcher.Close()
+			cancel()
+			return nil, e
 		}
 	}
 	started := i.pipeline.catalog.launch("maintenance:"+newID(), func() {
@@ -117,21 +143,7 @@ func (i *Instance[K, T]) Maintain(ctx context.Context, selection SourceSelection
 			if watcher == nil {
 				return
 			}
-			for _, p := range paths {
-				directory := filepath.Dir(p)
-				for {
-					info, e := os.Stat(directory)
-					if e == nil && info.IsDir() {
-						_ = watcher.Add(directory)
-						break
-					}
-					parent := filepath.Dir(directory)
-					if parent == directory {
-						break
-					}
-					directory = parent
-				}
-			}
+			_ = addWatches()
 		}
 		if watcher != nil {
 			defer watcher.Close()
@@ -211,7 +223,14 @@ func (i *Instance[K, T]) Maintain(ctx context.Context, selection SourceSelection
 						if source := st.Sources[binding.Revision]; source.Upstream != nil {
 							captured = append(captured, source.Upstream.ID)
 							if upstream := st.Instances[addressKey(source.Upstream.Address)]; upstream != nil {
-								heads = append(heads, upstream.Head)
+								head := upstream.Head
+								if selected := source.Origin["pipeline_selection"]; selected != "" {
+									head = upstream.Heads[selected]
+									if head == "" && source.Origin["pipeline_selection_explicit"] != "true" {
+										head = upstream.Head
+									}
+								}
+								heads = append(heads, head)
 							}
 						}
 					}
