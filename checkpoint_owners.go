@@ -17,10 +17,12 @@ type checkpointStateOwner struct {
 	row         checkpointStateRecord
 }
 type checkpointRuntimeOwners struct {
-	failed    bool
-	lifecycle string
-	members   map[*collaborationLease]checkpointStateOwner
-	works     map[*collaborationWork]checkpointStateOwner
+	capabilities map[string]checkpointStateOwner
+	decisionID   string
+	failed       bool
+	lifecycle    string
+	members      map[*collaborationLease]checkpointStateOwner
+	works        map[*collaborationWork]checkpointStateOwner
 }
 
 func (h *Collaboration) checkpointReserve(kind string, normal, terminal, history uint64) (string, error) {
@@ -60,7 +62,7 @@ func (h *Collaboration) checkpointCommitLocked(id, kind string, terminal, claim 
 		return nil
 	}
 	name := newID()
-	record := checkpointJournalRecord{ID: name, TransactionID: name, Owner: "collaboration", Kind: kind, Mutation: "logical", Disposition: "applied", Terminal: terminal, Before: position, Changes: changes, Error: checkpointSafeError{Category: "none"}}
+	record := checkpointJournalRecord{CapabilityDecisionID: h.checkpointOwners.decisionID, ID: name, TransactionID: name, Owner: "collaboration", Kind: kind, Mutation: "logical", Disposition: "applied", Terminal: terminal, Before: position, Changes: changes, Error: checkpointSafeError{Category: "none"}}
 	stage, err := j.stage(id, record)
 	if err != nil {
 		return err
@@ -87,11 +89,15 @@ func (h *Collaboration) checkpointAttachLocked(alias, role string, lease *collab
 	if err := h.checkpointLifetimeFits(row); err != nil {
 		return err
 	}
-	id, err := h.checkpointReserve("membership", 1, 1, 1)
+	id, err := h.checkpointReserve("membership", 1, 1, 2)
 	if err != nil {
 		return err
 	}
-	err = h.checkpointCommitLocked(id, "membership", false, true, row)
+	rows := []checkpointStateRecord{row}
+	if c.collaborationTools != nil {
+		rows = append(rows, checkpointOperation(alias, lease, grant, c.collaborationTools.grants, "active"))
+	}
+	err = h.checkpointCommitLocked(id, "membership", false, true, rows...)
 	if err != nil {
 		_ = h.journal.cancel(id)
 		return err
@@ -110,7 +116,11 @@ func (h *Collaboration) checkpointReleaseLocked(lease *collaborationLease, revis
 	v := *owner.row.Participant
 	v.Current, v.Retired, v.MembershipRevision = false, true, revision
 	owner.row.Participant = &v
-	if err := h.checkpointCommitLocked(owner.reservation, "membership", true, false, owner.row); err != nil {
+	rows := []checkpointStateRecord{owner.row}
+	if state := lease.agent.c.collaborationTools; state != nil {
+		rows = append(rows, checkpointOperation(v.Participant, lease, state.grantRevision, state.grants, "revoked"))
+	}
+	if err := h.checkpointCommitLocked(owner.reservation, "membership", true, false, rows...); err != nil {
 		h.checkpointFailLocked(err)
 	}
 	delete(h.checkpointOwners.members, lease)
@@ -122,13 +132,15 @@ func (h *Collaboration) checkpointMembershipBatchLocked(effects []CoordinatorMem
 	if h.journal == nil || len(effects) == 0 {
 		return nil
 	}
-	j := h.journal
-	j.producerMu.Lock()
-	defer j.producerMu.Unlock()
-	j.mu.Lock()
-	copy := &checkpointJournal{snapshot: j.snapshot, rows: slices.Clone(j.rows), reservations: maps.Clone(j.reservations), ids: maps.Clone(j.ids), history: maps.Clone(j.history), next: j.next, terminalHistory: j.terminalHistory}
-	copy.snapshot.Records = slices.Clone(j.snapshot.Records)
-	j.mu.Unlock()
+	b, err := h.journal.beginBatch()
+	if err != nil {
+		return err
+	}
+	defer b.abort()
+	if err := b.charge(uint64(len(h.checkpointOwners.members)) * 1024); err != nil {
+		return err
+	}
+	copy := b.draft
 	shadow := &Collaboration{journal: copy, checkpointOwners: &checkpointRuntimeOwners{members: maps.Clone(h.checkpointOwners.members)}}
 	for i, effect := range effects {
 		if effect.Detach {
@@ -143,9 +155,7 @@ func (h *Collaboration) checkpointMembershipBatchLocked(effects []CoordinatorMem
 			}
 		}
 	}
-	j.mu.Lock()
-	j.snapshot, j.rows, j.reservations, j.ids, j.history, j.next, j.terminalHistory = copy.snapshot, copy.rows, copy.reservations, copy.ids, copy.history, copy.next, copy.terminalHistory
-	j.mu.Unlock()
+	b.commit()
 	h.checkpointOwners.members = shadow.checkpointOwners.members
 	return nil
 }

@@ -1,0 +1,202 @@
+package agents
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+)
+
+func capabilityRow(t *testing.T, h *Collaboration, id string) checkpointGrantRecord {
+	t.Helper()
+	_, rows, _ := runtimeJournalState(t, h)
+	for _, row := range rows {
+		if row.Grant != nil && row.Grant.ID == id {
+			return *row.Grant
+		}
+	}
+	t.Fatal("missing original capability", id)
+	return checkpointGrantRecord{}
+}
+func capabilityFixture(t *testing.T, content *CheckpointContentPolicy) *participantFixture {
+	t.Helper()
+	policy := ParticipantOptions{SelfUpdates: map[string]RestrictedSelfUpdatePolicy{"a": {Keys: []string{"status"}, AllowDelete: true, MaxUses: 2, MaxValueBytes: 32, MaxLifetime: time.Second}}}
+	journal := &CheckpointJournalOptions{}
+	if content != nil {
+		journal.Content.Policy = *content
+	}
+	f := newParticipantJournalFixture(t, false, policy, func(o *CoordinatorOptions) {
+		o.ValidateGrants = func(context.Context, CoordinatorRequest, CoordinatorDecision) error { return nil }
+	}, nil, journal, scopedTestOperation(t, func(context.Context, CollaborationInvocation, json.RawMessage) (any, error) {
+		return "private callback output", nil
+	}))
+	return f
+}
+func TestCheckpointCapabilityLifecycleAndPrivacy(t *testing.T) {
+	for _, content := range []*CheckpointContentPolicy{nil, {Categories: []string{"metadata"}, MetadataKeys: []string{"status"}}} {
+		t.Run(map[bool]string{true: "off", false: "allowlist"}[content == nil], func(t *testing.T) {
+			f := capabilityFixture(t, content)
+			a := f.start(t, "lifecycle", "a")
+			coordinatorFinishOnCleanup(t, a)
+			expires := f.clock.Now().Add(time.Second)
+			effects := CoordinatorEffects{Patches: []ParticipantPatch{{Participant: "a", Set: map[string]string{"status": "approved status", "private": "metadata sentinel"}}}, Groups: []CoordinatorGroup{{Name: "team", Participants: []string{"a", "b"}}}, Access: accessEffect(f, "a", "read", "document:one").Access, SelfUpdates: []SelfUpdateAuthorization{{Participant: "a", Keys: []string{"status"}, AllowDelete: true, MaxUses: 2, ExpiresAt: expires}}}
+			req := participantPropose(t, f, a, "grant", effects)
+			result := participantApply(t, f, req, "grant-decision")
+			journalFailIf(t, !result.Applied, result)
+			snapshot := f.h.Snapshot().ParticipantPolicy
+			grant, permit := snapshot.Grants[0], snapshot.SelfUpdates[0]
+			g, p := capabilityRow(t, f.h, grant.ID), capabilityRow(t, f.h, permit.ID)
+			journalFailIf(t, g.RequestID != req.ID || g.PolicyRevision != snapshot.Revision || g.GrantRevision != req.Proposal.GrantRevision || g.LeaseRevision != req.Proposal.MembershipRevision || p.Remaining != 2 || !p.AllowDelete || p.ID != permit.ID, g, p)
+			journalError(t, func() error { _, err := executeRead(a); return err }(), nil)
+			journalFailIf(t, capabilityRow(t, f.h, grant.ID).Uses != 1, "access admission missing")
+			call := func(key string, patch ParticipantPatch) {
+				t.Helper()
+				_, err := participantExecute(a, map[string]any{"action": "self_update", "key": key, "permit": permit.ID, "revision": f.h.Snapshot().Coordinator.Revision, "effects": CoordinatorEffects{Patches: []ParticipantPatch{patch}}})
+				journalError(t, err, nil)
+				collabReceive(t, f.h.CoordinatorRequests())
+			}
+			call("first", ParticipantPatch{Participant: "a", Set: map[string]string{"status": "new status"}})
+			p = capabilityRow(t, f.h, permit.ID)
+			journalFailIf(t, p.Remaining != 1 || p.Uses != 1 || p.State != "active", p)
+			call("delete", ParticipantPatch{Participant: "a", Delete: []string{"status"}})
+			p = capabilityRow(t, f.h, permit.ID)
+			journalFailIf(t, p.Remaining != 0 || p.Uses != 2 || p.State != "exhausted", p)
+			journalError(t, f.h.RevokeHostAccess(grant.ID), nil)
+			journalFailIf(t, capabilityRow(t, f.h, grant.ID).State != "revoked", "revoke missing")
+			// Fresh expiry uses the injected owner clock, never a recreated timer.
+			req = participantPropose(t, f, a, "renew", accessEffect(f, "a", "read", "document:one"))
+			result = participantApply(t, f, req, "renew-decision")
+			journalFailIf(t, !result.Applied, result)
+			grants := f.h.Snapshot().ParticipantPolicy.Grants
+			last := grants[len(grants)-1]
+			f.clock.Advance(2 * time.Second)
+			collabEventually(t, func() bool { return capabilityRow(t, f.h, last.ID).State == "expired" })
+			state, rows, _ := runtimeJournalState(t, f.h)
+			correlated := 0
+			for _, record := range state.Records {
+				if record.CapabilityDecisionID == "grant-decision" {
+					correlated++
+				}
+			}
+			journalFailIf(t, correlated != 4, "coordinator cut did not correlate metadata/group/access/permit", correlated)
+			raw := documentJSON(t, nativeDocument(t, f.h))
+			journalFailIf(t, strings.Contains(string(raw), "metadata sentinel") || strings.Contains(string(raw), "private callback output"), "content leaked")
+			journalFailIf(t, content == nil && strings.Contains(string(raw), "approved status"), "content-off leaked")
+			// Mutating a copied descriptor cannot change the owner or retained evidence.
+			for i := range rows {
+				if rows[i].Grant != nil && len(rows[i].Grant.Keys) > 0 {
+					rows[i].Grant.Keys[0] = "changed"
+				}
+			}
+			journalFailIf(t, capabilityRow(t, f.h, permit.ID).Keys[0] != "status", "copy alias")
+			ownerDocumentValid(t, f.h)
+			_, err := f.h.CaptureCheckpoint(context.Background())
+			journalFailIf(t, err == nil, "partial owner capture accepted")
+		})
+	}
+}
+func TestCheckpointCapabilityDirectOwnershipAndRejectedCut(t *testing.T) {
+	f := capabilityFixture(t, nil)
+	a := f.start(t, "direct", "a")
+	coordinatorFinishOnCleanup(t, a)
+	req := participantPropose(t, f, a, "issue", accessEffect(f, "a", "read", "document:one"))
+	result := participantApply(t, f, req, "issue")
+	journalFailIf(t, !result.Applied, result)
+	grant := f.h.Snapshot().ParticipantPolicy.Grants[0]
+	id := f.agents[0].c.id
+	before := capabilityRow(t, f.h, id)
+	journalError(t, f.h.SetToolGrants("a", "peer", "coordinate", "participant", "read"), nil)
+	after := capabilityRow(t, f.h, id)
+	journalFailIf(t, after.GrantRevision != before.GrantRevision+1 || after.LeaseRevision != before.LeaseRevision || after.WorkID != "" || after.RequestID != "" || capabilityRow(t, f.h, grant.ID).State != "revoked", before, after)
+	req = participantPropose(t, f, a, "atomic", CoordinatorEffects{Groups: []CoordinatorGroup{{Name: "never", Participants: []string{"b"}}, {Name: "second", Participants: []string{"c"}}}})
+	// Force late bounded journal failure after a staged valid group; original
+	// grant/metadata/group containers and journal must all retain their old cuts.
+	f.h.mu.Lock()
+	original := f.h.journal.snapshot.Options.MaxEntries
+	f.h.journal.snapshot.Options.MaxEntries = f.h.journal.snapshot.Used.Entries + f.h.journal.snapshot.Reserved.Entries + 2
+	state, rows, err := f.h.journal.read()
+	journalError(t, err, nil)
+	d := coordinatorDecisionFor(req, "bounded", "update")
+	d.Effects = req.Effects
+	record := f.h.coordinator.byID[req.ID]
+	err = f.h.coordinatorCommitLocked(record, d)
+	journalFailIf(t, err == nil, "unbounded detached cut accepted")
+	next, nextRows, readErr := f.h.journal.read()
+	journalError(t, readErr, nil)
+	journalFailIf(t, !reflect.DeepEqual(state, next) || !reflect.DeepEqual(rows, nextRows) || f.h.peers.groups["never"] != nil || f.h.peers.groups["second"] != nil, "failed preflight published")
+	f.h.journal.snapshot.Options.MaxEntries = original
+	f.h.mu.Unlock()
+	journalError(t, f.h.SetToolGrants("a", "invalid"), ErrCollaborationTools)
+	ownerDocumentValid(t, f.h)
+}
+func TestCheckpointCapabilityBatchAbortAndReservationIsolation(t *testing.T) {
+	h := newRuntimeJournalTest(t, CollaborationOptions{}, &CheckpointJournalOptions{})
+	before, rows, _ := runtimeJournalState(t, h)
+	b, err := h.journal.beginBatch()
+	journalError(t, err, nil)
+	_, err = b.draft.reserve("temporary", checkpointJournalBudget{Entries: 1, Bytes: 1024}, checkpointJournalBudget{Entries: 1, Bytes: 1024})
+	journalError(t, err, nil)
+	b.abort()
+	after, next, _ := runtimeJournalState(t, h)
+	journalFailIf(t, !reflect.DeepEqual(before, after) || !reflect.DeepEqual(rows, next), "abort changed original")
+	b, err = h.journal.beginBatch()
+	journalError(t, err, nil)
+	done := make(chan error, 1)
+	go func() {
+		id, e := h.journal.reserve("concurrent", checkpointJournalBudget{Entries: 1, Bytes: 1024}, checkpointJournalBudget{Entries: 1, Bytes: 1024})
+		if e == nil {
+			e = h.journal.cancel(id)
+		}
+		done <- e
+	}()
+	b.commit()
+	journalError(t, <-done, nil)
+	_, _, _ = runtimeJournalState(t, h)
+	journalFailIf(t, !errors.Is(h.context.Err(), nil), "owner stopped")
+}
+func TestCheckpointCapabilityHostRejectionPolicyRevokeAndPermitExpiry(t *testing.T) {
+	f := capabilityFixture(t, nil)
+	a := f.start(t, "policy", "a")
+	coordinatorFinishOnCleanup(t, a)
+	f.h.mu.Lock()
+	f.h.coordinator.options.ValidateGrants = func(context.Context, CoordinatorRequest, CoordinatorDecision) error {
+		return errors.New("host rejection sentinel")
+	}
+	f.h.mu.Unlock()
+	effects := accessEffect(f, "a", "read", "document:one")
+	effects.Patches = []ParticipantPatch{{Participant: "a", Set: map[string]string{"private": "rejected metadata sentinel"}}}
+	req := participantPropose(t, f, a, "reject", effects)
+	result := participantApply(t, f, req, "rejected")
+	journalFailIf(t, result.Applied || result.Err == nil, "host rejection applied")
+	_, rows, _ := runtimeJournalState(t, f.h)
+	for _, row := range rows {
+		journalFailIf(t, row.Grant != nil && row.Grant.RequestID == req.ID, "rejected grant retained")
+	}
+	raw := documentJSON(t, nativeDocument(t, f.h))
+	journalFailIf(t, strings.Contains(string(raw), "rejected metadata sentinel") || strings.Contains(string(raw), "host rejection sentinel"), "rejected content leaked")
+	f.h.mu.Lock()
+	f.h.coordinator.options.ValidateGrants = func(context.Context, CoordinatorRequest, CoordinatorDecision) error { return nil }
+	f.h.mu.Unlock()
+	effects = accessEffect(f, "a", "read", "document:one")
+	effects.SelfUpdates = []SelfUpdateAuthorization{{Participant: "a", Keys: []string{"status"}, MaxUses: 1, ExpiresAt: f.clock.Now().Add(time.Second)}}
+	req = participantPropose(t, f, a, "issued", effects)
+	result = participantApply(t, f, req, "issued")
+	journalFailIf(t, !result.Applied, result)
+	snapshot := f.h.Snapshot().ParticipantPolicy
+	f.h.mu.Lock()
+	policy := f.h.participantPolicyLocked().options
+	f.h.mu.Unlock()
+	journalError(t, f.h.SetParticipantPolicy(policy), nil)
+	journalFailIf(t, capabilityRow(t, f.h, snapshot.Grants[0].ID).State != "revoked" || capabilityRow(t, f.h, snapshot.SelfUpdates[0].ID).State != "revoked", "policy revocation missing")
+	req = participantPropose(t, f, a, "expires", CoordinatorEffects{SelfUpdates: effects.SelfUpdates})
+	result = participantApply(t, f, req, "expires")
+	journalFailIf(t, !result.Applied, result)
+	permits := f.h.Snapshot().ParticipantPolicy.SelfUpdates
+	last := permits[len(permits)-1]
+	f.clock.Advance(2 * time.Second)
+	collabEventually(t, func() bool { return capabilityRow(t, f.h, last.ID).State == "expired" })
+	ownerDocumentValid(t, f.h)
+}

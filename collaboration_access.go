@@ -255,6 +255,7 @@ func (h *Collaboration) participantEndGrantLocked(g *participantAccessGrant, sta
 	if g.row.State != "active" {
 		return
 	}
+	h.checkpointCapabilityEndLocked(g.row.ID, state)
 	g.row.State = state
 	g.timer.Stop()
 	g.cancel()
@@ -264,6 +265,7 @@ func (h *Collaboration) participantEndPermitLocked(s *participantSelfPermit, sta
 	if s.row.State != "active" {
 		return
 	}
+	h.checkpointCapabilityEndLocked(s.row.ID, state)
 	s.row.State = state
 	s.timer.Stop()
 	s.cancel()
@@ -318,6 +320,15 @@ func (h *Collaboration) participantAccessLocked(inv CollaborationInvocation, ope
 		if !h.participantHistoryCapacityLocked(1) {
 			h.stopLocked(ErrCollaborationOverflow)
 			return nil, ErrCollaborationOverflow
+		}
+		if h.journal != nil {
+			row, err := checkpointAccess(g)
+			if err == nil {
+				err = h.checkpointCapabilityRowLocked(row, false, true)
+			}
+			if err != nil {
+				return nil, err
+			}
 		}
 		h.participantEventLocked(g.row.ID, "access", "authorized", g.row.RequestID, g.row.Participant, g.row.AgentID, g.row.WorkID)
 		return g, nil

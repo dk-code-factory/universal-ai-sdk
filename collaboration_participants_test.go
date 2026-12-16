@@ -24,6 +24,9 @@ func newParticipantFixture(t *testing.T, prebound bool, policy ParticipantOption
 	return newParticipantFixtureBackend(t, prebound, policy, adjust, nil, operations...)
 }
 func newParticipantFixtureBackend(t *testing.T, prebound bool, policy ParticipantOptions, adjust func(*CoordinatorOptions), backend func(chan<- collaborationToolSession) Backend, operations ...CollaborationOperation) *participantFixture {
+	return newParticipantJournalFixture(t, prebound, policy, adjust, backend, nil, operations...)
+}
+func newParticipantJournalFixture(t *testing.T, prebound bool, policy ParticipantOptions, adjust func(*CoordinatorOptions), backend func(chan<- collaborationToolSession) Backend, journal *CheckpointJournalOptions, operations ...CollaborationOperation) *participantFixture {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	c := &coordinatorFixture{peerFixture: &peerFixture{work: make(chan Work, 16), control: make(chan CollaborationControl, 16), sessions: make(chan collaborationToolSession, 32), cancel: cancel}, decisions: make(chan CoordinatorDecision, 64)}
@@ -34,7 +37,7 @@ func newParticipantFixtureBackend(t *testing.T, prebound bool, policy Participan
 	}
 	f := &participantFixture{coordinatorFixture: c, clock: clock}
 	var err error
-	f.h, err = NewCollaboration(ctx, CollaborationOptions{Work: f.work, Control: f.control, EventCapacity: 2048, OutcomeCapacity: 64, WorkTimeout: 12 * time.Second, Peers: &PeerOptions{Timeout: 10 * time.Second, ReceiptCapacity: 256}, Coordinator: &co, Participants: &policy})
+	f.h, err = newCollaboration(ctx, collaborationOptions{Journal: journal, CollaborationOptions: CollaborationOptions{Work: f.work, Control: f.control, EventCapacity: 2048, OutcomeCapacity: 64, WorkTimeout: 12 * time.Second, Peers: &PeerOptions{Timeout: 10 * time.Second, ReceiptCapacity: 256}, Coordinator: &co, Participants: &policy}})
 	if err != nil {
 		cancel()
 		t.Fatal(err)

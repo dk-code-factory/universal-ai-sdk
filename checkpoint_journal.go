@@ -14,15 +14,16 @@ import (
 // acquires a journal transaction under its original owner locks before mutation.
 // Commit performs no callbacks; stale stages fail before owner mutation.
 type checkpointJournal struct {
-	producerMu      sync.Mutex                                    // Serializes native producer staging; never encloses host callbacks.
-	history         map[checkpointReference]checkpointStateRecord // Immutable payloads bounded by cumulative Used.History.
-	mu              sync.Mutex
-	snapshot        checkpointJournalSnapshot
-	rows            []checkpointStateRecord
-	reservations    map[string]checkpointJournalReservationRecord
-	ids             map[[2]string]bool
-	next            uint64
-	terminalHistory uint64 // Remaining terminal entries held against every row.
+	transientValidation uint64                                        // Detached batch containers, excluded from persisted usage.
+	producerMu          sync.Mutex                                    // Serializes native producer staging; never encloses host callbacks.
+	history             map[checkpointReference]checkpointStateRecord // Immutable payloads bounded by cumulative Used.History.
+	mu                  sync.Mutex
+	snapshot            checkpointJournalSnapshot
+	rows                []checkpointStateRecord
+	reservations        map[string]checkpointJournalReservationRecord
+	ids                 map[[2]string]bool
+	next                uint64
+	terminalHistory     uint64 // Remaining terminal entries held against every row.
 }
 
 type checkpointJournalStage struct {
@@ -86,7 +87,7 @@ func (j *checkpointJournal) reserve(kind string, normal, terminal checkpointJour
 	// maximally sized terminal record and both complete original/candidate cuts.
 	validation := checkpointTerminalValidation(kind, j.snapshot.Options)
 	terminalHistory := j.terminalHistory + terminal.Entries
-	if !ok || !ok2 || !ok3 || !checkpointBudgetFits(all, j.snapshot.Options.capacity()) || terminalHistory < j.terminalHistory || !checkpointJournalHistoryFits(j.rows, terminalHistory, j.snapshot.Options.MaxRecordHistory) || uint64(len(j.reservations)) >= j.snapshot.Options.MaxReservations || j.next == ^uint64(0) || validation > j.snapshot.Options.MaxValidationBytes-j.snapshot.ValidationUsed-j.snapshot.ValidationReserved {
+	if !ok || !ok2 || !ok3 || !checkpointBudgetFits(all, j.snapshot.Options.capacity()) || terminalHistory < j.terminalHistory || !checkpointJournalHistoryFits(j.rows, terminalHistory, j.snapshot.Options.MaxRecordHistory) || uint64(len(j.reservations)) >= j.snapshot.Options.MaxReservations || j.next == ^uint64(0) || validation > j.snapshot.Options.MaxValidationBytes-j.snapshot.ValidationUsed-j.snapshot.ValidationReserved-j.transientValidation {
 		return "", checkpointFailure(errCheckpointLimit, "journal_capacity", nil)
 	}
 	j.next++
@@ -207,7 +208,34 @@ func checkpointTerminalCompatible(before, after checkpointStateRecord) bool {
 		a.PhysicalSettled, b.PhysicalSettled, a.TaskIDs, b.TaskIDs = false, false, nil, nil
 		return reflect.DeepEqual(a, b)
 	}
-	immutable := before.Grant != nil && !checkpointOneOf(before.Grant.State, "requested", "approved", "active") || before.Proposal != nil || before.Report != nil || before.Genesis != nil || before.Dependency != nil || before.Status != nil && before.Status.State != "pending" || before.Lifecycle != nil && before.Lifecycle.Done || before.Decision != nil && !(checkpointOneOf(before.Decision.State, "pending", "validating", "repairing", "preparing") || before.Decision.Kind == "request" && before.Decision.State == "repair") || before.Profile != nil && !checkpointOneOf(before.Profile.Phase, "declared", "pending") || before.Delivery != nil && before.Delivery.Settled || before.Effect != nil && before.Effect.Settled
+	if a, b := before.Metadata, after.Metadata; a != nil && b != nil && b.Revision < a.Revision {
+		return false
+	}
+	if a, b := before.Group, after.Group; a != nil && b != nil && b.Revision < a.Revision {
+		return false
+	}
+	if a, b := before.Grant, after.Grant; a != nil && b != nil && a.ID != "" {
+		if a.ID != b.ID || a.Kind != b.Kind || a.Participant != b.Participant && !(a.Kind == "operation" && a.State == "revoked" && b.LeaseRevision > a.LeaseRevision) || a.AgentID != b.AgentID || b.Uses < a.Uses {
+			return false
+		}
+		if a.Kind == "operation" {
+			if b.GrantRevision == a.GrantRevision && !slices.Equal(a.Operations, b.Operations) {
+				return false
+			}
+			if b.GrantRevision < a.GrantRevision || b.LeaseRevision < a.LeaseRevision {
+				return false
+			}
+		} else {
+			x, y := *a, *b
+			x.State, y.State = "", ""
+			x.Uses, y.Uses = 0, 0
+			x.Remaining, y.Remaining = 0, 0
+			if !reflect.DeepEqual(x, y) || b.Remaining > a.Remaining || b.Remaining != a.Remaining && (a.Remaining-b.Remaining != 1 || b.Uses != a.Uses+1) {
+				return false
+			}
+		}
+	}
+	immutable := before.Grant != nil && before.Grant.Kind != "operation" && !checkpointOneOf(before.Grant.State, "requested", "approved", "active") || before.Proposal != nil || before.Report != nil || before.Genesis != nil || before.Dependency != nil || before.Status != nil && before.Status.State != "pending" || before.Lifecycle != nil && before.Lifecycle.Done || before.Decision != nil && !(checkpointOneOf(before.Decision.State, "pending", "validating", "repairing", "preparing") || before.Decision.Kind == "request" && before.Decision.State == "repair") || before.Profile != nil && !checkpointOneOf(before.Profile.Phase, "declared", "pending") || before.Delivery != nil && before.Delivery.Settled || before.Effect != nil && before.Effect.Settled
 	if immutable {
 		a, b := before, after
 		a.Version, b.Version = 0, 0
@@ -257,7 +285,7 @@ func (j *checkpointJournal) stage(id string, record checkpointJournalRecord) (*c
 		return nil, err
 	}
 	record = copy
-	if !checkpointRecordLabel(record.ID) || !checkpointRecordLabel(record.TransactionID) || !checkpointRecordLabel(record.Owner) || !checkpointRecordLabel(record.Kind) || !checkpointOptionalLabel(record.RequestID) || !checkpointOptionalLabel(record.RootID) || !checkpointOptionalLabel(record.ParentID) || !record.Error.valid() || !checkpointOneOf(record.Disposition, "applied", "rejected", "stale", "conflict", "observed") || record.Mutation == "audit" && len(record.Changes) != 0 {
+	if !checkpointOptionalLabel(record.CapabilityDecisionID) || !checkpointRecordLabel(record.ID) || !checkpointRecordLabel(record.TransactionID) || !checkpointRecordLabel(record.Owner) || !checkpointRecordLabel(record.Kind) || !checkpointOptionalLabel(record.RequestID) || !checkpointOptionalLabel(record.RootID) || !checkpointOptionalLabel(record.ParentID) || !record.Error.valid() || !checkpointOneOf(record.Disposition, "applied", "rejected", "stale", "conflict", "observed") || record.Mutation == "audit" && len(record.Changes) != 0 {
 		return nil, checkpointFailure(errCheckpointInvalid, "journal_record", nil)
 	}
 	if err := checkpointValidateNative(record, previous, options.Content, checkpointReadLimits{MaxBytes: int64(options.MaxBytes), MaxRecords: options.MaxEntries}, options.MaxRecordHistory); err != nil {
@@ -385,7 +413,7 @@ func (j *checkpointJournal) transactionClaim(stage *checkpointJournalStage, clai
 		validationReserved -= r.TerminalValidation
 		terminalHistory -= r.Terminal.Entries
 	}
-	if !checkpointBudgetFits(stage.cost, remaining) || uint64(len(j.history)) > j.snapshot.Options.MaxHistory-stage.cost.History || !checkpointJournalHistoryFits(stage.rows, terminalHistory, j.snapshot.Options.MaxRecordHistory) || stage.validation > j.snapshot.Options.MaxValidationBytes-j.snapshot.ValidationUsed-validationReserved {
+	if !checkpointBudgetFits(stage.cost, remaining) || uint64(len(j.history)) > j.snapshot.Options.MaxHistory-stage.cost.History || !checkpointJournalHistoryFits(stage.rows, terminalHistory, j.snapshot.Options.MaxRecordHistory) || stage.validation > j.snapshot.Options.MaxValidationBytes-j.snapshot.ValidationUsed-validationReserved-j.transientValidation {
 		return fail(errCheckpointLimit, "journal_append_capacity")
 	}
 	r.Accepted = true

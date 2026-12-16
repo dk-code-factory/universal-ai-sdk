@@ -318,6 +318,11 @@ func (h *Collaboration) SetPeerGroup(name string, members ...string) error {
 		h.stopLocked(ErrPeerDecision)
 		return ErrPeerDecision
 	}
+	if h.journal != nil {
+		if err := h.checkpointGroupLocked(name, aliases, p.groupRevision+1); err != nil {
+			return err
+		}
+	}
 	p.groupRevision++
 	if len(aliases) == 0 {
 		delete(p.groups, name)

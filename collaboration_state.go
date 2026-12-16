@@ -282,7 +282,7 @@ func (h *Collaboration) coordinatorCommitLocked(r *coordinatorRecord, d Coordina
 			newLeases[effect.Participant] = &collaborationLease{agent: effect.Agent, stop: make(chan struct{}), handle: h, context: life, cancel: cancel, revision: h.membershipRevision + uint64(i) + 1}
 		}
 	}
-	if err := h.checkpointMembershipBatchLocked(d.Effects.Membership, newLeases); err != nil {
+	if err := h.checkpointCoordinatorCapabilitiesLocked(r, d, metadata, groups, grantMaps, newLeases, participantPlan); err != nil {
 		for _, lease := range newLeases {
 			lease.cancel()
 		}

@@ -393,6 +393,14 @@ func (h *Collaboration) SetToolGrants(participant string, operations ...string) 
 		}
 		grants[name] = true
 	}
+	if err := h.checkpointCapabilityBatchLocked(func(s *Collaboration) error {
+		if err := s.checkpointRevokeLeaseLocked(lease); err != nil {
+			return err
+		}
+		return s.checkpointCapabilityRowLocked(checkpointOperation(participant, lease, state.grantRevision+1, grants, "active"), false, false)
+	}); err != nil {
+		return err
+	}
 	h.participantRevokeLeaseLocked(lease)
 	state.grantCancel()
 	state.grantRevision++
