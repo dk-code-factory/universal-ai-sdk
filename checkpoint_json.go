@@ -118,10 +118,11 @@ func (l checkpointReadLimits) normalized() (checkpointReadLimits, error) {
 // aliases), malformed Unicode, nonfinite numeric overflow and trailing values.
 // Its maps are transient object-key sets, never stored owner state.
 type checkpointJSONScanner struct {
-	b      []byte
-	at     int
-	limits checkpointReadLimits
-	values uint64
+	b          []byte
+	at         int
+	limits     checkpointReadLimits
+	values     uint64
+	shapeBytes uint64
 }
 
 func checkpointScanJSON(b []byte, l checkpointReadLimits) error {
@@ -130,8 +131,10 @@ func checkpointScanJSON(b []byte, l checkpointReadLimits) error {
 
 // Shapes are code-owned preallocation bounds. Artifact data cannot select them.
 type checkpointJSONShape struct {
-	maxItems int
-	fields   map[string]*checkpointJSONShape
+	maxItems  int
+	fields    map[string]*checkpointJSONShape
+	element   *checkpointJSONShape
+	itemBytes uint64
 }
 
 func checkpointScanEnvelopeJSON(b []byte, l checkpointReadLimits) error {
@@ -210,8 +213,9 @@ func (s *checkpointJSONScanner) value(depth int, shape *checkpointJSONShape) err
 				}
 				seen[key] = struct{}{}
 				if shape != nil {
-					child = shape.fields[key]
-					if child == nil {
+					var known bool
+					child, known = shape.fields[key]
+					if !known {
 						for name := range shape.fields {
 							if strings.EqualFold(name, key) {
 								return checkpointFailure(errCheckpointCorrupt, "json_field_alias", nil)
@@ -231,6 +235,13 @@ func (s *checkpointJSONScanner) value(depth int, shape *checkpointJSONShape) err
 				items++
 				if shape != nil && shape.maxItems > 0 && items > shape.maxItems {
 					return checkpointFailure(errCheckpointLimit, "json_array_items", nil)
+				}
+				if shape != nil {
+					if shape.itemBytes > uint64(s.limits.MaxBytes)-s.shapeBytes {
+						return checkpointFailure(errCheckpointLimit, "json_shape_allocation", nil)
+					}
+					s.shapeBytes += shape.itemBytes
+					child = shape.element
 				}
 			}
 			if err := s.value(depth+1, child); err != nil {

@@ -26,6 +26,7 @@ type checkpointOwnerTimeout struct {
 	Nanoseconds int64  `json:"nanoseconds"`
 }
 type checkpointOwnerConfiguration struct {
+	Recipes                   *checkpointInstalledRecipes     `json:"recipes,omitempty"`
 	Version                   uint64                          `json:"version"`
 	OwnershipRevision         uint64                          `json:"ownershipRevision"`
 	ParticipantPolicyRevision uint64                          `json:"participantPolicyRevision"`
@@ -84,7 +85,7 @@ func checkpointValidateConfiguration(c checkpointOwnerConfiguration) bool {
 			return false
 		}
 	}
-	return true
+	return checkpointRecipesValid(c)
 }
 func checkpointNormalizeRequirements(input []CheckpointPolicyRequirement) ([]CheckpointPolicyRequirement, error) {
 	if len(input) > 16 {

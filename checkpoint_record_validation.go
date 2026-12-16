@@ -94,6 +94,8 @@ func checkpointLabelsAnyOrder(ids []string, max uint64) bool {
 // The caller has already validated the closed variant; keep content in owner order.
 func checkpointStateContents(r checkpointStateRecord) []checkpointContentValue {
 	switch {
+	case r.Policy != nil && r.Policy.Configuration != nil:
+		return checkpointRecipeContents(r.Policy.Configuration.Recipes)
 	case r.Replacement != nil:
 		return []checkpointContentValue{r.Replacement.Reason, r.Replacement.Material}
 	case r.Work != nil:
@@ -137,6 +139,11 @@ func checkpointValidateStateRecord(r checkpointStateRecord, c checkpointContentC
 	}
 	if err := checkpointBoundStateRecord(r, l); err != nil {
 		return err
+	}
+	if r.Policy != nil && r.Policy.Configuration != nil {
+		if err := checkpointRecipeSchemaContent(c, r.Policy.Configuration.Recipes); err != nil {
+			return err
+		}
 	}
 	valid := true
 	switch r.Kind {

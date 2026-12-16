@@ -67,6 +67,9 @@ func checkpointDecodeDocumentData(raw json.RawMessage, l checkpointReadLimits) (
 		"features": {maxItems: l.MaxFeatures}, "records": {maxItems: int(l.MaxRecords)},
 		"journal": {fields: map[string]*checkpointJSONShape{"records": {maxItems: int(l.MaxRecords)}, "reservations": {maxItems: int(l.MaxRecords)}}},
 	}}
+	row := &checkpointJSONShape{fields: map[string]*checkpointJSONShape{"policy": {fields: map[string]*checkpointJSONShape{"configuration": {fields: map[string]*checkpointJSONShape{"recipes": checkpointRecipeDecodeShape(reflect.TypeOf(checkpointInstalledRecipes{}))}}}}}}
+	shape.fields["records"].element = row
+	shape.fields["journal"].fields["records"].element = &checkpointJSONShape{fields: map[string]*checkpointJSONShape{"changes": {element: &checkpointJSONShape{fields: map[string]*checkpointJSONShape{"before": row, "after": row}}}}}
 	if err := checkpointScanJSONShape(raw, l, shape); err != nil {
 		return d, err
 	}
