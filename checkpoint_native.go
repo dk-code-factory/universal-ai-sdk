@@ -36,6 +36,7 @@ type checkpointNativeObserver struct {
 	content             checkpointContentConfiguration
 	supervisor          *checkpointRecipient
 	initialAssignment   bool
+	assignmentReturn    string // Protected logical return of the original assignment owner.
 	outcomeRecord       *checkpointOutcomeRecord
 	mu                  sync.Mutex
 	journal             *checkpointJournal
@@ -247,6 +248,16 @@ func (h *Collaboration) checkpointNativeIntentLocked(r *collaborationIntentReque
 		pipelineClaim = &ref
 	}
 	j := h.journal
+	var b *checkpointJournalBatch
+	if r.intent.kind == "assignment" {
+		var err error
+		b, err = j.beginBatch()
+		if err != nil {
+			return err
+		}
+		defer b.abort()
+		j = b.draft
+	}
 	if j.snapshot.Options.MaxRecordHistory < 10 {
 		return checkpointFailure(errCheckpointLimit, "native_history_capacity", nil)
 	}
@@ -267,14 +278,34 @@ func (h *Collaboration) checkpointNativeIntentLocked(r *collaborationIntentReque
 		supervisor = &checkpointRecipient{s.alias, s.lease.agent.c.id, s.roleID, s.lease.revision}
 	}
 	observer := &checkpointNativeObserver{pipelineClaim: pipelineClaim, deliveryID: r.intent.deliveryID, content: j.snapshot.Options.Content, supervisor: supervisor, initialAssignment: r.intent.kind == "assignment", journal: j, reservation: reservation, id: newID(), physical: p, collaboration: h, correlation: r.intent.correlation, agentID: r.intent.lease.agent.c.id}
+	if observer.initialAssignment {
+		observer.assignmentReturn, err = (&Collaboration{journal: j}).checkpointReserve("assignment_return", 1, 1, 1)
+		if err != nil {
+			return err
+		}
+		if err = j.accept(observer.assignmentReturn); err != nil {
+			return err
+		}
+	}
 	if s := r.intent.supervisor; s != nil && s.checkpoint != nil {
 		observer.supervisorRequestID, observer.supervisorAttempt = s.record.RequestID, uint64(s.request.Repair)
-		s.checkpoint.nativeID = observer.id
 	}
-
+	if b != nil {
+		if err = observer.observe("intent", "", false, nil, nil); err != nil {
+			return err
+		}
+		b.commit()
+		observer.journal = h.journal
+	}
 	r.checkpoint = observer
 	r.context = context.WithValue(r.context, checkpointNativeKey{}, observer)
-	return observer.observe("intent", "", false, nil, nil)
+	if s := r.intent.supervisor; s != nil && s.checkpoint != nil {
+		s.checkpoint.nativeID = observer.id
+	}
+	if b == nil {
+		return observer.observe("intent", "", false, nil, nil)
+	}
+	return nil
 }
 
 type checkpointNativeFinalization struct {
