@@ -23,21 +23,34 @@ func (r *SDKRuntime) ValidateContent(request Request) error {
 }
 
 func (n *nativeAgent) checkContent(content []ContentBlock) error {
+	attachment := false
 	for _, block := range content {
+		if n.config.Provider == OpenCode {
+			// The native prompt builder groups all text before attachments.
+			text := block.Type == ContentText || (block.Type == ContentResource && block.Resource != nil && block.Resource.MediaType == "text/plain")
+			if text && attachment {
+				return ErrUnsupportedContent
+			}
+			attachment = attachment || !text
+		}
 		switch block.Type {
 		case ContentText:
 		case ContentImage:
-			if n.config.Provider == Antigravity && !n.promptImages {
-				return &Error{Kind: ErrUnavailable, Provider: Antigravity, Operation: "content", cause: ErrUnsupportedContent}
+			if (n.config.Provider == Antigravity || n.config.Provider == OpenCode) && !n.promptImages {
+				return &Error{Kind: ErrUnavailable, Provider: n.config.Provider, Operation: "content", cause: ErrUnsupportedContent}
 			}
 		case ContentResource:
 			if n.config.Provider == Codex {
 				return ErrUnsupportedContent
 			}
-			if n.config.Provider == Antigravity && !n.promptResources {
-				return &Error{Kind: ErrUnavailable, Provider: Antigravity, Operation: "content", cause: ErrUnsupportedContent}
+			if (n.config.Provider == Antigravity || n.config.Provider == OpenCode) && !n.promptResources {
+				return &Error{Kind: ErrUnavailable, Provider: n.config.Provider, Operation: "content", cause: ErrUnsupportedContent}
 			}
 			if block.Resource == nil || block.Resource.MediaType == "application/octet-stream" {
+				return ErrUnsupportedContent
+			}
+			if n.config.Provider == OpenCode && block.Resource.MediaType != "text/plain" && strings.HasPrefix(block.Resource.URI, "data:") {
+				// Native OpenCode prefers this URI over the supplied blob.
 				return ErrUnsupportedContent
 			}
 			if n.config.Provider == Antigravity {
@@ -113,7 +126,7 @@ func (n *nativeAgent) nativeInput(ctx context.Context, prompt string, content []
 				wire = map[string]any{"type": "localImage", "path": path}
 			case Claude:
 				wire = map[string]any{"type": "image", "source": map[string]any{"type": "base64", "media_type": image.MediaType, "data": base64.StdEncoding.EncodeToString(image.Data)}}
-			case Antigravity:
+			case Antigravity, OpenCode:
 				wire = map[string]any{"type": "image", "mimeType": image.MediaType, "data": base64.StdEncoding.EncodeToString(image.Data)}
 			}
 		case ContentResource:

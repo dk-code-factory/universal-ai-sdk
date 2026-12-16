@@ -174,6 +174,34 @@ func normalize(current, baseline *NativeAccounting, resumed bool, config AgentCo
 	case Claude:
 		// No modelUsage: main-loop-only usage is insufficient to value subagents.
 		return nil, reported, []string{"full_model_usage_not_reported"}
+	case OpenCode:
+		// The pinned ACP reply reports parent-turn tokens. It omits zero cache
+		// and reasoning counters, and keeps reasoning separate from output.
+		// Native USD already includes children; these tokens must not be added
+		// to that amount or presented as a complete all-model estimate.
+		usage.Input = counter(values, "inputTokens")
+		usage.Output = counter(values, "outputTokens")
+		thought := counter(values, "thoughtTokens")
+		if _, present := values["thoughtTokens"]; !present && len(values) > 0 {
+			thought = USD(0)
+		}
+		if usage.Output != nil && thought != nil {
+			usage.Output = USD(*usage.Output + *thought)
+		} else {
+			usage.Output = nil
+		}
+		usage.CacheRead = counter(values, "cachedReadTokens")
+		usage.CacheWrite = counter(values, "cachedWriteTokens")
+		if len(values) > 0 {
+			if _, present := values["cachedReadTokens"]; !present {
+				usage.CacheRead = USD(0)
+			}
+			if _, present := values["cachedWriteTokens"]; !present {
+				usage.CacheWrite = USD(0)
+			}
+		}
+		usage.WebSearchRequests = nil
+		notes = append(notes, "parent_token_usage_only", "child_and_tool_usage_unreported")
 	}
 	if model == "" {
 		notes = append(notes, "model_not_reported")
@@ -192,7 +220,7 @@ func estimateWithHistory(current, baseline *NativeAccounting, resumed bool, conf
 	models, reported, notes := normalize(current, baseline, resumed, config, inherited)
 	cost := Spending{Models: models, ReportedUSD: reported, Notes: notes, AppliedRates: make(map[string]Rates)}
 	var known big.Rat
-	complete := len(models) > 0
+	complete := len(models) > 0 && config.Provider != OpenCode
 	for _, usage := range models {
 		// Cumulative Claude reports retain old model rows with zero deltas.
 		// No tariff is needed when every reported category is explicitly zero.

@@ -33,7 +33,7 @@ func validateNativeOptions(c AgentConfig) (err error) {
 	defer func() {
 		err = nativeFailure(c.Provider, "configure", err)
 	}()
-	if c.Provider != Codex && c.Provider != Claude && c.Provider != Antigravity {
+	if c.Provider != Codex && c.Provider != Claude && c.Provider != Antigravity && c.Provider != OpenCode {
 		return typed(ErrUnsupportedFeature, "unsupported native provider")
 	}
 	if c.Provider == Codex {
@@ -44,8 +44,11 @@ func validateNativeOptions(c AgentConfig) (err error) {
 	if c.Billing != "" && c.Billing != UnknownBilling && c.Billing != Subscription && c.Billing != API {
 		return typed(ErrUnsupportedFeature, "unsupported billing mode")
 	}
+	if c.Provider == OpenCode && c.Billing != "" && c.Billing != UnknownBilling {
+		return typed(ErrUnsupportedFeature, "OpenCode selects its own integrations; use unknown billing and configure authentication in its private native state")
+	}
 	if c.OutputSchema != nil {
-		if c.Provider == Antigravity {
+		if c.Provider == Antigravity || c.Provider == OpenCode {
 			return ErrUnsupportedOutputSchema
 		}
 		if _, exists := nativeObject(c.Native, "turn")["outputSchema"]; c.Provider == Codex && exists {
@@ -56,6 +59,7 @@ func validateNativeOptions(c AgentConfig) (err error) {
 		Codex:       {"thread": true, "turn": true},
 		Claude:      {"permissionMode": true, "tools": true, "settingSources": true, "effort": true, "maxTurns": true, "plugins": true},
 		Antigravity: {"agent": true},
+		OpenCode:    {"agent": true},
 	}
 	for key := range c.Native {
 		if !allowed[c.Provider][key] {
@@ -123,7 +127,7 @@ func validateNativeOptions(c AgentConfig) (err error) {
 			}
 		}
 	}
-	if c.Provider == Antigravity {
+	if c.Provider == Antigravity || c.Provider == OpenCode {
 		if v, ok := c.Native["agent"]; ok {
 			if s, ok := v.(string); !ok || s == "" {
 				return typed(ErrUnsupportedFeature, "Native.agent must be a nonempty string")
@@ -153,6 +157,8 @@ func (n *nativeAgent) arguments(env []string) []string {
 	switch n.config.Provider {
 	case Codex:
 		return []string{"app-server"}
+	case OpenCode:
+		return []string{"acp"}
 	case Antigravity:
 		args := []string{"acp", "--stdio", "--app-data-dir", envValue(env, "ANTIGRAVITY_APP_DATA_DIR")}
 		if agent, ok := n.config.Native["agent"].(string); ok {
@@ -244,7 +250,7 @@ func (n *nativeAgent) callback(parent context.Context, f wireFrame) (any, error)
 			}
 			return map[string]any{"behavior": "deny", "message": "Request denied by host"}, err
 		}
-	case Antigravity:
+	case Antigravity, OpenCode:
 		if f.Method == "session/request_permission" {
 			var p struct {
 				SessionID string `json:"sessionId"`

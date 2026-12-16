@@ -112,7 +112,7 @@ func New(options Options) (*Orchestrator, error) {
 		return nil, errors.New("queue capacity cannot be negative")
 	}
 	for provider, limit := range options.ProviderConcurrency {
-		if provider != Codex && provider != Claude && provider != Antigravity {
+		if provider != Codex && provider != Claude && provider != Antigravity && provider != OpenCode {
 			return nil, fmt.Errorf("unknown concurrency provider %q", provider)
 		}
 		if limit <= 0 {
@@ -164,7 +164,7 @@ func New(options Options) (*Orchestrator, error) {
 			}
 			return nil, fmt.Errorf("agent %s: configuration must be JSON-serializable: %w", name, err)
 		}
-		if config.Provider != Claude && config.Provider != Codex && config.Provider != Antigravity {
+		if config.Provider != Claude && config.Provider != Codex && config.Provider != Antigravity && config.Provider != OpenCode {
 			if nativeBackend {
 				return nil, nativeFailure(config.Provider, "configure", typed(ErrUnsupportedFeature, "unsupported native provider"))
 			}
@@ -177,12 +177,12 @@ func New(options Options) (*Orchestrator, error) {
 				}
 				return nil, fmt.Errorf("agent %s: OutputSchema conflicts with Native.turn.outputSchema", name)
 			}
-			if nativeBackend && config.Provider == Antigravity {
+			if nativeBackend && (config.Provider == Antigravity || config.Provider == OpenCode) {
 				return nil, nativeFailure(config.Provider, "configure", ErrUnsupportedOutputSchema)
 			}
 		}
 		if config.Billing == "" {
-			if _, ok := options.Backend.(*SDKRuntime); ok {
+			if nativeBackend && config.Provider != OpenCode {
 				config.Billing = Subscription
 			} else {
 				config.Billing = UnknownBilling
@@ -193,6 +193,11 @@ func New(options Options) (*Orchestrator, error) {
 				return nil, nativeFailure(config.Provider, "configure", typed(ErrUnsupportedFeature, "unsupported billing mode"))
 			}
 			return nil, fmt.Errorf("agent %s: invalid billing mode", name)
+		}
+		if nativeBackend && config.Provider == OpenCode {
+			if err := validateNativeOptions(config); err != nil {
+				return nil, err
+			}
 		}
 		seen := make(map[string]bool)
 		for _, tool := range config.Tools {

@@ -117,6 +117,12 @@ func nativeFailure(p Provider, operation string, err error) error {
 			}
 		}
 	}
+	if errors.As(err, &rpc) && p == OpenCode && rpc.code == -32000 {
+		switch rpc.method {
+		case "session/prompt", "session/new", "session/set_config_option":
+			kind = ErrAuthenticationRequired
+		}
+	}
 	cause := safeNativeSentinels(err)
 	if kind == ErrNativeFailure && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
 		kind = ErrInterrupted
@@ -140,7 +146,7 @@ func safeNativeSentinels(err error) error {
 
 func safeProvider(p Provider) Provider {
 	switch p {
-	case Codex, Claude, Antigravity:
+	case Codex, Claude, Antigravity, OpenCode:
 		return p
 	}
 	return ""

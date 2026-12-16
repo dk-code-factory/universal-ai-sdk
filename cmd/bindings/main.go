@@ -59,7 +59,7 @@ func main() {
 func run() error {
 	manifestPath := flag.String("manifest", "bindings/manifest.json", "Reviewed binding manifest")
 	output := flag.String("report", "", "Write upstream compatibility report JSON")
-	capture := flag.String("capture", "", "Capture candidate provider contract (codex, claude, antigravity)")
+	capture := flag.String("capture", "", "Capture candidate provider contract (codex, claude, antigravity, opencode)")
 	executable := flag.String("executable", "", "Explicit candidate executable; required for capture")
 	out := flag.String("out", "", "New candidate contract directory; required for capture")
 	flag.Parse()
@@ -99,6 +99,9 @@ func run() error {
 }
 func checkBindings(ctx context.Context, client *http.Client, m manifest) ([]report, error) {
 	providers := []string{"codex", "claude", "antigravity"}
+	if _, ok := m.Bindings["opencode"]; ok {
+		providers = append(providers, "opencode")
+	}
 	var reports []report
 	for _, p := range providers {
 		b, ok := m.Bindings[p]
@@ -114,7 +117,7 @@ func checkBindings(ctx context.Context, client *http.Client, m manifest) ([]repo
 			continue
 		}
 		switch p {
-		case "codex":
+		case "codex", "opencode":
 			var release struct {
 				TagName string `json:"tag_name"`
 				Assets  []struct {
@@ -134,13 +137,20 @@ func checkBindings(ctx context.Context, client *http.Client, m manifest) ([]repo
 					row.Status = "binding_metadata_changed"
 				}
 			}
-			latest, e := fetch(ctx, client, "https://api.github.com/repos/openai/codex/releases/latest")
+			latestURL := "https://api.github.com/repos/openai/codex/releases/latest"
+			if p == "opencode" {
+				latestURL = "https://api.github.com/repos/anomalyco/opencode/releases/latest"
+			}
+			latest, e := fetch(ctx, client, latestURL)
 			if e == nil {
 				var r struct {
 					Tag string `json:"tag_name"`
 				}
 				_ = json.Unmarshal(latest, &r)
 				row.Latest = strings.TrimPrefix(r.Tag, "rust-v")
+				if p == "opencode" {
+					row.Latest = strings.TrimPrefix(r.Tag, "v")
+				}
 			}
 		case "claude":
 			var release struct {
@@ -231,7 +241,7 @@ func fetch(ctx context.Context, client *http.Client, url string) ([]byte, error)
 }
 
 func captureContract(provider, executable, directory string) error {
-	if provider != "codex" && provider != "claude" && provider != "antigravity" {
+	if provider != "codex" && provider != "claude" && provider != "antigravity" && provider != "opencode" {
 		return errors.New("unsupported capture provider")
 	}
 	abs, err := filepath.Abs(executable)
@@ -247,6 +257,9 @@ func captureContract(provider, executable, directory string) error {
 	}
 	defer os.RemoveAll(state)
 	env := append(os.Environ(), "CODEX_HOME="+filepath.Join(state, "codex"), "CLAUDE_CONFIG_DIR="+filepath.Join(state, "claude"), "ANTIGRAVITY_APP_DATA_DIR="+filepath.Join(state, "antigravity"), "DISABLE_AUTOUPDATER=1", "AGY_CLI_DISABLE_AUTO_UPDATE=1")
+	if provider == "opencode" {
+		env = append(env, "XDG_DATA_HOME="+filepath.Join(state, "data"), "XDG_CONFIG_HOME="+filepath.Join(state, "config"), "XDG_STATE_HOME="+filepath.Join(state, "state"), "XDG_CACHE_HOME="+filepath.Join(state, "cache"), "OPENCODE_CONFIG_DIR="+filepath.Join(state, "config", "opencode"), "OPENCODE_CONFIG_CONTENT={\"update\":\"disable\",\"share\":\"disabled\",\"automations\":false}")
+	}
 	// No user message is sent, and auth credentials are never read or captured.
 	run := func(name string, args ...string) error {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -271,6 +284,9 @@ func captureContract(provider, executable, directory string) error {
 	}
 	args := []string{"acp", "--stdio", "--app-data-dir", filepath.Join(state, "antigravity")}
 	request := map[string]any{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": map[string]any{"protocolVersion": 1, "clientCapabilities": map[string]any{}, "clientInfo": map[string]any{"name": "universal-contract-capture", "version": "1"}}}
+	if provider == "opencode" {
+		args = []string{"acp"}
+	}
 	if provider == "claude" {
 		args = []string{"--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--permission-prompt-tool=stdio"}
 		request = map[string]any{"type": "control_request", "request_id": "1", "request": map[string]any{"subtype": "initialize", "hooks": map[string]any{}}}
@@ -307,7 +323,7 @@ func captureContract(provider, executable, directory string) error {
 		if json.Unmarshal(scanner.Bytes(), &f) != nil {
 			break
 		}
-		if provider == "antigravity" && f["id"] != nil {
+		if (provider == "antigravity" || provider == "opencode") && f["id"] != nil {
 			if f["id"] != float64(1) {
 				continue
 			}
