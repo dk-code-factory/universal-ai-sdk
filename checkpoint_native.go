@@ -409,7 +409,7 @@ func checkpointTerminalValidation(_ string, options checkpointJournalOptions) ui
 	return 3*options.MaxBytes + options.MaxRecordBytes
 }
 func checkpointLegacyTerminalValidation(kind string, options checkpointJournalOptions) uint64 {
-	if kind == "delivery" || kind == "supervisor" || kind == "status_policy" || kind == "native" || kind == "callback" || kind == "coordinator_request" || kind == "coordinator_validator" || kind == "wrapped_effect" || kind == "ownership_fence" {
+	if checkpointOneOf(kind, "replacement_request", "replacement_factory", "replacement_validator") || kind == "delivery" || kind == "supervisor" || kind == "status_policy" || kind == "native" || kind == "callback" || kind == "coordinator_request" || kind == "coordinator_validator" || kind == "wrapped_effect" || kind == "ownership_fence" {
 		return 3*options.MaxBytes + options.MaxRecordBytes
 	}
 	return 2*options.MaxBytes + options.MaxRecordBytes

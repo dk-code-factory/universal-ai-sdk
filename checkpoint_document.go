@@ -179,8 +179,12 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 	statusReservations := map[string]bool{}
 	supervisorReservations := map[string]bool{}
 	coordinatorReservations := map[string]string{}
+	replacementReservations := map[string]string{}
 	for _, r := range d.Journal.Reservations {
 		allowances[r.ID] = max(uint64(1), r.Terminal.Entries)
+		if checkpointOneOf(r.Kind, "replacement_request", "replacement_factory", "replacement_validator") {
+			replacementReservations[r.ID] = r.Kind
+		}
 		nativeReservations[r.ID] = r.Kind == "native"
 		callbackReservations[r.ID] = r.Kind == "callback"
 		statusReservations[r.ID] = r.Kind == "status_policy"
@@ -216,6 +220,12 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 			if err := charge(historyBytes); err != nil {
 				return err
 			}
+		}
+		if (r.ReplacementPreparation != nil) != (replacementReservations[r.ReservationID] != "") || r.ReplacementPreparation != nil && r.Kind != replacementReservations[r.ReservationID] {
+			return checkpointFailure(errCheckpointInvalid, "document_replacement_reservation", nil)
+		}
+		if err := checkpointValidateReplacementPreparation(r, d.Journal.Records[:recordIndex], content, cutLimits, options.MaxRecordHistory); err != nil {
+			return err
 		}
 		if r.PeerDecision != nil {
 			peerReservations[r.ReservationID] = "peer_decision"
@@ -287,6 +297,19 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 			return checkpointFailure(errCheckpointLimit, "document_journal_bytes", nil)
 		}
 		cost := checkpointJournalBudget{Entries: 1, Bytes: uint64(len(raw)), History: uint64(len(r.Changes))}
+		if r.ReplacementPreparation != nil {
+			cost.History++
+			if r.Kind != "replacement_request" {
+				cost.Physical++
+			}
+			x, err := checkpointBuildIdentityIndex(rows, content, cutLimits)
+			if err != nil {
+				return err
+			}
+			if !checkpointReplacementPreparationGraph(r.ReplacementPreparation, x) {
+				return checkpointFailure(errCheckpointInvalid, "replacement_identity", nil)
+			}
+		}
 		if r.Supervisor != nil {
 			cost.History++
 			x, err := checkpointBuildIdentityIndex(rows, content, cutLimits)

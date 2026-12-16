@@ -72,17 +72,18 @@ type ReplacementRecord struct {
 	Err                                 error
 }
 type replacementRecord struct {
-	row       ReplacementRecord
-	source    *collaborationLease
-	context   context.Context
-	cancel    context.CancelFunc
-	stop      func() bool
-	done      chan struct{}
-	candidate *Agent
-	reserved  bool
-	readset   string
-	decision  CoordinatorDecision
-	worker    bool
+	checkpoint *checkpointReplacementOwner
+	row        ReplacementRecord
+	source     *collaborationLease
+	context    context.Context
+	cancel     context.CancelFunc
+	stop       func() bool
+	done       chan struct{}
+	candidate  *Agent
+	reserved   bool
+	readset    string
+	decision   CoordinatorDecision
+	worker     bool
 }
 
 func copyReplacementRequest(r ReplacementRequest) ReplacementRequest {
@@ -134,6 +135,9 @@ func (h *Collaboration) EnableReplacements(o ReplacementOptions) error {
 		if err := h.initWorkOwnership(&WorkOwnershipOptions{}); err != nil {
 			return err
 		}
+	}
+	if err := h.checkpointReplacementConfigurationLocked(o); err != nil {
+		return err
 	}
 	h.coordinator.replacementOptions = &o
 	h.coordinator.replacements = map[string]*replacementRecord{}
@@ -311,6 +315,13 @@ func (h *Collaboration) requestReplacement(ctx context.Context, input Replacemen
 		return ReplacementRecord{}, ErrCollaborationOverflow
 	}
 	r.row = ReplacementRecord{Preparation: p, State: "pending"}
+	observer, checkpointErr := h.checkpointReplacementClaimLocked(r, "admitted")
+	if checkpointErr != nil {
+		return ReplacementRecord{}, checkpointErr
+	}
+	if observer != nil {
+		r.checkpoint = &checkpointReplacementOwner{request: observer}
+	}
 	c.replacements[input.ID] = r
 	c.replacementOrder = append(c.replacementOrder, r)
 	r.stop = context.AfterFunc(h.context, cancel)
@@ -378,6 +389,7 @@ func (h *Collaboration) replacementFinishLocked(r *replacementRecord, state stri
 		return
 	}
 	r.row.State, r.row.Err = state, err
+	h.checkpointReplacementOutcomeLocked(r)
 	r.cancel()
 	if r.stop != nil {
 		r.stop()
@@ -440,6 +452,7 @@ func (h *Collaboration) replacementDecisionLocked(r *replacementRecord, d Coordi
 		return
 	}
 	if d.Kind == "reject" {
+		r.row.DecisionID = d.ID
 		h.replacementFinishLocked(r, "rejected", ErrReplacement)
 		h.coordinatorRecordDecisionLocked(nil, d, nil)
 		return
@@ -452,6 +465,16 @@ func (h *Collaboration) replacementDecisionLocked(r *replacementRecord, d Coordi
 	r.decision = copyCoordinatorDecision(d)
 	r.row.DecisionID = d.ID
 	r.row.State = "preparing"
+	factory, checkpointErr := h.checkpointReplacementClaimLocked(r, "factory")
+	if checkpointErr != nil {
+		r.worker = false
+		h.replacementFinishLocked(r, "rejected", checkpointErr)
+		h.coordinatorRecordDecisionLocked(nil, d, checkpointErr)
+		return
+	}
+	if r.checkpoint != nil {
+		r.checkpoint.factory = factory
+	}
 	c.workers++
 	c.inFlight[d.ID] = d
 	go h.prepareReplacement(r)
@@ -465,6 +488,11 @@ func (h *Collaboration) prepareReplacement(r *replacementRecord) {
 	r.candidate = a
 	if a != nil && a.c != nil {
 		r.row.CandidateAgentID = a.c.id
+	}
+	if r.checkpoint != nil {
+		if e := r.checkpoint.factory.observeLocked("factory_returned", r.row.CandidateAgentID, err); err == nil {
+			err = e
+		}
 	}
 	if err == nil {
 		err = h.replacementCheckLocked(r)
@@ -484,6 +512,19 @@ func (h *Collaboration) prepareReplacement(r *replacementRecord) {
 		}
 	}
 	r.row.Catalog = copyReplacementRecord(ReplacementRecord{Catalog: candidate.Catalog}).Catalog
+	if err == nil {
+		validator, e := h.checkpointReplacementClaimLocked(r, "candidate")
+		if r.checkpoint != nil {
+			r.checkpoint.validator = validator
+		}
+		err = e
+		if err == nil {
+			err = validator.observeLocked("validator", "", nil)
+		}
+		if err != nil && validator != nil {
+			_ = validator.observeLocked("validator_returned", "", err)
+		}
+	}
 	h.mu.Unlock()
 	validated := false
 	if err == nil {
@@ -495,6 +536,14 @@ func (h *Collaboration) prepareReplacement(r *replacementRecord) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	r.row.Validated = validated
+	if r.checkpoint != nil && r.checkpoint.validator != nil && !r.checkpoint.validator.terminal {
+		if e := r.checkpoint.validator.observeLocked("validator_returned", "", err); err == nil {
+			err = e
+		}
+	}
+	if err == nil {
+		err = h.checkpointReplacementApprovedLocked(r)
+	}
 	if err == nil {
 		err = h.replacementCommitLocked(r)
 	}
