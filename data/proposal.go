@@ -799,6 +799,12 @@ func (i *Instance[K, T]) review(id ProposalID) {
 			}
 			if live.BuildKey != "" {
 				st.Runs[live.Origin.RunID].Outcome.Snapshot = published
+				for id, pin := range st.Pins {
+					if pin.Run == live.Origin.RunID && pin.Expires.After(now) {
+						pin.Snapshot = published
+						st.Pins[id] = pin
+					}
+				}
 				if len(p.Grants) > 0 {
 					instance.Override++
 				}

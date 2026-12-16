@@ -32,6 +32,12 @@ type ReadView[T any] struct {
 }
 
 func newReadView[T any](ctx context.Context, c *Catalog, a Address, id SnapshotID, contract Contract[T], limits Limits, lease time.Duration, scope Scope) (*ReadView[T], error) {
+	return newSelectedReadView(ctx, c, a, contract, limits, lease, scope, func(*storeState) (SnapshotID, error) { return id, nil })
+}
+
+// Selection and pin creation share a transaction so collection cannot remove
+// the selected snapshot before the view owns it.
+func newSelectedReadView[T any](ctx context.Context, c *Catalog, a Address, contract Contract[T], limits Limits, lease time.Duration, scope Scope, selectSnapshot func(*storeState) (SnapshotID, error)) (*ReadView[T], error) {
 	if e := ctx.Err(); e != nil {
 		return nil, e
 	}
@@ -42,6 +48,10 @@ func newReadView[T any](ctx context.Context, c *Catalog, a Address, id SnapshotI
 	}
 	v := &ReadView[T]{catalog: c, contract: contract, limits: limits, scope: copyJSON(scope), pin: newID(), cursorKey: newID(), cursorExpiry: time.Now().Add(5 * time.Minute), lease: lease}
 	e := c.options.Store.update(ctx, func(st *storeState) error {
+		id, err := selectSnapshot(st)
+		if err != nil {
+			return err
+		}
 		snapshot := st.Snapshots[id]
 		if snapshot == nil || snapshot.Info.Address != a {
 			return ErrNotFound
@@ -53,7 +63,7 @@ func newReadView[T any](ctx context.Context, c *Catalog, a Address, id SnapshotI
 		v.records = copyJSON(snapshot.Records)
 		snapshot.LastAccess = time.Now()
 		st.Instances[addressKey(a)].LastAccess = time.Now()
-		st.Pins[v.pin] = storedPin{id, c.owner, time.Now().Add(lease), "read"}
+		st.Pins[v.pin] = storedPin{Snapshot: id, Owner: c.owner, Expires: time.Now().Add(lease), Name: "read"}
 		return nil
 	})
 	if e != nil {

@@ -265,7 +265,20 @@ func (i *Instance[K, T]) Acquire(ctx context.Context, o AcquireOptions) (*ReadVi
 	var run *Run
 	var refreshErr error
 	if len(i.pipeline.spec.Inputs) > 0 && o.Freshness != CachedOnly {
-		run, refreshErr = i.Refresh(ctx, RefreshOptions{Sources: o.Sources})
+		readPin := ""
+		if o.Freshness == RequireCurrent {
+			c := i.pipeline.catalog
+			c.mu.Lock()
+			if c.closed {
+				c.mu.Unlock()
+				return nil, ErrClosed
+			}
+			readPin = newID()
+			c.pins[readPin] = i.pipeline.policy.Pins.LeaseDuration
+			c.mu.Unlock()
+			defer c.dropPin(readPin)
+		}
+		run, refreshErr = i.refresh(ctx, RefreshOptions{Sources: o.Sources}, readPin)
 		if refreshErr == nil && o.Freshness == RequireCurrent {
 			out, e := run.Wait(ctx)
 			if e != nil {
@@ -280,26 +293,22 @@ func (i *Instance[K, T]) Acquire(ctx context.Context, o AcquireOptions) (*ReadVi
 			return nil, refreshErr
 		}
 	}
-	var id SnapshotID
-	var revision uint64
-	e := i.pipeline.catalog.options.Store.read(ctx, func(st *storeState) error {
+	view, e := newSelectedReadView(ctx, i.pipeline.catalog, i.address, i.pipeline.spec.Contract, i.pipeline.limits, i.pipeline.policy.Pins.LeaseDuration, Scope{}, func(st *storeState) (SnapshotID, error) {
 		instance := st.Instances[addressKey(i.address)]
-		id = instance.Heads[selectionKey(o.Sources)]
+		if instance == nil {
+			return "", ErrNotFound
+		}
+		id := instance.Heads[selectionKey(o.Sources)]
 		if id == "" && !explicitSelection(o.Sources) {
 			id = instance.Head
 		}
-		if snap := st.Snapshots[id]; snap != nil {
-			revision = snap.Info.Revision
+		if len(i.pipeline.spec.Inputs) > 0 {
+			if snap := st.Snapshots[id]; snap == nil || snap.Info.Revision == 0 {
+				return "", ErrNotFound
+			}
 		}
-		return nil
+		return id, nil
 	})
-	if e != nil {
-		return nil, e
-	}
-	if len(i.pipeline.spec.Inputs) > 0 && revision == 0 && o.Freshness != RequireCurrent {
-		return nil, ErrNotFound
-	}
-	view, e := i.OpenSnapshot(ctx, id)
 	if e != nil {
 		return nil, e
 	}

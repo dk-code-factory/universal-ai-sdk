@@ -111,6 +111,7 @@ type storedPin struct {
 	Owner    string
 	Expires  time.Time
 	Name     string
+	Run      RunID
 }
 type storeState struct {
 	Format       int
@@ -250,7 +251,11 @@ func (s *Store) transact(ctx context.Context, write bool, f func(*storeState) er
 			transactionBytes += int64(len(document))
 		}
 	}
-	if transactionBytes > s.options.MaxTransactionBytes || total > s.options.MaxBytes {
+	claimBytes, err := pendingClaimCapacity(state)
+	if err != nil {
+		return err
+	}
+	if transactionBytes > s.options.MaxTransactionBytes || int64(len(manifest))+claimBytes > s.options.MaxTransactionBytes || total > s.options.MaxBytes {
 		return ErrLimit
 	}
 	if s.lock != nil {
@@ -276,6 +281,7 @@ type generationManifest struct {
 
 // Each state entry is immutable content; generation manifests contain only hashes.
 // Transaction limits count new objects rather than repeatedly counting history.
+// The byte charge reserves bounded metadata growth; persisted objects stay exact.
 func encodeState(state *storeState) (map[string][]byte, []byte, int64, error) {
 	documents := map[string][]byte{}
 	manifest := generationManifest{Format: 1, Collections: map[string]map[string]string{}}
@@ -292,20 +298,54 @@ func encodeState(state *storeState) (map[string][]byte, []byte, int64, error) {
 		iterator := collection.MapRange()
 		for iterator.Next() {
 			key := iterator.Key().String()
-			document, err := json.Marshal(iterator.Value().Interface())
+			entry := iterator.Value().Interface()
+			document, err := json.Marshal(entry)
 			if err != nil {
 				return nil, nil, 0, ErrInvalidRecord
 			}
 			hash := digest(json.RawMessage(document))
 			entries[key] = hash
 			documents[name+":"+key] = document
-			total += int64(len(document))
+			capacity, err := json.Marshal(retainedMetadataCapacity(entry))
+			if err != nil {
+				return nil, nil, 0, ErrInvalidRecord
+			}
+			total += int64(max(len(document), len(capacity)))
 		}
 		manifest.Collections[name] = entries
 	}
 	encoded, err := json.Marshal(manifest)
 	total += int64(len(encoded))
 	return documents, encoded, total, err
+}
+
+// A growing manifest must not strand an earlier admitted job whose claim needs
+// a larger document than the mutation currently being admitted.
+func pendingClaimCapacity(st *storeState) (int64, error) {
+	var largest int64
+	include := func(value any) error {
+		encoded, err := json.Marshal(retainedMetadataCapacity(value))
+		if err != nil {
+			return ErrInvalidRecord
+		}
+		largest = max(largest, int64(len(encoded)))
+		return nil
+	}
+	for _, proposal := range st.Proposals {
+		if pendingProposal(proposal.State.Status) {
+			if err := include(proposal); err != nil {
+				return 0, err
+			}
+		}
+	}
+	for _, run := range st.Runs {
+		if run.Outcome.Status == RunQueued || run.Outcome.Status == RunRunning {
+			if err := include(run); err != nil {
+				return 0, err
+			}
+		}
+	}
+	return largest, nil
 }
 func (s *Store) load() error {
 	b, e := readPrivateFile(filepath.Join(s.directory, "root.json"), 4096)

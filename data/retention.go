@@ -58,6 +58,7 @@ func protectedSnapshots(st *storeState, now time.Time) map[SnapshotID]bool {
 	for _, r := range st.Runs {
 		if r.Outcome.Status == RunQueued || r.Outcome.Status == RunRunning {
 			protected[r.Base] = true
+			protected[r.Outcome.Snapshot] = true
 		}
 	}
 	// Retained records and pending work protect exact upstream evidence, including
@@ -239,6 +240,9 @@ func retainedMetadataCapacity(value any) any {
 	code := "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
 	id := "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
 	switch value := value.(type) {
+	case storedPin:
+		value.Expires = stamp
+		return value
 	case *storedInstance:
 		copy := *value
 		copy.LastAccess, copy.LastSuccess = stamp, stamp
@@ -559,9 +563,18 @@ func (c *Catalog) Collect(ctx context.Context) (RetentionReport, error) {
 				report.Proposals++
 			}
 		}
+		acquiringRuns := map[RunID]bool{}
+		for _, pin := range st.Pins {
+			if pin.Run != "" && pin.Expires.After(now) {
+				acquiringRuns[pin.Run] = true
+			}
+		}
 		for id, run := range st.Runs {
 			policy, ok := policies[run.Address.PipelineID]
 			if !ok || run.Address.Namespace != c.options.Namespace || run.Outcome.Status == RunQueued || run.Outcome.Status == RunRunning {
+				continue
+			}
+			if acquiringRuns[id] {
 				continue
 			}
 			if policy.History.RunDetailsTTL > 0 && now.Sub(run.UpdatedAt) > policy.History.RunDetailsTTL {

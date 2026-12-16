@@ -367,8 +367,10 @@ pipeline that retains it. Definition configuration, process pins, and shared sto
 bookkeeping are covered by the store budget.
 Pending jobs reserve bounded status, receipt, and completion metadata at admission;
 mutable timestamps and source-omission metadata are also reserved. Completed
-jobs release their unused reservation. This keeps lifecycle bookkeeping within an
-admitted pipeline budget.
+jobs release their unused reservation. Pipeline and store budgets both charge this
+capacity. Store accounting also reserves pin-expiry timestamps. Transaction
+admission preserves room for the largest pending job's claim document alongside
+the current generation manifest, so later index growth cannot strand that job.
 
 Full review decisions also count toward retention and store limits. When feedback
 cannot fit, a compact receipt preserves proposal request-key retries. Pending

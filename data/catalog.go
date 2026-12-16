@@ -272,7 +272,7 @@ func (c *Catalog) addPin(ctx context.Context, snapshot SnapshotID, duration time
 		if st.Snapshots[snapshot] == nil {
 			return ErrNotFound
 		}
-		st.Pins[id] = storedPin{snapshot, c.owner, time.Now().Add(duration), name}
+		st.Pins[id] = storedPin{Snapshot: snapshot, Owner: c.owner, Expires: time.Now().Add(duration), Name: name}
 		return nil
 	})
 	if e != nil {

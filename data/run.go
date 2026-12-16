@@ -58,6 +58,10 @@ type capturedInput[K, T any] struct {
 }
 
 func (i *Instance[K, T]) Refresh(ctx context.Context, o RefreshOptions) (*Run, error) {
+	return i.refresh(ctx, o, "")
+}
+
+func (i *Instance[K, T]) refresh(ctx context.Context, o RefreshOptions, readPin string) (*Run, error) {
 	if e := i.pipeline.catalog.check(); e != nil {
 		return nil, e
 	}
@@ -76,6 +80,24 @@ func (i *Instance[K, T]) Refresh(ctx context.Context, o RefreshOptions) (*Run, e
 	ctx, cancel := context.WithTimeout(ctx, i.pipeline.limits.MaxRunDuration)
 	defer cancel()
 	c := i.pipeline.catalog
+	bindReadPin := func(st *storeState, id RunID) error {
+		if readPin == "" {
+			return nil
+		}
+		run := st.Runs[id]
+		if run == nil || run.Address != i.address {
+			return ErrNotFound
+		}
+		snapshot := run.Base
+		if run.Outcome.Snapshot != "" {
+			snapshot = run.Outcome.Snapshot
+		}
+		if st.Snapshots[snapshot] == nil {
+			return ErrNotFound
+		}
+		st.Pins[readPin] = storedPin{Snapshot: snapshot, Owner: c.owner, Expires: time.Now().Add(i.pipeline.policy.Pins.LeaseDuration), Name: "acquire", Run: id}
+		return nil
+	}
 	requested := map[string]bool{}
 	for _, id := range o.InputIDs {
 		if requested[id] {
@@ -118,7 +140,7 @@ func (i *Instance[K, T]) Refresh(ctx context.Context, o RefreshOptions) (*Run, e
 					return ErrConflict
 				}
 				retained = receipt.ID
-				return nil
+				return bindReadPin(st, retained)
 			}
 		}
 		head := instance.Heads[selectionKey(o.Sources)]
@@ -376,6 +398,9 @@ func (i *Instance[K, T]) Refresh(ctx context.Context, o RefreshOptions) (*Run, e
 						run.Generation = generation
 					}
 				}
+				if err := bindReadPin(st, id); err != nil {
+					return err
+				}
 				return pipelineBudget(st, i.address, i.pipeline.policy.Budget.MaxBytes, order)
 			}
 		}
@@ -401,6 +426,9 @@ func (i *Instance[K, T]) Refresh(ctx context.Context, o RefreshOptions) (*Run, e
 						Hash string
 					}{id, requestHash})
 					st.Requests[request] = string(b)
+				}
+				if err := bindReadPin(st, id); err != nil {
+					return err
 				}
 				return pipelineBudget(st, i.address, i.pipeline.policy.Budget.MaxBytes, order)
 			}
@@ -448,6 +476,9 @@ func (i *Instance[K, T]) Refresh(ctx context.Context, o RefreshOptions) (*Run, e
 			st.Requests[request] = string(b)
 		}
 		newRun = true
+		if err := bindReadPin(st, id); err != nil {
+			return err
+		}
 		return pipelineBudget(st, i.address, i.pipeline.policy.Budget.MaxBytes, order)
 	})
 	if e != nil {
