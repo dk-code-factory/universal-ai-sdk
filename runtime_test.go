@@ -40,6 +40,10 @@ func TestNativeFixture(t *testing.T) {
 		return
 	}
 	p := Provider(os.Getenv("FIXTURE_PROVIDER"))
+	if p == OpenCode {
+		openCodeNativeFixture()
+		return
+	}
 	args := os.Args
 	if contains(args, "--version") {
 		fmt.Println(bindings()[p].VersionOutput)

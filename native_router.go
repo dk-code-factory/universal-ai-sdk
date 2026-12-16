@@ -108,6 +108,12 @@ func (r *nativeRouter) bindTurn(s *nativeTurnScope, turn string) error {
 		return err
 	}
 	s.turn = turn
+	if r.n.config.Provider == OpenCode {
+		// ACP cancellation needs a live turn marker, but this adapter does not
+		// observe children or retain synthetic identities as child origins.
+		r.mu.Unlock()
+		return nil
+	}
 	for count := len(s.events); count > 0; count-- {
 		f := <-s.events
 		var p struct {
@@ -267,7 +273,7 @@ func (r *nativeRouter) snapshot() NativeChildSnapshot {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	support := SupportSupported
-	if r.n.config.Provider == Antigravity {
+	if r.n.config.Provider == Antigravity || r.n.config.Provider == OpenCode {
 		support = SupportUnsupported
 	}
 	s := NativeChildSnapshot{Support: support, Availability: AvailabilityUnknown, Children: sortedChildren(r.children), Err: r.err, ObservationLost: r.err != nil}

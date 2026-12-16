@@ -1,0 +1,25 @@
+{
+  "version": "2.5.1",
+  "sourceRevision": "d98c6c183c72d0f9aa66108721b2a27c04936df2",
+  "source": "https://github.com/anomalyco/opencode/tree/v2.5.1",
+  "release": "https://github.com/anomalyco/opencode/releases/tag/v2.5.1",
+  "contracts": {
+    "transport": "packages/cli/src/acp/service.ts; ACP 1 NDJSON over stdio with private native server",
+    "selection": "packages/cli/src/acp/config-option.ts; session/new.configOptions and session/set_config_option",
+    "instructions": "packages/schema/src/config.ts; instructions contains private ambient instruction file paths",
+    "authentication": "packages/cli/src/commands/handlers/auth/list.ts; auth list --format json --standalone returns connection metadata",
+    "permissions": "packages/cli/src/acp/permission.ts; select only allow_once/reject_once option IDs",
+    "cancellation": "packages/cli/src/acp/turn.ts; session/cancel notification settles original prompt with cancelled or end_turn",
+    "accounting": "packages/cli/src/acp/translate.ts; per-turn parent counters; output excludes reasoning; absent optional positive counters are zero",
+    "cost": "packages/cli/src/acp/turn.ts sendUsageUpdate; session cost plus subagentCost, cumulative USD, used/size are context occupancy",
+    "content": "packages/cli/src/acp/content.ts; base64 images, resource text and data URLs; adapter rejects resource links",
+    "unsupported": [
+      "conversation OutputSchema",
+      "explicit API/subscription enforcement",
+      "native form elicitation",
+      "shared native-child observation",
+      "shared fork/resume"
+    ]
+  },
+  "tests": "opencode_test.go: deterministic subprocess conformance; separately opt-in TestOpenCodeLiveSmoke"
+}

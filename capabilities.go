@@ -99,17 +99,17 @@ func ReviewedCapabilities(p Provider) (CapabilitySnapshot, error) {
 		supported := true
 		switch f {
 		case FeatureNativeChildren:
-			supported = p != Antigravity
+			supported = p == Codex || p == Claude
 		case FeatureResources:
 			supported = p != Codex
 		case FeatureResourceLinks:
 			supported = p == Antigravity
 		case FeatureStructuredOutput, FeatureQuestions:
-			supported = p != Antigravity
+			supported = p == Codex || p == Claude
 		case FeatureInterrupt:
-			supported = p == Codex
+			supported = p == Codex || p == OpenCode
 		case FeatureFork:
-			supported = p != Antigravity
+			supported = p == Codex || p == Claude
 		case FeatureResume, FeatureWorkspaceIsolation:
 			supported = false
 		}
@@ -118,7 +118,7 @@ func ReviewedCapabilities(p Provider) (CapabilitySnapshot, error) {
 			support = SupportUnsupported
 		}
 		evidence := "shared adapter; contracts/" + string(p) + "/" + b.Version
-		if f == FeatureFork {
+		if f == FeatureFork && p != OpenCode {
 			evidence = "contracts/" + string(p) + "/" + b.Version + "/fork-contract.json"
 		}
 		if f == FeatureWorkspaceIsolation {

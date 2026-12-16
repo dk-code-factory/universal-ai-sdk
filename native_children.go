@@ -212,7 +212,7 @@ func lostChildSnapshot(s NativeChildSnapshot, err error) NativeChildSnapshot {
 
 // NativeChildren returns observed native children without starting model work.
 // After Close, the last recovery snapshot remains available. Unsupported custom
-// backends report unknown support; Antigravity reports explicitly unsupported.
+// backends report unknown support; Antigravity and OpenCode report explicitly unsupported.
 func (a *Agent) NativeChildren() (NativeChildSnapshot, error) {
 	defer runtime.KeepAlive(a)
 	if a == nil || a.c == nil {
@@ -429,7 +429,7 @@ func (c *controller) rememberChildOrigin(m *message) error {
 	}
 	c.children.mu.Lock()
 	defer c.children.mu.Unlock()
-	if c.children.delivery == nil {
+	if c.children.delivery == nil || c.children.snapshot.Support == SupportUnsupported {
 		return nil
 	}
 	if c.children.origins == nil {

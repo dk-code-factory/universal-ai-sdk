@@ -13,6 +13,7 @@ const (
 	Claude      Provider = "claude"
 	Codex       Provider = "codex"
 	Antigravity Provider = "antigravity"
+	OpenCode    Provider = "opencode"
 )
 
 type BillingMode string

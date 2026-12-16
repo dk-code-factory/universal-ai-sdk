@@ -149,6 +149,10 @@ func (c *connection) sendContext(ctx, scope context.Context, value any) error {
 	return err
 }
 func (c *connection) call(ctx context.Context, method string, params, result any) error {
+	return c.callStarted(ctx, method, params, result, nil)
+}
+
+func (c *connection) callStarted(ctx context.Context, method string, params, result any, started func() error) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -174,6 +178,11 @@ func (c *connection) call(ctx context.Context, method string, params, result any
 	// The reader remains live even if a callback is waiting for this reply.
 	if err := c.send(frame); err != nil {
 		return err
+	}
+	if started != nil {
+		if err := started(); err != nil {
+			return err
+		}
 	}
 	select {
 	case f := <-reply:

@@ -34,7 +34,7 @@ func (r *SDKRuntime) Interrupt(ctx context.Context, request InterruptRequest) (I
 	if n == nil {
 		return InterruptResult{}, typed(ErrUnavailable, "agent is not initialized")
 	}
-	if n.config.Provider != Codex {
+	if n.config.Provider != Codex && n.config.Provider != OpenCode {
 		return InterruptResult{}, typed(ErrUnsupportedFeature, "reviewed reusable interruption is unsupported")
 	}
 	router := n.router
@@ -60,10 +60,17 @@ func (r *SDKRuntime) Interrupt(ctx context.Context, request InterruptRequest) (I
 	fail := func(err error) { s.cancel(); n.conn.fail(uncertainInterrupt(err)) }
 	stop := context.AfterFunc(ctx, func() { fail(ctx.Err()) })
 	defer stop()
-	var acknowledgement map[string]json.RawMessage
-	err := n.conn.call(ctx, "turn/interrupt", map[string]any{"threadId": thread, "turnId": turn}, &acknowledgement)
-	if err == nil && acknowledgement == nil {
-		err = typed(ErrProtocolFailure, "invalid native interruption acknowledgement")
+	var err error
+	if n.config.Provider == OpenCode {
+		// ACP cancellation is a notification. Only the original prompt's terminal
+		// response, drained updates and completed Run can establish settlement.
+		err = n.conn.notify("session/cancel", map[string]any{"sessionId": thread})
+	} else {
+		var acknowledgement map[string]json.RawMessage
+		err = n.conn.call(ctx, "turn/interrupt", map[string]any{"threadId": thread, "turnId": turn}, &acknowledgement)
+		if err == nil && acknowledgement == nil {
+			err = typed(ErrProtocolFailure, "invalid native interruption acknowledgement")
+		}
 	}
 	router.mu.Lock()
 	a.err = err

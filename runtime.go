@@ -33,6 +33,8 @@ type nativeAgent struct {
 	tools               *toolEndpoint
 	conversation, model string
 	failed              bool
+	openCodeCost        *float64
+	cleanup             func()
 	// Immutable transport capabilities captured from the actual ACP initialize.
 	promptImages, promptResources bool
 	gate                          sync.Mutex
@@ -105,6 +107,13 @@ func (r *SDKRuntime) environment(p Provider, billing BillingMode) ([]string, err
 		fixed = append(fixed, "CLAUDE_CONFIG_DIR="+state)
 	case Antigravity:
 		fixed = append(fixed, "ANTIGRAVITY_APP_DATA_DIR="+state)
+	case OpenCode:
+		for _, key := range []string{"OPENCODE_CONFIG_DIR", "OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT", "OPENCODE_TEST_HOME"} {
+			if envValue(env, key) != "" {
+				return nil, typed(ErrOwnershipConflict, "OpenCode configuration environment conflicts with private runtime state; use project configuration and AgentConfig fields")
+			}
+		}
+		fixed = append(fixed, "XDG_DATA_HOME="+filepath.Join(state, "data"), "XDG_CONFIG_HOME="+filepath.Join(state, "config"), "XDG_CACHE_HOME="+filepath.Join(state, "cache"), "XDG_STATE_HOME="+filepath.Join(state, "state"), "OPENCODE_CONFIG_DIR="+filepath.Join(state, "config", "opencode"), "OPENCODE_DISABLE_AUTOUPDATE=1")
 	}
 	return mergeEnv(env, fixed), nil
 }
@@ -193,7 +202,7 @@ func (r *SDKRuntime) startAgent(ctx context.Context, request Request, source str
 	defer func() { r.mu.Lock(); delete(r.initializing, request.AgentID); close(pending.done); r.mu.Unlock() }()
 	ctx = startup
 	billing := request.Agent.Billing
-	if billing == UnknownBilling || billing == "" {
+	if (billing == UnknownBilling || billing == "") && request.Agent.Provider != OpenCode {
 		billing = Subscription
 	}
 	env, err := r.environment(request.Agent.Provider, billing)
@@ -217,6 +226,18 @@ func (r *SDKRuntime) startAgent(ctx context.Context, request Request, source str
 		return err
 	}
 	n := &nativeAgent{config: copyConfig(request.Agent), tools: endpoint, model: request.Agent.Model}
+	if request.Agent.Provider == OpenCode {
+		env, n.cleanup, err = prepareOpenCode(env, n.config)
+		if err != nil {
+			endpoint.close()
+			return err
+		}
+		defer func() {
+			if err != nil {
+				n.cleanup()
+			}
+		}()
+	}
 	n.capabilities.snapshot, _ = ReviewedCapabilities(request.Agent.Provider)
 	args := n.arguments(env)
 	if source != "" && request.Agent.Provider == Claude {
@@ -241,6 +262,8 @@ func (r *SDKRuntime) startAgent(ctx context.Context, request Request, source str
 		err = n.initializeClaude(startup, source != "")
 	case Antigravity:
 		err = n.initAntigravity(startup, env, billing)
+	case OpenCode:
+		err = n.initOpenCode(startup)
 	}
 	stop()
 	if startup.Err() != nil {
@@ -252,9 +275,9 @@ func (r *SDKRuntime) startAgent(ctx context.Context, request Request, source str
 		return err
 	}
 	n.router.setRoot(n.conversation)
-	if request.Agent.Provider == Codex {
+	if request.Agent.Provider == Codex || request.Agent.Provider == OpenCode {
 		available := true
-		n.observeCapability(FeatureInterrupt, &available, "initialized pinned Codex turn/interrupt and correlated turn/completed contract")
+		n.observeCapability(FeatureInterrupt, &available, "initialized pinned native cancellation and terminal settlement contract")
 	}
 	if source != "" || request.Agent.Provider == Codex {
 		available := true
@@ -352,6 +375,8 @@ func (r *SDKRuntime) Run(ctx context.Context, request Request, emit func(Event))
 		response, err = n.runClaude(runCtx, input, nativeEmit, turnScope)
 	case Antigravity:
 		response, err = n.runAntigravity(runCtx, input.([]map[string]any), nativeEmit, turnScope)
+	case OpenCode:
+		response, err = n.runOpenCode(runCtx, input.([]map[string]any), nativeEmit, turnScope)
 	}
 	// A native result ends the interaction window even while output delivery
 	// drains. Late user handlers cannot answer a later message.
@@ -416,6 +441,9 @@ func (r *SDKRuntime) CloseAgentWithNativeChildren(ctx context.Context, id string
 	}
 	n.tools.close()
 	n.conn.close()
+	if n.cleanup != nil {
+		n.cleanup()
+	}
 	if n.router == nil {
 		return NativeChildSnapshot{}, nil
 	}
@@ -428,6 +456,9 @@ func (r *SDKRuntime) CloseAgentWithNativeChildren(ctx context.Context, id string
 }
 
 func nativeAuthStatus(ctx context.Context, path string, p Provider, env []string, billing BillingMode) error {
+	if p == OpenCode {
+		return openCodeAuthStatus(ctx, path, env)
+	}
 	if p == Antigravity && billing == Subscription {
 		if err := checkKeyringContext(ctx, env); err != nil {
 			return err
@@ -538,7 +569,11 @@ func (r *SDKRuntime) Login(ctx context.Context, p Provider, options LoginOptions
 	if options.Mode != LoginAutomatic && options.Mode != LoginHeadless {
 		return typed(ErrUnsupportedFeature, "unsupported login mode")
 	}
-	env, err := r.environment(p, Subscription)
+	billing := Subscription
+	if p == OpenCode {
+		billing = UnknownBilling
+	}
+	env, err := r.environment(p, billing)
 	if err != nil {
 		return err
 	}
@@ -597,6 +632,11 @@ func (r *SDKRuntime) Login(ctx context.Context, p Provider, options LoginOptions
 		if options.Mode == LoginHeadless {
 			args = append(args, "--no-browser")
 		}
+	case OpenCode:
+		if options.Mode == LoginHeadless {
+			return typed(ErrUnsupportedFeature, "OpenCode headless login requires a preconfigured native integration; run auth login --standalone in the private runtime environment")
+		}
+		args = []string{"auth", "login", "--standalone"}
 	default:
 		return typed(ErrUnsupportedFeature, "unsupported provider")
 	}

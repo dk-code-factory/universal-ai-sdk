@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -76,6 +77,8 @@ func TestContractCaptureRequiresMatchingSuccessfulInitialization(t *testing.T) {
 		{"rpc-error", "antigravity", `{"jsonrpc":"2.0","id":1,"error":{"code":-1,"message":"failed"}}`, false},
 		{"rpc-other-id", "antigravity", `{"jsonrpc":"2.0","id":2,"result":{"protocolVersion":1}}`, false},
 		{"rpc-success", "antigravity", `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}`, true},
+		{"opencode-rpc-success", "opencode", `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}`, true},
+		{"opencode-rpc-error", "opencode", `{"jsonrpc":"2.0","id":1,"error":{"code":-1,"message":"failed"}}`, false},
 		{"control-error", "claude", `{"type":"control_response","response":{"subtype":"error","request_id":"1","error":"failed"}}`, false},
 		{"control-other-id", "claude", `{"type":"control_response","response":{"subtype":"success","request_id":"2","response":{}}}`, false},
 		{"control-success", "claude", `{"type":"control_response","response":{"subtype":"success","request_id":"1","response":{"commands":[]}}}`, true},
@@ -85,11 +88,15 @@ func TestContractCaptureRequiresMatchingSuccessfulInitialization(t *testing.T) {
 
 			script := filepath.Join(t.TempDir(), "candidate.sh")
 			body := "#!/bin/sh\ncase \"$1\" in\n--version|--help) printf 'fixture\\n';;\n*) printf '%s\\n' '" + tc.frame + "';;\nesac\n"
-			if err := os.WriteFile(script, []byte(body), 0700); err != nil {
+			// Keep concurrent forks out of the writable-executable interval.
+			syscall.ForkLock.RLock()
+			err := os.WriteFile(script, []byte(body), 0700)
+			syscall.ForkLock.RUnlock()
+			if err != nil {
 				t.Fatal(err)
 			}
 			dir := filepath.Join(t.TempDir(), "capture")
-			err := captureContract(tc.provider, script, dir)
+			err = captureContract(tc.provider, script, dir)
 			if (err == nil) != tc.success {
 				t.Fatal("incorrect initialization disposition", err)
 			}

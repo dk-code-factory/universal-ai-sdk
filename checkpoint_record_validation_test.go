@@ -102,7 +102,7 @@ func TestCheckpointValidationOwnerEnums(t *testing.T) {
 		r.Genesis.MaxActive, r.Genesis.MaxIntents, r.Genesis.MaxIntentBytes = 1, 1, 100
 		checkpointCheck(t, r, true)
 	}
-	for _, provider := range []Provider{Claude, Codex, Antigravity} {
+	for _, provider := range []Provider{Claude, Codex, Antigravity, OpenCode} {
 		for _, billing := range []BillingMode{API, Subscription, UnknownBilling} {
 			r := checkpointFixture("money")
 			r.Money.Provider = string(provider)

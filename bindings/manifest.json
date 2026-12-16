@@ -99,6 +99,35 @@
           "archiveEntry": "antigravity"
         }
       }
+    },
+    "opencode": {
+      "version": "2.5.1",
+      "executable": "opencode",
+      "versionOutput": "opencode v2.5.1",
+      "protocol": "ACP 1 JSON-RPC NDJSON",
+      "provenance": "official v2.5.1 ACP service, turn and translate contracts; native initialize negotiation",
+      "documentation": "https://opencode.ai/docs/cli/acp/",
+      "releaseMetadata": "https://api.github.com/repos/anomalyco/opencode/releases/tags/v2.5.1",
+      "capabilities": [
+        "ambient-instructions",
+        "http-mcp",
+        "allow-once-permissions",
+        "per-turn-parent-usage",
+        "cumulative-USD-including-children",
+        "settled-cancellation"
+      ],
+      "artifacts": {
+        "linux/amd64": {
+          "url": "https://github.com/anomalyco/opencode/releases/download/v2.5.1/opencode-linux-x64.tar.gz",
+          "digest": "sha256:44fb9fb3de611c98ea42a1f5b5fc016952044f69afafd392b86f867b64291def",
+          "archiveEntry": "opencode"
+        },
+        "linux/arm64": {
+          "url": "https://github.com/anomalyco/opencode/releases/download/v2.5.1/opencode-linux-arm64.tar.gz",
+          "digest": "sha256:6afc1b953127381518082622e338aec53d4f11f4840d99c3123e3b8845f23372",
+          "archiveEntry": "opencode"
+        }
+      }
     }
   }
 }

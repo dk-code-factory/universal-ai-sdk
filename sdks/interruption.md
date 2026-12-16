@@ -40,3 +40,5 @@ Message-context cancellation remains hard cancellation. Collaboration.Close stop
 | Custom Backend | Optional `BackendInterrupter` plus cached `BackendCapabilities`; existing Backend implementations compile unchanged. |
 
 Codex evidence is pinned in [interruption-contract.json](../contracts/codex/0.172.0/interruption-contract.json). Native identifiers, protocol frames and provider diagnostics remain private. Deterministic protocol fixtures cover settlement and failure paths without authenticated model checks.
+
+OpenCode 2.5.1 supports the same shared interruption API using ACP `session/cancel`. A cancel notification alone proves no settlement. The adapter requires the original prompt terminal result, drained updates and Run completion before reuse. Hard cancellation and uncertain settlement make its conversation unusable. See [OpenCode capabilities](opencode.md).
