@@ -76,6 +76,20 @@ func TestCheckpointSupervisorRepairAndOriginalNative(t *testing.T) {
 		}
 		if n := r.Native; n != nil && n.SupervisorRequestID == result.RequestID {
 			journalError(t, checkpointValidateNative(r, snapshot.Records[:i], snapshot.Options.Content, checkpointReadLimits{MaxRecords: 65536}, 128), nil)
+			journalFailIf(t, n.Supervisor == nil, "original supervisor role missing")
+			for _, mode := range []string{"missing-role", "role", "epoch"} {
+				forged, role := *n, *n.Supervisor
+				forged.Supervisor = &role
+				switch mode {
+				case "missing-role":
+					forged.Supervisor = nil
+				case "role":
+					role.AssignmentID = "other-role"
+				case "epoch":
+					role.Epoch++
+				}
+				journalFailIf(t, checkpointSupervisorNative(&forged, snapshot.Records[:i]), "fabricated native role accepted", mode)
+			}
 			if n.Phase == "waited" {
 				natives++
 				journalFailIf(t, n.Outcome == nil || n.Outcome.AccountingTaskID != n.Physical.TaskID || n.Outcome.AccountingRunID == "", "original accounting lost", n)
@@ -94,7 +108,7 @@ func TestCheckpointSupervisorRepairAndOriginalNative(t *testing.T) {
 	journalFailIf(t, strings.Contains(string(raw), "private malformed"), "content-off leaked response")
 }
 func TestCheckpointSupervisorHeldStatusKeepsOriginalRole(t *testing.T) {
-	entered, release := make(chan struct{}), make(chan struct{})
+	entered, release := make(chan struct{}, 1), make(chan struct{})
 	defer close(release)
 	f := supervisorJournalFixture(t, SupervisorOptions{AllowStatusSuggestions: true}, func(o *CollaborationOptions) {
 		o.Work = nil
@@ -423,45 +437,56 @@ func TestCheckpointSupervisorStatusReceiptWorkAndParticipant(t *testing.T) {
 	}
 }
 func TestCheckpointSupervisorProtectedTerminalAfterNormalAppendFailure(t *testing.T) {
-	f := supervisorJournalFixture(t, SupervisorOptions{}, nil)
-	source := f.start(t, "poison")
-	peerPropose(t, source, "proposal", "b")
-	finishPeerSession(source)
-	call := collabReceive(t, f.calls)
-	f.h.mu.Lock()
-	o := f.h.supervisor.byRequest[call.request.Request.ID].checkpoint
-	j := f.h.journal
-	j.mu.Lock()
-	// Fault the ordinary allowance after actual native invocation, preserving its
-	// original physical owner and every already-reserved terminal allowance.
-	reservation := j.reservations[o.reservation]
-	j.snapshot.Reserved = checkpointBudgetSubtract(j.snapshot.Reserved, reservation.Normal)
-	reservation.Normal = checkpointJournalBudget{}
-	j.reservations[o.reservation] = reservation
-	j.mu.Unlock()
-	f.h.mu.Unlock()
-	supervisorSend(call, supervisorReplyFor(call, "reject"))
-	result := collabReceive(t, f.h.SupervisorResults())
-	journalFailIf(t, result.Err == nil || len(result.Turns) != 1, "missing original failure", result)
-	facts := supervisorFacts(t, f.h)
-	last := facts[len(facts)-1]
-	journalFailIf(t, last.Phase != "finished" || !last.Incomplete || !last.SchedulingDone || last.StatusPending, "protected supervisor terminal stranded", last)
-	snapshot, _ := journalRead(t, j)
-	for _, r := range snapshot.Reservations {
-		if r.ID == o.reservation {
-			journalFailIf(t, r.Normal.Entries+r.Terminal.Entries+r.TerminalValidation != 0, "terminal allowance stranded", r)
-		}
+	for _, mode := range []string{"allowance", "long-id", "nul-id"} {
+		t.Run(mode, func(t *testing.T) {
+			f := supervisorJournalFixture(t, SupervisorOptions{}, nil)
+			source := f.start(t, "poison")
+			peerPropose(t, source, "proposal", "b")
+			finishPeerSession(source)
+			call := collabReceive(t, f.calls)
+			reply := supervisorReplyFor(call, "reject")
+			f.h.mu.Lock()
+			o := f.h.supervisor.byRequest[call.request.Request.ID].checkpoint
+			j := f.h.journal
+			if mode == "allowance" {
+				j.mu.Lock()
+				// Fault the ordinary allowance after actual native invocation, preserving its
+				// original physical owner and every already-reserved terminal allowance.
+				reservation := j.reservations[o.reservation]
+				j.snapshot.Reserved = checkpointBudgetSubtract(j.snapshot.Reserved, reservation.Normal)
+				reservation.Normal = checkpointJournalBudget{}
+				j.reservations[o.reservation] = reservation
+				j.mu.Unlock()
+			} else if mode == "long-id" {
+				reply.Decision.ID = strings.Repeat("x", 257)
+			} else {
+				reply.Decision.ID = "invalid\x00id"
+			}
+			f.h.mu.Unlock()
+			supervisorSend(call, reply)
+			result := collabReceive(t, f.h.SupervisorResults())
+			journalFailIf(t, result.Err == nil || len(result.Turns) != 1, "missing original failure", result)
+			facts := supervisorFacts(t, f.h)
+			last := facts[len(facts)-1]
+			journalFailIf(t, last.Phase != "finished" || !last.Incomplete || !last.SchedulingDone || last.StatusPending, "protected supervisor terminal stranded", last)
+			snapshot, _ := journalRead(t, j)
+			for _, r := range snapshot.Reservations {
+				if r.ID == o.reservation {
+					journalFailIf(t, r.Normal.Entries+r.Terminal.Entries+r.TerminalValidation != 0, "terminal allowance stranded", r)
+				}
+			}
+			var waited int
+			for _, r := range snapshot.Records {
+				if n := r.Native; n != nil && n.SupervisorRequestID == result.RequestID && n.Phase == "waited" {
+					waited++
+					journalFailIf(t, !n.Physical.Returned || !n.Physical.Settled || n.Outcome == nil || n.Outcome.TaskID != result.Turns[0].Outcome.Result.TaskID, "original native return lost", n)
+				}
+			}
+			journalFailIf(t, waited != 1, "duplicate native return", waited)
+			_, err := checkpointDecodeDocument(documentJSON(t, nativeDocument(t, f.h)), checkpointReadLimits{})
+			journalError(t, err, ErrCheckpointInvalid)
+			_, err = f.h.CaptureCheckpoint(context.Background())
+			journalError(t, err, ErrCheckpointUnsupported)
+		})
 	}
-	var waited int
-	for _, r := range snapshot.Records {
-		if n := r.Native; n != nil && n.SupervisorRequestID == result.RequestID && n.Phase == "waited" {
-			waited++
-			journalFailIf(t, !n.Physical.Returned || !n.Physical.Settled || n.Outcome == nil || n.Outcome.TaskID != result.Turns[0].Outcome.Result.TaskID, "original native return lost", n)
-		}
-	}
-	journalFailIf(t, waited != 1, "duplicate native return", waited)
-	_, err := checkpointDecodeDocument(documentJSON(t, nativeDocument(t, f.h)), checkpointReadLimits{})
-	journalError(t, err, ErrCheckpointInvalid)
-	_, err = f.h.CaptureCheckpoint(context.Background())
-	journalError(t, err, ErrCheckpointUnsupported)
 }

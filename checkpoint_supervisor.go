@@ -101,7 +101,7 @@ func (h *Collaboration) checkpointSupervisorLocked(r *supervisorRequest, phase s
 	v.StatusPending = r.record.Status != nil && r.record.Status.State == "pending" && r.record.StatusResult == nil
 	v.Attempt, v.NativeIntentID = uint64(r.request.Repair), o.nativeID
 	v.Error = checkpointClassifyError(cause)
-	if r.record.Response != nil {
+	if !o.incomplete && r.record.Response != nil {
 		v.DecisionID, v.DecisionKind = r.decisionID, r.record.Response.Decision.Kind
 	}
 	if r.record.Decision != nil {
@@ -120,7 +120,8 @@ func (h *Collaboration) checkpointSupervisorLocked(r *supervisorRequest, phase s
 		return nil
 	}
 	if err := o.append(v); err != nil {
-		o.incomplete, o.row = true, v
+		// Rejected values must not poison the protected terminal observation.
+		o.incomplete = true
 		h.checkpointFailLocked(err)
 		return err
 	}
@@ -144,7 +145,8 @@ func checkpointSupervisorNative(v *checkpointNativeRecord, records []checkpointJ
 	}
 	s := checkpointSupervisorPrevious(records, v.SupervisorRequestID)
 	p := v.Physical
-	if s == nil || s.SchedulingDone || s.Attempt != v.SupervisorAttempt || s.WorkID != p.WorkID || s.Participant != p.Participant || s.AgentID != p.AgentID || p.AssignmentID != "" || p.Epoch != 0 || v.InitialAssignment || v.DeliveryID != "" {
+	role := v.Supervisor
+	if s == nil || role == nil || role.AssignmentID != s.RoleID || role.Epoch != s.Epoch || s.SchedulingDone || s.Attempt != v.SupervisorAttempt || s.WorkID != p.WorkID || s.Participant != p.Participant || s.AgentID != p.AgentID || p.AssignmentID != "" || p.Epoch != 0 || v.InitialAssignment || v.DeliveryID != "" {
 		return false
 	}
 	for _, r := range records {
