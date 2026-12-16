@@ -200,3 +200,45 @@ func TestCheckpointCapabilityHostRejectionPolicyRevokeAndPermitExpiry(t *testing
 	collabEventually(t, func() bool { return capabilityRow(t, f.h, last.ID).State == "expired" })
 	ownerDocumentValid(t, f.h)
 }
+func TestCheckpointCapabilityCoordinatorReassignmentSharesCut(t *testing.T) {
+	input := make(chan AssignedWork, 1)
+	clock := newCoordinatorClock()
+	f := newPipelineAssignedFixture(t, false, 2, collaborationOptions{Journal: &CheckpointJournalOptions{}, CollaborationOptions: CollaborationOptions{AssignedWork: &AssignedWorkOptions{Work: input, StatusPolicy: rejectWorkPolicy}, Peers: &PeerOptions{}, Coordinator: &CoordinatorOptions{Clock: clock, Decisions: make(chan CoordinatorDecision), ValidateGrants: func(context.Context, CoordinatorRequest, CoordinatorDecision) error { return nil }}, Participants: &ParticipantOptions{SelfUpdates: map[string]RestrictedSelfUpdatePolicy{"a": {Keys: []string{"status"}, MaxUses: 1, MaxValueBytes: 32, MaxLifetime: time.Second}}}}}, pipelineOwnershipOptions)
+	input <- AssignedWork{ID: "reassignment", Goal: "bounded", Assignments: []WorkAssignment{{Participant: "a", Responsibility: "old"}, {Participant: "b", Responsibility: "coordinator source"}}}
+	journalFailIf(t, !collabReceive(t, f.h.AssignedAdmissions()).Admitted, "admission failed")
+	first, second := collabReceive(t, f.sessions), collabReceive(t, f.sessions)
+	a, b := first, second
+	if a.request.Participant != "a" {
+		a, b = b, a
+	}
+	coordinatorFinishOnCleanup(t, a)
+	coordinatorFinishOnCleanup(t, b)
+	_, err := assignedTool(t, a, "coordinate", map[string]any{"action": "state", "key": "permit", "effects": CoordinatorEffects{Metadata: []CoordinatorMetadata{{Participant: "a", Values: map[string]string{"status": "request"}}}}})
+	journalError(t, err, nil)
+	req := collabReceive(t, f.h.CoordinatorRequests())
+	d := coordinatorDecisionFor(req, "permit", "update")
+	d.Effects = CoordinatorEffects{SelfUpdates: []SelfUpdateAuthorization{{Participant: "a", Keys: []string{"status"}, MaxUses: 1, ExpiresAt: clock.Now().Add(time.Second)}}}
+	f.h.coordinatorDecision(d)
+	journalFailIf(t, !coordinatorResultFor(t, f.h, "permit").Applied, "permit rejected")
+	permit := f.h.Snapshot().ParticipantPolicy.SelfUpdates[0]
+	_, err = assignedTool(t, b, "coordinate", map[string]any{"action": "state", "key": "retire", "effects": CoordinatorEffects{Metadata: []CoordinatorMetadata{{Participant: "b", Values: map[string]string{"status": "reassign"}}}}})
+	journalError(t, err, nil)
+	req = collabReceive(t, f.h.CoordinatorRequests())
+	d = coordinatorDecisionFor(req, "retire", "update")
+	d.Effects = CoordinatorEffects{Ownership: []WorkOwnershipChange{ownershipChange(findOwnershipWork(t, f.h, "reassignment"), "reassign", "supervisor")}}
+	f.h.coordinatorDecision(d)
+	result := coordinatorResultFor(t, f.h, "retire")
+	journalFailIf(t, !result.Applied, result)
+	journalFailIf(t, capabilityRow(t, f.h, permit.ID).State != "reassigned", "retirement missing")
+	state, _, _ := runtimeJournalState(t, f.h)
+	found := false
+	for _, record := range state.Records {
+		for _, change := range record.Changes {
+			if change.After.Grant != nil && change.After.Grant.ID == permit.ID && change.After.Grant.State == "reassigned" {
+				found = record.CapabilityDecisionID == d.ID && record.Terminal
+			}
+		}
+	}
+	journalFailIf(t, !found, "retirement escaped prepared coordinator cut")
+	ownerDocumentValid(t, f.h)
+}

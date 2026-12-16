@@ -5,6 +5,7 @@ import (
 	"maps"
 	"slices"
 	"sort"
+	"strings"
 )
 
 // Capability rows retain original SDK identity and owner epochs, never callable
@@ -120,7 +121,7 @@ func (h *Collaboration) checkpointCapabilityRowLocked(row checkpointStateRecord,
 		}
 		future.Version = ^uint64(0)
 		position := checkpointPosition{^uint64(0), ^uint64(0), ^uint64(0)}
-		probe := checkpointJournalRecord{ID: newID(), TransactionID: newID(), ReservationID: "reservation-18446744073709551615", CapabilityDecisionID: owners.decisionID, Owner: "collaboration", Kind: "capability", Mutation: "logical", Disposition: "applied", Terminal: true, Before: position, After: position, Sequence: ^uint64(0), Changes: []checkpointJournalChange{{Before: &future, After: &future}}, Error: checkpointSafeError{Category: "none"}}
+		probe := checkpointJournalRecord{ID: newID(), TransactionID: newID(), ReservationID: "reservation-18446744073709551615", CapabilityDecisionID: strings.Repeat("x", 256), Owner: "collaboration", Kind: "capability", Mutation: "logical", Disposition: "applied", Terminal: true, Before: position, After: position, Sequence: ^uint64(0), Changes: []checkpointJournalChange{{Before: &future, After: &future}}, Error: checkpointSafeError{Category: "none"}}
 		if _, err := checkpointCopyData(probe, h.journal.snapshot.Options.MaxRecordBytes); err != nil {
 			return err
 		}
@@ -198,7 +199,10 @@ func (h *Collaboration) checkpointMetadataLocked(alias string, values map[string
 func (h *Collaboration) checkpointGroupLocked(name string, aliases []string, revision uint64) error {
 	return h.checkpointCapabilityRowLocked(checkpointStateRecord{Kind: "group", ID: name, Group: &checkpointGroupRecord{Name: name, Participants: slices.Clone(aliases), Revision: revision}}, false, false)
 }
-func (h *Collaboration) checkpointCoordinatorCapabilitiesLocked(r *coordinatorRecord, d CoordinatorDecision, metadata map[string]map[string]string, groups map[string][]string, grantMaps map[string]map[string]bool, newLeases map[string]*collaborationLease, plan participantCommitPlan, prepare ...func(*Collaboration) error) error {
+func (h *Collaboration) checkpointCoordinatorCapabilitiesLocked(r *coordinatorRecord, d CoordinatorDecision, metadata map[string]map[string]string, groups map[string][]string, grantMaps map[string]map[string]bool, newLeases map[string]*collaborationLease, plan participantCommitPlan, workPlan *workEffectsPlan, prepare ...func(*Collaboration) error) error {
+	if len(prepare) == 0 && len(d.Effects.Metadata)+len(d.Effects.Groups)+len(d.Effects.Grants)+len(d.Effects.Membership)+len(d.Effects.Patches)+len(d.Effects.Access)+len(d.Effects.SelfUpdates)+len(workPlan.changes) == 0 && r.selfPermit == nil {
+		return nil
+	}
 	return h.checkpointCapabilityBatchLocked(func(s *Collaboration) error {
 		s.checkpointOwners.decisionID = d.ID
 		defer func() { s.checkpointOwners.decisionID = "" }()
@@ -258,6 +262,24 @@ func (h *Collaboration) checkpointCoordinatorCapabilitiesLocked(r *coordinatorRe
 			}
 			if err := s.checkpointCapabilityRowLocked(checkpointOperation(name, lease, epoch, grantMaps[name], "active"), false, false); err != nil {
 				return err
+			}
+		}
+		for _, change := range workPlan.changes {
+			if change.input.Kind == "continue" || change.old.lease == nil {
+				continue
+			}
+			ids := []string{}
+			for id, owner := range s.checkpointOwners.capabilities {
+				v := owner.row.Grant
+				if v != nil && v.Kind != "operation" && v.State == "active" && v.WorkID == change.work.row.WorkID && v.AgentID == change.old.lease.agent.c.id && v.LeaseRevision == change.old.lease.revision {
+					ids = append(ids, id)
+				}
+			}
+			sort.Strings(ids)
+			for _, id := range ids {
+				if err := s.checkpointEndCapabilityLocked(id, "reassigned"); err != nil {
+					return err
+				}
 			}
 		}
 		if p := h.participantPolicyLocked(); p != nil {

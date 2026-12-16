@@ -86,16 +86,16 @@ func (h *Collaboration) checkpointAttachLocked(alias, role string, lease *collab
 		v.Operations = append([]string(nil), c.collaborationTools.catalog.order...)
 	}
 	row := checkpointStateRecord{Kind: "participant", ID: c.id, Participant: &v}
-	if err := h.checkpointLifetimeFits(row); err != nil {
+	rows := []checkpointStateRecord{row}
+	if c.collaborationTools != nil {
+		rows = append(rows, checkpointOperation(alias, lease, grant, c.collaborationTools.grants, "active"))
+	}
+	if err := h.checkpointLifetimeFits(row, rows[1:]...); err != nil {
 		return err
 	}
 	id, err := h.checkpointReserve("membership", 1, 1, 2)
 	if err != nil {
 		return err
-	}
-	rows := []checkpointStateRecord{row}
-	if c.collaborationTools != nil {
-		rows = append(rows, checkpointOperation(alias, lease, grant, c.collaborationTools.grants, "active"))
 	}
 	err = h.checkpointCommitLocked(id, "membership", false, true, rows...)
 	if err != nil {
@@ -162,7 +162,7 @@ func (h *Collaboration) checkpointMembershipBatchLocked(effects []CoordinatorMem
 
 // Admission must fit a complete later before/after update, including the
 // longest bounded error fields and counter encodings, not just its first row.
-func (h *Collaboration) checkpointLifetimeFits(row checkpointStateRecord) error {
+func (h *Collaboration) checkpointLifetimeFits(row checkpointStateRecord, additional ...checkpointStateRecord) error {
 	if row.Work != nil {
 		v := *row.Work
 		v.OwnerRevision, v.ActivationSequence, v.TerminalRevision = ^uint64(0), ^uint64(0), ^uint64(0)
@@ -171,13 +171,21 @@ func (h *Collaboration) checkpointLifetimeFits(row checkpointStateRecord) error 
 		row.Work = &v
 	} else {
 		v := *row.Participant
-		v.MembershipRevision, v.Current, v.Retired = ^uint64(0), false, false
+		v.MembershipRevision, v.GrantRevision, v.Current, v.Retired = ^uint64(0), ^uint64(0), false, false
 		row.Participant = &v
 	}
 	row.Version = ^uint64(0)
 	position := checkpointPosition{^uint64(0), ^uint64(0), ^uint64(0)}
 	id := newID()
 	r := checkpointJournalRecord{ID: id, TransactionID: id, ReservationID: "reservation-18446744073709551615", Owner: "collaboration", Kind: "membership", Mutation: "logical", Disposition: "applied", Before: position, After: position, Sequence: ^uint64(0), Changes: []checkpointJournalChange{{Before: &row, After: &row}}, Error: checkpointSafeError{Category: "none"}}
+	for _, other := range additional {
+		other.Version = ^uint64(0)
+		v := *other.Grant
+		v.GrantRevision = ^uint64(0)
+		v.State = "revoked"
+		other.Grant = &v
+		r.Changes = append(r.Changes, checkpointJournalChange{Before: &other, After: &other})
+	}
 	limit := h.journal.snapshot.Options.MaxRecordBytes
 	if _, err := checkpointCopyData(r, limit); err != nil {
 		return err
