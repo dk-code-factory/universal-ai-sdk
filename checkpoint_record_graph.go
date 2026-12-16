@@ -432,6 +432,17 @@ func checkpointValidateRecordCutHistory(rows []checkpointStateRecord, content ch
 		return err
 	}
 	x.history = history
+	// Only prior validated rows enter this map. Retaining their exact task
+	// binding allows later effects/fences to cite old epochs after reassignment.
+	for _, prior := range history {
+		if a := prior.Assignment; a != nil && a.TaskID != "" {
+			binding := checkpointTaskBinding{a.WorkID, checkpointRecipient{a.Participant, a.AgentID, a.AssignmentID, a.Epoch}}
+			if old, known := x.tasks[a.TaskID]; known && old != binding {
+				return checkpointFailure(errCheckpointInvalid, "graph_task_identity", nil)
+			}
+			x.tasks[a.TaskID] = binding
+		}
+	}
 	for _, r := range x.records {
 		old, known := history[checkpointReference{r.Kind, r.ID, r.Version}]
 		x.historical = known && reflect.DeepEqual(old, r)

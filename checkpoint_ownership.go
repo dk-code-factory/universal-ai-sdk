@@ -11,10 +11,10 @@ import (
 // A fence's protected reservation belongs to physical settlement, not disposition.
 func (h *Collaboration) checkpointOwnershipReserve(kind string, physical uint64) (string, error) {
 	b := h.journal.snapshot.Options.MaxRecordBytes
-	v := checkpointJournalBudget{Entries: 1, Bytes: b, History: 1, Physical: physical}
+	v := checkpointJournalBudget{Entries: 1, Bytes: b, History: 2, Physical: physical}
 	return h.journal.reserve(kind, v, v)
 }
-func (h *Collaboration) checkpointOwnershipFits(row checkpointStateRecord) error {
+func (h *Collaboration) checkpointOwnershipFits(row checkpointStateRecord, additional ...checkpointStateRecord) error {
 	row.Version = ^uint64(0)
 	if row.Fence != nil {
 		v := *row.Fence
@@ -23,7 +23,17 @@ func (h *Collaboration) checkpointOwnershipFits(row checkpointStateRecord) error
 	}
 	pos := checkpointPosition{^uint64(0), ^uint64(0), ^uint64(0)}
 	id := newID()
-	r := checkpointJournalRecord{ID: id, TransactionID: id, ReservationID: "reservation-18446744073709551615", Owner: "collaboration", Kind: "ownership", Mutation: "physical", Disposition: "observed", Terminal: true, Before: pos, After: pos, Sequence: ^uint64(0), Changes: []checkpointJournalChange{{Before: &row, After: &row}}, Error: checkpointSafeError{Category: "none"}}
+	r := checkpointJournalRecord{ID: id, TransactionID: id, ReservationID: "reservation-18446744073709551615", Owner: "collaboration", CapabilityDecisionID: strings.Repeat("x", 256), Kind: "ownership_fence", Mutation: "physical", Disposition: "observed", Terminal: true, Before: pos, After: pos, Sequence: ^uint64(0), Changes: []checkpointJournalChange{{Before: &row, After: &row}}, Error: checkpointSafeError{Category: "none"}}
+	for _, other := range additional {
+		other.Version = ^uint64(0)
+		copy := other
+		if copy.Assignment != nil {
+			a := *copy.Assignment
+			a.TaskID = strings.Repeat("x", 256)
+			copy.Assignment = &a
+		}
+		r.Changes = append(r.Changes, checkpointJournalChange{Before: &copy, After: &copy})
+	}
 	limit := h.journal.snapshot.Options.MaxRecordBytes
 	if _, err := checkpointCopyData(r, limit); err != nil {
 		return err
@@ -43,14 +53,19 @@ func (h *Collaboration) checkpointEffectStartLocked(e *ownershipEffect) error {
 	row := checkpointStateRecord{Kind: "effect", ID: e.row.ID, Effect: &v}
 	future := v
 	future.State, future.Settled = "not_started", true
-	if err := h.checkpointOwnershipFits(checkpointStateRecord{Kind: "effect", ID: row.ID, Effect: &future}); err != nil {
+	assignment, err := h.checkpointPipelineAssignment(e.work, e.assignment, e.assignment.retired)
+	if err != nil {
+		return err
+	}
+	assignment.Assignment.TaskID = e.row.TaskID
+	if err := h.checkpointOwnershipFits(checkpointStateRecord{Kind: "effect", ID: row.ID, Effect: &future}, assignment); err != nil {
 		return err
 	}
 	id, err := h.checkpointOwnershipReserve("wrapped_effect", 1)
 	if err != nil {
 		return err
 	}
-	if err = h.checkpointCommitLocked(id, "wrapped_effect", false, true, row); err != nil {
+	if err = h.checkpointOwnershipCommitLocked(id, "wrapped_effect", false, true, assignment, row); err != nil {
 		_ = h.journal.cancel(id)
 		return err
 	}
@@ -64,13 +79,18 @@ func (h *Collaboration) checkpointEffectReturnLocked(e *ownershipEffect) {
 	v := checkpointProjectEffect(e.row)
 	v.OwnershipRevision = e.checkpoint.row.Effect.OwnershipRevision
 	row := checkpointStateRecord{Kind: "effect", ID: e.row.ID, Effect: &v}
-	if err := h.checkpointCommitLocked(e.checkpoint.reservation, "wrapped_effect", true, false, row); err != nil {
+	if err := h.checkpointOwnershipCommitLocked(e.checkpoint.reservation, "wrapped_effect", true, false, row); err != nil {
 		h.checkpointFailLocked(err)
 		return
 	}
 	e.checkpoint.row = row
 }
 func (h *Collaboration) checkpointFenceWriteLocked(f *ownershipFence, row WorkExecutionFence, revision uint64, installs *[]func()) error {
+	limit := h.journal.snapshot.Options.MaxRecordBytes
+	count := uint64(len(row.TaskIDs)) + uint64(len(f.assignment.intents)) + uint64(len(row.EffectIDs))
+	if count > limit/256 {
+		return checkpointFailure(errCheckpointLimit, "fence_return_tasks", nil)
+	}
 	v, err := checkpointProjectFence(h.journal.snapshot.Options.Content, row)
 	if err != nil {
 		return err
@@ -88,7 +108,14 @@ func (h *Collaboration) checkpointFenceWriteLocked(f *ownershipFence, row WorkEx
 	for range f.assignment.intents {
 		future.TaskIDs = append(future.TaskIDs, strings.Repeat("x", 256))
 	}
-	if err := h.checkpointOwnershipFits(checkpointStateRecord{Kind: "fence", ID: row.ID, Fence: &future}); err != nil {
+	assignment, err := h.checkpointPipelineAssignment(f.work, f.assignment, true)
+	if err != nil {
+		return err
+	}
+	if len(v.TaskIDs) > 0 {
+		assignment.Assignment.TaskID = v.TaskIDs[len(v.TaskIDs)-1]
+	}
+	if err := h.checkpointOwnershipFits(checkpointStateRecord{Kind: "fence", ID: row.ID, Fence: &future}, assignment); err != nil {
 		return err
 	}
 	var o checkpointStateOwner
@@ -108,7 +135,7 @@ func (h *Collaboration) checkpointFenceWriteLocked(f *ownershipFence, row WorkEx
 			terminal = true
 		}
 	}
-	if err = h.checkpointCommitLocked(o.reservation, "ownership_fence", terminal, claim || o.reservation != f.checkpoint.reservation, next); err != nil {
+	if err = h.checkpointOwnershipCommitLocked(o.reservation, "ownership_fence", terminal, claim || o.reservation != f.checkpoint.reservation, assignment, next); err != nil {
 		if claim || f.checkpoint != nil && o.reservation != f.checkpoint.reservation {
 			_ = h.journal.cancel(o.reservation)
 		}
@@ -236,4 +263,39 @@ func (h *Collaboration) checkpointReplacementFencesLocked(fences []*ownershipFen
 		}
 	}
 	return err
+}
+
+// New ownership rows must cite prior accepted native evidence, even when a
+// simultaneously projected assignment contains that task ID. A row cannot
+// certify its own unknown task or rebind an old task to a current alias.
+func checkpointOwnershipGraph(r checkpointJournalRecord, previous []checkpointJournalRecord) bool {
+	for _, c := range r.Changes {
+		if v := c.After.Effect; v != nil && v.OwnershipRevision != 0 {
+			if r.Kind != "wrapped_effect" || r.Owner != "collaboration" || r.Mutation != "physical" {
+				return false
+			}
+			if !checkpointDeliveryTask(previous, v.TaskID, checkpointTaskBinding{v.WorkID, checkpointRecipient{v.Participant, v.AgentID, v.AssignmentID, v.Epoch}}) {
+				return false
+			}
+		}
+		if v := c.After.Fence; v != nil && v.OwnershipRevision != 0 {
+			if r.Kind != "ownership_fence" || r.Owner != "collaboration" || r.Mutation != "mixed" {
+				return false
+			}
+			for _, task := range v.TaskIDs {
+				if !checkpointDeliveryTask(previous, task, checkpointTaskBinding{v.WorkID, checkpointRecipient{v.Participant, v.AgentID, v.AssignmentID, v.Epoch}}) {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
+func (h *Collaboration) checkpointOwnershipCommitLocked(id, kind string, terminal, claim bool, rows ...checkpointStateRecord) error {
+	mutation := "mixed"
+	if kind == "wrapped_effect" {
+		mutation = "physical"
+	}
+	return h.checkpointRowsLocked(id, checkpointJournalRecord{CapabilityDecisionID: h.checkpointOwners.decisionID, Owner: "collaboration", Kind: kind, Mutation: mutation, Disposition: "observed", Terminal: terminal, Error: checkpointSafeError{Category: "none"}}, claim, rows...)
 }

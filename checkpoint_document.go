@@ -211,7 +211,7 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 		if !checkpointOptionalLabel(r.CapabilityDecisionID) || !checkpointRecordLabel(r.ID) || !checkpointRecordLabel(r.TransactionID) || !checkpointRecordLabel(r.ReservationID) || !checkpointRecordLabel(r.Owner) || !checkpointRecordLabel(r.Kind) || !checkpointOptionalLabel(r.RequestID) || !checkpointOptionalLabel(r.RootID) || !checkpointOptionalLabel(r.ParentID) || !r.Error.valid() || !checkpointOneOf(r.Disposition, "applied", "rejected", "stale", "conflict", "observed") || ids[r.ID] || transactions[r.TransactionID] || finished[r.ReservationID] || r.Mutation == "audit" && len(r.Changes) != 0 {
 			return checkpointFailure(errCheckpointInvalid, "document_journal_record", nil)
 		}
-		if r.Native != nil || r.Callback != nil || r.Coordinator != nil || r.StatusPolicy != nil || r.PeerDecision != nil || r.DeliveryEvent != nil || r.Supervisor != nil {
+		if r.Native != nil || r.Callback != nil || r.Coordinator != nil || r.StatusPolicy != nil || r.PeerDecision != nil || r.DeliveryEvent != nil || r.Supervisor != nil || r.Kind == "wrapped_effect" || r.Kind == "ownership_fence" {
 			if err := charge(historyBytes); err != nil {
 				return err
 			}
@@ -385,6 +385,9 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 		result, err := checkpointJournalApply(rows, r.Changes, options.MaxRecordHistory)
 		if err != nil {
 			return err
+		}
+		if !checkpointOwnershipGraph(r, d.Journal.Records[:recordIndex]) {
+			return checkpointFailure(errCheckpointInvalid, "ownership_native_identity", nil)
 		}
 		if !checkpointStatusGraph(r.StatusPolicy, result, d.Journal.Records[:recordIndex]) {
 			return checkpointFailure(errCheckpointInvalid, "status_identity", nil)

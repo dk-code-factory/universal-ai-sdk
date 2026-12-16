@@ -327,6 +327,9 @@ func (j *checkpointJournal) stage(id string, record checkpointJournalRecord) (*c
 	if err != nil {
 		return nil, err
 	}
+	if !checkpointOwnershipGraph(record, previous) {
+		return nil, checkpointFailure(errCheckpointInvalid, "ownership_native_identity", nil)
+	}
 	if !checkpointSupervisorGraph(record.Supervisor, x) {
 		return nil, checkpointFailure(errCheckpointInvalid, "supervisor_identity", nil)
 	}
@@ -404,7 +407,7 @@ func (j *checkpointJournal) stage(id string, record checkpointJournalRecord) (*c
 		cost.Physical++
 	}
 	validation := cost.Bytes + x.validationBytes
-	if record.Native != nil || record.Callback != nil || record.Coordinator != nil || record.StatusPolicy != nil || record.PeerDecision != nil || record.DeliveryEvent != nil || record.Supervisor != nil {
+	if record.Native != nil || record.Callback != nil || record.Coordinator != nil || record.StatusPolicy != nil || record.PeerDecision != nil || record.DeliveryEvent != nil || record.Supervisor != nil || record.Kind == "wrapped_effect" || record.Kind == "ownership_fence" {
 		validation += historyBytes
 	}
 	for _, row := range result {

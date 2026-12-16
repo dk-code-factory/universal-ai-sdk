@@ -127,7 +127,13 @@ func TestCheckpointOwnershipHeldEffectAndHostDisposition(t *testing.T) {
 			checkpointEffectGrant(t, f, old)
 			returned := make(chan error, 1)
 			go func() { _, err := checkpointEffectCall(old); returned <- err }()
-			waitOwnershipSignal(t, entered)
+			select {
+			case <-entered:
+			case err := <-returned:
+				t.Fatal("effect admission", err, f.h.Err())
+			case <-time.After(3 * time.Second):
+				t.Fatal("effect entry timeout")
+			}
 			_, _, effect := checkpointEffectRows(t, f.h)
 			if effect.Settled || effect.State != "started" || effect.TaskID != old.request.TaskID || effect.OwnershipRevision == 0 {
 				t.Fatal(effect)
@@ -169,7 +175,11 @@ func TestCheckpointOwnershipHeldEffectAndHostDisposition(t *testing.T) {
 			reconciled := fence
 			// Logical work terminal does not fabricate old physical return.
 			f.control <- CollaborationControl{CancelWorkID: "effect"}
-			collabReceive(t, f.h.AssignedOutcomes())
+			collabEventually(t, func() bool { return findOwnershipWork(t, f.h, "effect").Status == WorkCancelled })
+			_, semanticFence, semanticEffect := checkpointEffectRows(t, f.h)
+			if semanticFence.PhysicalSettled || semanticEffect.Settled {
+				t.Fatal("semantic terminal invented physical return")
+			}
 			once.Do(func() { close(release) })
 			if err := collabReceive(t, returned); err == nil {
 				t.Fatal("lost external uncertainty")
@@ -181,6 +191,7 @@ func TestCheckpointOwnershipHeldEffectAndHostDisposition(t *testing.T) {
 			// Even after cancellation the actual old native request is still held.
 			close(old.finish)
 			collabEventually(t, func() bool { _, v, _ := checkpointEffectRows(t, f.h); return v.PhysicalSettled })
+			collabReceive(t, f.h.AssignedOutcomes())
 			_, fence, effect = checkpointEffectRows(t, f.h)
 			if fence.OwnerRevision != reconciled.OwnerRevision || fence.OwnershipRevision != reconciled.OwnershipRevision || fence.Outcome != "completed" || calls.Load() != 1 {
 				t.Fatal(fence, calls.Load())
@@ -216,7 +227,13 @@ func TestCheckpointOwnershipProtectedEffectReturn(t *testing.T) {
 	checkpointEffectGrant(t, f, s)
 	done := make(chan error, 1)
 	go func() { _, err := checkpointEffectCall(s); done <- err }()
-	waitOwnershipSignal(t, entered)
+	select {
+	case <-entered:
+	case err := <-done:
+		t.Fatal("effect admission", err, f.h.Err())
+	case <-time.After(3 * time.Second):
+		t.Fatal("effect entry timeout")
+	}
 	// Reserve the remaining normal headroom after the physical owner is admitted.
 	f.h.mu.Lock()
 	j := f.h.journal
