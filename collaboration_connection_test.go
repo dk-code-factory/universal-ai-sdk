@@ -513,6 +513,9 @@ func runConnectionSupervisorRecipe(t *testing.T, ownership, accept bool) {
 	collabEventually(t, func() bool {
 		return f.h.Snapshot().Limits.InFlight == 0 && f.h.Snapshot().Delivery.OutstandingIntents == 0
 	})
+	if ownership && accept {
+		collabDone(t, f.h.Done())
+	}
 	snapshot := f.h.Snapshot()
 	expectedStatus := WorkPending
 	if ownership && accept {

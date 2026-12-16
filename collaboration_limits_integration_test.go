@@ -576,7 +576,9 @@ func TestExecutionLimitsReminderResetRetainsPhysicalAttempt(t *testing.T) {
 			collabReceive(t, f.h.WorkStatusResults())
 			limitAwait(t, f.h, func(s CollaborationSnapshot) bool { return s.Limits.Reserved == 0 && s.Limits.Accepted == 1 })
 			finishPeerSession(original)
-			limitAwait(t, f.h, func(s CollaborationSnapshot) bool { return s.Limits.InFlight == 0 })
+			limitAwait(t, f.h, func(s CollaborationSnapshot) bool {
+				return s.Limits.InFlight == 0 && s.AssignedWork[0].Assignments[0].Outcome != nil
+			})
 			tick(100 * time.Millisecond)
 			ping := collabReceive(t, f.sessions)
 			limitAwait(t, f.h, func(s CollaborationSnapshot) bool { return s.Limits.Accepted == 2 })
