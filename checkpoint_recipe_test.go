@@ -21,11 +21,12 @@ func TestCheckpointRecipesDecodeAllocationBudget(t *testing.T) {
 		return `{"policy":{"configuration":{"recipes":{"pipeline":{"stages":[` + strings.Repeat("{},", n-1) + `{}]}}}}}`
 	}
 	row := makeRow(100)
+	boundedRow := makeRow(4096 / int(reflect.TypeOf(checkpointRecipeStage{}).Size()))
 	for _, payload := range []string{
 		`{"records":[` + row + `]}`,
 		`{"journal":{"records":[{"changes":[{"before":` + row + `}]}]}}`,
 		`{"journal":{"records":[{"changes":[{"after":` + row + `}]}]}}`,
-		`{"records":[` + makeRow(6) + `],"journal":{"records":[{"changes":[{"before":` + makeRow(6) + `}]}]}}`,
+		`{"records":[` + boundedRow + `],"journal":{"records":[{"changes":[{"before":` + boundedRow + `}]}]}}`,
 	} {
 		e := candidate.envelope
 		e.Payload, e.Header.Records = json.RawMessage(payload), 1
