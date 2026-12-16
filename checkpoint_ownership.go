@@ -48,6 +48,9 @@ func (h *Collaboration) checkpointEffectStartLocked(e *ownershipEffect) error {
 	if h.journal == nil {
 		return nil
 	}
+	if h.checkpointOwners.failed {
+		return h.err
+	}
 	v := checkpointProjectEffect(e.row)
 	v.OwnershipRevision = h.ownership.revision
 	row := checkpointStateRecord{Kind: "effect", ID: e.row.ID, Effect: &v}
@@ -270,16 +273,16 @@ func (h *Collaboration) checkpointReplacementFencesLocked(fences []*ownershipFen
 // certify its own unknown task or rebind an old task to a current alias.
 func checkpointOwnershipGraph(r checkpointJournalRecord, previous []checkpointJournalRecord) bool {
 	for _, c := range r.Changes {
-		if v := c.After.Effect; v != nil && v.OwnershipRevision != 0 {
-			if r.Kind != "wrapped_effect" || r.Owner != "collaboration" || r.Mutation != "physical" {
+		if v := c.After.Effect; v != nil && (v.OwnershipRevision != 0 || r.Kind == "wrapped_effect") {
+			if v.OwnershipRevision == 0 || r.Kind != "wrapped_effect" || r.Owner != "collaboration" || r.Mutation != "physical" {
 				return false
 			}
 			if !checkpointDeliveryTask(previous, v.TaskID, checkpointTaskBinding{v.WorkID, checkpointRecipient{v.Participant, v.AgentID, v.AssignmentID, v.Epoch}}) {
 				return false
 			}
 		}
-		if v := c.After.Fence; v != nil && v.OwnershipRevision != 0 {
-			if r.Kind != "ownership_fence" || r.Owner != "collaboration" || r.Mutation != "mixed" {
+		if v := c.After.Fence; v != nil && (v.OwnershipRevision != 0 || r.Kind == "ownership_fence") {
+			if v.OwnershipRevision == 0 || v.OwnerRevision == 0 || r.Kind != "ownership_fence" || r.Owner != "collaboration" || r.Mutation != "mixed" {
 				return false
 			}
 			for _, task := range v.TaskIDs {

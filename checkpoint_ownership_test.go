@@ -13,11 +13,14 @@ import (
 	"time"
 )
 
-func checkpointEffectFixture(t *testing.T, callback func(context.Context) (string, error)) *assignedFixture {
+func checkpointEffectFixture(t *testing.T, callback func(context.Context) (string, error), content ...CheckpointContentPolicy) *assignedFixture {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	f := &assignedFixture{input: make(chan AssignedWork, 8), control: make(chan CollaborationControl, 8), sessions: make(chan collaborationToolSession, 16), cancel: cancel}
 	opts := collaborationOptions{Journal: &CheckpointJournalOptions{}, CollaborationOptions: CollaborationOptions{AssignedWork: &AssignedWorkOptions{Work: f.input, StatusPolicy: rejectWorkPolicy}, Control: f.control, EventCapacity: 1024, WorkTimeout: 12 * time.Second, Peers: &PeerOptions{}, Coordinator: &CoordinatorOptions{Clock: newCoordinatorClock(), ValidateGrants: func(context.Context, CoordinatorRequest, CoordinatorDecision) error { return nil }}, Participants: &ParticipantOptions{}}}
+	if len(content) > 0 {
+		opts.Journal.Content.Policy = content[0]
+	}
 	ownershipOptions(&opts.CollaborationOptions)
 	var err error
 	f.h, err = newCollaboration(ctx, opts)
@@ -113,12 +116,16 @@ func TestCheckpointOwnershipHeldEffectAndHostDisposition(t *testing.T) {
 			entered, release := make(chan struct{}), make(chan struct{})
 			var once sync.Once
 			var calls atomic.Int32
+			var policy []CheckpointContentPolicy
+			if coordinator {
+				policy = append(policy, CheckpointContentPolicy{Categories: []string{"work_messages"}})
+			}
 			f := checkpointEffectFixture(t, func(context.Context) (string, error) {
 				calls.Add(1)
 				close(entered)
 				<-release
 				return "unresolved", errors.New("private external sentinel")
-			})
+			}, policy...)
 			t.Cleanup(func() { once.Do(func() { close(release) }) })
 			admitOwnershipWork(t, f, ownershipWork("effect", "a"))
 			old := collabReceive(t, f.sessions)
@@ -189,21 +196,61 @@ func TestCheckpointOwnershipHeldEffectAndHostDisposition(t *testing.T) {
 				t.Fatal(fence, effect)
 			}
 			// Even after cancellation the actual old native request is still held.
+			var restore func()
+			if !coordinator {
+				restore = checkpointOwnershipFreezeEntries(f.h)
+				t.Cleanup(restore)
+			}
 			close(old.finish)
 			collabEventually(t, func() bool { _, v, _ := checkpointEffectRows(t, f.h); return v.PhysicalSettled })
 			collabReceive(t, f.h.AssignedOutcomes())
+			if restore != nil {
+				restore()
+			}
 			_, fence, effect = checkpointEffectRows(t, f.h)
 			if fence.OwnerRevision != reconciled.OwnerRevision || fence.OwnershipRevision != reconciled.OwnershipRevision || fence.Outcome != "completed" || calls.Load() != 1 {
 				t.Fatal(fence, calls.Load())
 			}
 			raw, _ := json.Marshal(nativeDocument(t, f.h))
 			for _, secret := range []string{"private-idempotency-sentinel", "private external sentinel", "private native output", "private host reason"} {
+				if coordinator && secret == "private host reason" {
+					if fence.Reason.Text == nil || *fence.Reason.Text != secret {
+						t.Fatal("explicit reason policy lost")
+					}
+					continue
+				}
 				if bytes.Contains(raw, []byte(secret)) {
 					t.Fatal("content-off leak", secret)
 				}
 			}
 			if _, err := f.h.CaptureCheckpoint(context.Background()); !errors.Is(err, ErrCheckpointUnsupported) {
 				t.Fatal(err)
+			}
+			state, _, _ := runtimeJournalState(t, f.h)
+			for i, r := range state.Records {
+				if r.Kind == "wrapped_effect" && !r.Terminal {
+					altered, _ := checkpointCopyData(r, 1<<20)
+					for _, c := range altered.Changes {
+						if c.After.Effect != nil {
+							c.After.Effect.TaskID = "unknown-task"
+						}
+						if c.After.Assignment != nil {
+							c.After.Assignment.TaskID = "unknown-task"
+						}
+					}
+					if checkpointOwnershipGraph(altered, state.Records[:i]) {
+						t.Fatal("self-certified unknown effect task")
+					}
+					altered, _ = checkpointCopyData(r, 1<<20)
+					for _, c := range altered.Changes {
+						if c.After.Effect != nil {
+							c.After.Effect.OwnershipRevision = 0
+						}
+					}
+					if checkpointOwnershipGraph(altered, state.Records[:i]) {
+						t.Fatal("lost original ownership revision")
+					}
+				}
 			}
 			checkpointPipelineDocument(t, f.h)
 			f.control <- CollaborationControl{CancelWorkID: "control"}
@@ -326,5 +373,116 @@ func TestCheckpointOwnershipHistoryGuards(t *testing.T) {
 	bad.Effect.State = "completed"
 	if checkpointTerminalCompatible(next, bad) || reflect.DeepEqual(next, bad) {
 		t.Fatal("settled unresolved evidence changed")
+	}
+}
+
+func checkpointOwnershipFreezeEntries(h *Collaboration) func() {
+	h.mu.Lock()
+	j := h.journal
+	j.mu.Lock()
+	limit := j.snapshot.Options.MaxEntries
+	j.snapshot.Options.MaxEntries = j.snapshot.Used.Entries + j.snapshot.Reserved.Entries
+	j.mu.Unlock()
+	h.mu.Unlock()
+	return func() { h.mu.Lock(); j.mu.Lock(); j.snapshot.Options.MaxEntries = limit; j.mu.Unlock(); h.mu.Unlock() }
+}
+func TestCheckpointOwnershipLateQueuedTaskAndRejectedCut(t *testing.T) {
+	f := checkpointEffectFixture(t, func(context.Context) (string, error) { return "completed", nil })
+	admitOwnershipWork(t, f, ownershipWork("occupier", "a"))
+	first := collabReceive(t, f.sessions)
+	admitOwnershipWork(t, f, ownershipWork("late-task", "a"))
+	var request *collaborationIntentRequest
+	collabEventually(t, func() bool {
+		f.h.mu.Lock()
+		defer f.h.mu.Unlock()
+		w := f.h.byID["late-task"]
+		request = w.assigned.assignments[0].initial
+		return request != nil && w.delivery.Announcements[0].State == "ready"
+	})
+	queued, release := make(chan Event, 1), make(chan struct{})
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(unblock)
+	f.h.mu.Lock()
+	publish := request.event
+	request.event = func(e Event) {
+		if e.Type == "task.queued" {
+			queued <- e
+			<-release
+		}
+		publish(e)
+	}
+	f.h.mu.Unlock()
+	close(first.finish)
+	actual := collabReceive(t, queued)
+	if actual.TaskID == "" {
+		t.Fatal("real native acceptance missing")
+	}
+	w := findOwnershipWork(t, f.h, "late-task")
+	change := ownershipChange(w, "reassign", "b")
+	// A late fence reservation failure must abort the detached work/epoch cut too.
+	func() {
+		f.h.mu.Lock()
+		defer f.h.mu.Unlock()
+		plan, err := f.h.prepareWorkEffectsLocked(CoordinatorEffects{Ownership: []WorkOwnershipChange{change}})
+		journalError(t, err, nil)
+		j := f.h.journal
+		before, rows, err := j.read()
+		journalError(t, err, nil)
+		limit := j.snapshot.Options.MaxEntries
+		j.snapshot.Options.MaxEntries = j.snapshot.Used.Entries + j.snapshot.Reserved.Entries + 2
+		defer func() { j.snapshot.Options.MaxEntries = limit }()
+		err = f.h.checkpointOwnershipCutLocked(plan)
+		if err == nil {
+			t.Fatal("partially admitted ownership cut")
+		}
+		next, nextRows, readErr := j.read()
+		journalError(t, readErr, nil)
+		next.Options.MaxEntries = before.Options.MaxEntries
+		if !reflect.DeepEqual(before, next) || !reflect.DeepEqual(rows, nextRows) || plan.changes[0].fence.checkpoint != nil || plan.changes[0].old.retired {
+			t.Fatal("failed cut changed original owner")
+		}
+	}()
+	applyOwnership(t, f.h, "retire-before-task-publication", change)
+	_, fence, _ := checkpointEffectRows(t, f.h)
+	if len(fence.TaskIDs) != 0 || fence.PhysicalSettled || fence.OwnerRevision != 1 {
+		t.Fatal(fence)
+	}
+	original := f.h.Snapshot().WorkOwnership.Fences[0]
+	w = findOwnershipWork(t, f.h, w.WorkID)
+	_, err := f.h.ApplyWorkTransaction(context.Background(), WorkTransaction{ID: "host-before-queued", Revision: f.h.Snapshot().WorkOwnership.Revision, Reconciliations: []WorkReconciliation{{WorkID: w.WorkID, FenceID: original.ID, Revision: w.Revision, FenceRevision: original.Revision, Outcome: "abandoned", Reason: "host retired exact conversation"}}})
+	journalError(t, err, nil)
+	_, fence, _ = checkpointEffectRows(t, f.h)
+	revision := fence.OwnerRevision
+	unblock()
+	old := collabReceive(t, f.sessions)
+	if old.request.TaskID != actual.TaskID || old.request.Participant != "a" {
+		t.Fatal("old native retargeted", old.request)
+	}
+	collabEventually(t, func() bool { _, v, _ := checkpointEffectRows(t, f.h); return len(v.TaskIDs) == 1 })
+	_, fence, _ = checkpointEffectRows(t, f.h)
+	if fence.TaskIDs[0] != actual.TaskID || fence.OwnerRevision != revision || fence.PhysicalSettled || fence.Epoch != 1 {
+		t.Fatal(fence)
+	}
+	close(old.finish)
+	collabEventually(t, func() bool { _, v, _ := checkpointEffectRows(t, f.h); return v.PhysicalSettled })
+	checkpointPipelineDocument(t, f.h)
+	for _, id := range []string{"occupier", "late-task"} {
+		f.control <- CollaborationControl{CancelWorkID: id}
+		collabReceive(t, f.h.AssignedOutcomes())
+	}
+	close(f.input)
+	collabDone(t, f.h.Done())
+	if f.h.Err() != nil {
+		t.Fatal(f.h.Err())
+	}
+}
+func TestCheckpointOwnershipRejectsOversizedFenceBeforeProjection(t *testing.T) {
+	h := &Collaboration{journal: &checkpointJournal{snapshot: checkpointJournalSnapshot{Options: checkpointJournalOptions{MaxRecordBytes: 1024}}}}
+	f := &ownershipFence{assignment: &assignedAssignment{intents: make([]*collaborationIntentRequest, 5)}}
+	// No work exists to project: the identifier storage bound must reject first.
+	var installs []func()
+	if err := h.checkpointFenceWriteLocked(f, WorkExecutionFence{}, 1, &installs); err == nil || len(installs) != 0 {
+		t.Fatal("oversized fence allocation admitted")
 	}
 }
