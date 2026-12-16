@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	agents "github.com/dkropachev/universal-ai-sdk"
 	"github.com/santhosh-tekuri/jsonschema/v6"
@@ -12,6 +13,8 @@ import (
 	"sync"
 	"time"
 )
+
+var errAccessUnchanged = errors.New("data: unchanged access snapshot")
 
 var toolName = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_]{0,63}$`)
 
@@ -136,51 +139,44 @@ func (a *Access[K, T]) updateView(ctx context.Context) error {
 	if e := a.instance.trigger(ctx, a.options.Sources, TriggerEvent{ID: newID(), Kind: AccessEvent}, func(input Input[K, T]) bool { return input.Triggers.OnAccess }); e != nil {
 		return e
 	}
-
-	var id SnapshotID
-	var highest uint64
-	if a.options.Consistency == Latest {
-		e := a.instance.pipeline.catalog.options.Store.read(ctx, func(st *storeState) error {
-			instance := st.Instances[addressKey(a.instance.address)]
+	if a.options.Consistency == Pinned {
+		return nil
+	}
+	previous := a.view.Snapshot()
+	i := a.instance
+	v, e := newSelectedReadView(ctx, i.pipeline.catalog, i.address, i.pipeline.spec.Contract, i.pipeline.limits, i.pipeline.policy.Pins.LeaseDuration, a.scope, func(st *storeState) (SnapshotID, error) {
+		id := previous.ID
+		if a.options.Consistency == Latest {
+			instance := st.Instances[addressKey(i.address)]
+			if instance == nil {
+				return "", ErrNotFound
+			}
 			id = instance.Heads[selectionKey(a.options.Sources)]
 			if id == "" && !explicitSelection(a.options.Sources) {
 				id = instance.Head
 			}
 			if id == "" {
-				return ErrNotFound
+				return "", ErrNotFound
 			}
-			return nil
-		})
-		if e != nil {
-			return e
-		}
-	}
-	if a.options.Consistency == ReadYourWrites {
-		e := a.instance.pipeline.catalog.options.Store.read(ctx, func(st *storeState) error {
-			if pin, ok := st.Pins[a.ownPin]; ok {
-				if snapshot := st.Snapshots[pin.Snapshot]; snapshot != nil && snapshot.Info.Revision > a.ownFloor {
-					highest = snapshot.Info.Revision
-					id = snapshot.Info.ID
-				}
+		} else if pin, ok := st.Pins[a.ownPin]; ok {
+			if snapshot := st.Snapshots[pin.Snapshot]; snapshot != nil && snapshot.Info.Revision > a.ownFloor && snapshot.Info.Revision >= previous.Revision {
+				id = snapshot.Info.ID
 			}
-			return nil
-		})
-		if e != nil {
-			return e
 		}
-		if highest < a.view.Snapshot().Revision {
-			id = ""
+		if id == previous.ID {
+			return "", errAccessUnchanged
 		}
+		return id, nil
+	})
+	if e == errAccessUnchanged {
+		return nil
 	}
-	if id != "" && id != a.view.Snapshot().ID {
-		v, e := a.open(ctx, id)
-		if e != nil {
-			return e
-		}
-		old := a.view
-		a.view = v
-		_ = old.Close()
+	if e != nil {
+		return e
 	}
+	old := a.view
+	a.view = v
+	_ = old.Close()
 	return nil
 }
 func (a *Access[K, T]) Acquire(ctx context.Context) (*ReadView[T], error) {

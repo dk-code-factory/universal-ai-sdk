@@ -251,11 +251,11 @@ func (s *Store) transact(ctx context.Context, write bool, f func(*storeState) er
 			transactionBytes += int64(len(document))
 		}
 	}
-	claimBytes, err := pendingClaimCapacity(state)
+	lifecycleBytes, err := lifecycleTransactionCapacity(state)
 	if err != nil {
 		return err
 	}
-	if transactionBytes > s.options.MaxTransactionBytes || int64(len(manifest))+claimBytes > s.options.MaxTransactionBytes || total > s.options.MaxBytes {
+	if transactionBytes > s.options.MaxTransactionBytes || int64(len(manifest))+lifecycleBytes > s.options.MaxTransactionBytes || total > s.options.MaxBytes {
 		return ErrLimit
 	}
 	if s.lock != nil {
@@ -319,9 +319,9 @@ func encodeState(state *storeState) (map[string][]byte, []byte, int64, error) {
 	return documents, encoded, total, err
 }
 
-// A growing manifest must not strand an earlier admitted job whose claim needs
-// a larger document than the mutation currently being admitted.
-func pendingClaimCapacity(st *storeState) (int64, error) {
+// A growing manifest must preserve room for each pending claim and live pin
+// renewal, even when its document exceeds the mutation being admitted.
+func lifecycleTransactionCapacity(st *storeState) (int64, error) {
 	var largest int64
 	include := func(value any) error {
 		encoded, err := json.Marshal(retainedMetadataCapacity(value))
@@ -341,6 +341,14 @@ func pendingClaimCapacity(st *storeState) (int64, error) {
 	for _, run := range st.Runs {
 		if run.Outcome.Status == RunQueued || run.Outcome.Status == RunRunning {
 			if err := include(run); err != nil {
+				return 0, err
+			}
+		}
+	}
+	now := time.Now()
+	for _, pin := range st.Pins {
+		if pin.Expires.After(now) {
+			if err := include(pin); err != nil {
 				return 0, err
 			}
 		}

@@ -159,51 +159,90 @@ func (c *Catalog) dispatch() {
 func (c *Catalog) renew() {
 	c.mu.Lock()
 	pins := make(map[string]time.Duration, len(c.pins))
-	for id, d := range c.pins {
-		pins[id] = d
+	for id, duration := range c.pins {
+		pins[id] = duration
 	}
 	active := make(map[string]bool, len(c.active))
 	for key, running := range c.active {
 		active[key] = running
 	}
 	c.mu.Unlock()
-	now := time.Now()
-	_ = c.options.Store.update(c.ctx, func(st *storeState) error {
-		for id, d := range pins {
+
+	// Renewal closures update internal metadata under the store lock. Recheck
+	// ownership and expiry when each transaction actually holds that lock.
+	updates := []func(*storeState, time.Time){}
+	for id, duration := range pins {
+		updates = append(updates, func(st *storeState, now time.Time) {
 			if pin, ok := st.Pins[id]; ok && pin.Owner == c.owner && pin.Expires.After(now) {
-				pin.Expires = now.Add(d)
+				pin.Expires = now.Add(duration)
 				st.Pins[id] = pin
 			}
-		}
-		for id, p := range st.Proposals {
-			if p.Owner == c.owner && p.State.Status == Reviewing {
-				if p.Lease.After(now) {
-					if active["proposal:"+string(id)] {
-						p.Lease = now.Add(60 * time.Second)
-					}
-				} else {
-					p.State.Status = Interrupted
-					p.State.FailureCode = "worker_lease_expired"
+		})
+	}
+	if err := c.options.Store.read(c.ctx, func(st *storeState) error {
+		for id, proposal := range st.Proposals {
+			if proposal.Owner != c.owner || proposal.State.Status != Reviewing {
+				continue
+			}
+			updates = append(updates, func(st *storeState, now time.Time) {
+				p := st.Proposals[id]
+				if p == nil || p.Owner != c.owner || p.State.Status != Reviewing {
+					return
+				}
+				if !p.Lease.After(now) {
+					p.State.Status, p.State.FailureCode = Interrupted, "worker_lease_expired"
+					p.State.UpdatedAt = now
 					p.Fence++
+				} else if active["proposal:"+string(id)] {
+					p.Lease = now.Add(60 * time.Second)
 				}
-			}
+			})
 		}
-		for id, r := range st.Runs {
-			if r.Owner == c.owner && r.Outcome.Status == RunRunning {
-				if r.Lease.After(now) {
-					if active["run:"+string(id)] {
-						r.Lease = now.Add(60 * time.Second)
-					}
-				} else {
-					r.Outcome.Status = RunInterrupted
-					r.Outcome.FailureCode = "worker_lease_expired"
-					r.Fence++
-				}
+		for id, run := range st.Runs {
+			if run.Owner != c.owner || run.Outcome.Status != RunRunning {
+				continue
 			}
+			updates = append(updates, func(st *storeState, now time.Time) {
+				r := st.Runs[id]
+				if r == nil || r.Owner != c.owner || r.Outcome.Status != RunRunning {
+					return
+				}
+				if !r.Lease.After(now) {
+					r.Outcome.Status, r.Outcome.FailureCode = RunInterrupted, "worker_lease_expired"
+					r.UpdatedAt = now
+					r.Fence++
+				} else if active["run:"+string(id)] {
+					r.Lease = now.Add(60 * time.Second)
+				}
+			})
 		}
 		return nil
-	})
+	}); err != nil {
+		return
+	}
+	var apply func([]func(*storeState, time.Time))
+	apply = func(group []func(*storeState, time.Time)) {
+		if len(group) == 0 {
+			return
+		}
+		err := c.options.Store.update(c.ctx, func(st *storeState) error {
+			now := time.Now()
+			for _, update := range group {
+				update(st, now)
+			}
+			return nil
+		})
+		// A rejected mutation has no effect. Split only a conclusive capacity error;
+		// uncertain commits must not be retried through a replacement transaction.
+		if errors.Is(err, ErrLimit) && len(group) > 1 {
+			middle := len(group) / 2
+			apply(group[:middle])
+			apply(group[middle:])
+		}
+	}
+	apply(updates)
 }
+
 func (c *Catalog) Close() error {
 	c.mu.Lock()
 	if c.closed {

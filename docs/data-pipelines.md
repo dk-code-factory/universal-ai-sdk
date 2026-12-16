@@ -369,8 +369,10 @@ Pending jobs reserve bounded status, receipt, and completion metadata at admissi
 mutable timestamps and source-omission metadata are also reserved. Completed
 jobs release their unused reservation. Pipeline and store budgets both charge this
 capacity. Store accounting also reserves pin-expiry timestamps. Transaction
-admission preserves room for the largest pending job's claim document alongside
-the current generation manifest, so later index growth cannot strand that job.
+admission preserves room for the largest document needed to claim pending work
+or renew a live pin, alongside the generation manifest. Lease renewal splits a
+batch when it exceeds capacity and checks expiry after acquiring storage, so it
+cannot revive expired ownership.
 
 Full review decisions also count toward retention and store limits. When feedback
 cannot fit, a compact receipt preserves proposal request-key retries. Pending
