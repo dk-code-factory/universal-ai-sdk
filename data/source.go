@@ -37,7 +37,9 @@ type HTTPSourceOptions struct {
 type fileSource struct{ options FileSourceOptions }
 
 func FileSource(o FileSourceOptions) Source { return fileSource{o} }
-func (s fileSource) watchPaths() []string   { return []string{s.options.Path} }
+func (s fileSource) watchTargets(context.Context) ([]string, []string, error) {
+	return []string{s.options.Path}, nil, nil
+}
 func (s fileSource) Capture(ctx context.Context, r CaptureRequest) (SourceRevision, error) {
 	if r.Selector.Revision != "" {
 		return SourceRevision{}, ErrInvalidConfig
@@ -76,11 +78,31 @@ func (s fileSource) Capture(ctx context.Context, r CaptureRequest) (SourceRevisi
 type gitSource struct{ options GitFileSourceOptions }
 
 func GitFileSource(o GitFileSourceOptions) Source { return gitSource{o} }
-func (s gitSource) watchPaths() []string {
-	return []string{filepath.Join(s.options.Directory, s.options.Path), filepath.Join(s.options.Directory, ".git", "HEAD"), filepath.Join(s.options.Directory, ".git", "packed-refs")}
-}
-func (s gitSource) watchTrees() []string {
-	return []string{filepath.Join(s.options.Directory, ".git", "refs")}
+func (s gitSource) watchTargets(ctx context.Context) ([]string, []string, error) {
+	if !filepath.IsAbs(s.options.Directory) {
+		return nil, nil, ErrInvalidConfig
+	}
+	files := []string{filepath.Join(s.options.Directory, s.options.Path)}
+	var trees []string
+	for _, name := range []string{"HEAD", "packed-refs", "refs"} {
+		b, err := gitOutput(ctx, s.options.Directory, 4096, "rev-parse", "--git-path", name)
+		if err != nil {
+			return nil, nil, fmt.Errorf("data: git watch metadata unavailable")
+		}
+		p := strings.TrimSuffix(string(b), "\n")
+		if p == "" {
+			return nil, nil, ErrInvalidConfig
+		}
+		if !filepath.IsAbs(p) {
+			p = filepath.Join(s.options.Directory, p)
+		}
+		if name == "refs" {
+			trees = append(trees, filepath.Clean(p))
+		} else {
+			files = append(files, filepath.Clean(p))
+		}
+	}
+	return files, trees, nil
 }
 func (s gitSource) Capture(ctx context.Context, r CaptureRequest) (SourceRevision, error) {
 	o := s.options
@@ -218,7 +240,7 @@ func completeCapture(r SourceRevision) SourceRevision {
 	hash := sha256.Sum256(r.Content)
 	r.Digest = hex.EncodeToString(hash[:])
 	r.CapturedAt = time.Now().UTC()
-	r.ID = SourceRevisionID(digest([]any{r.Identity, r.Digest, r.Absent, r.Origin, r.Upstream}))
+	r.ID = SourceRevisionID(digest([]any{r.Identity, r.Digest, r.MediaType, r.URI, r.Absent, r.Origin, r.Upstream}))
 	return r
 }
 
@@ -246,15 +268,8 @@ func (s pipelineSource[K, T]) Capture(ctx context.Context, r CaptureRequest) (So
 	} else {
 		defer view.Close()
 	}
-	records := []Record[json.RawMessage]{}
-	if e = view.Export(ctx, Query{}, func(record Record[T]) error {
-		wire, e := encodeRecord(s.instance.pipeline.spec.Contract, record)
-		if e != nil {
-			return e
-		}
-		records = append(records, wire)
-		return nil
-	}); e != nil {
+	records, e := view.wireRecords(ctx)
+	if e != nil {
 		return SourceRevision{}, e
 	}
 	info := view.Snapshot()

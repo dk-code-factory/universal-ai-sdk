@@ -333,9 +333,12 @@ func (i *Instance[K, T]) revise(ctx context.Context, id ProposalID, expectedRevi
 			return ErrNotFound
 		}
 		validation := *p
+		validation.State.Proposal = raw
 		if len(builds) > 0 {
 			validation.Contributions = builds[0].Contributions
 			validation.Manifest = &builds[0].Manifest
+		} else {
+			validation.Contributions = replacementContributions(st, base, validation)
 		}
 		if e := validateChanges(st, base, raw, &validation); e != nil {
 			return e
@@ -348,11 +351,11 @@ func (i *Instance[K, T]) revise(ctx context.Context, id ProposalID, expectedRevi
 			if e := validateRunFence(st, builds[0]); e != nil {
 				return e
 			}
-			p.Contributions = copyJSON(builds[0].Contributions)
 		} else {
 			p.RunFence = 0
 			p.RunOwner = ""
 		}
+		p.Contributions = copyJSON(validation.Contributions)
 		p.State.Submission.Revision++
 		p.State.Proposal = raw
 		p.State.Status = Queued

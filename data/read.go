@@ -236,6 +236,22 @@ func (v *ReadView[T]) Export(ctx context.Context, q Query, consume func(Record[T
 	}
 	return nil
 }
+
+func (v *ReadView[T]) wireRecords(ctx context.Context) ([]Record[json.RawMessage], error) {
+	records := []Record[json.RawMessage]{}
+	if err := v.Export(ctx, Query{}, func(record Record[T]) error {
+		wire, err := encodeRecord(v.contract, record)
+		if err != nil {
+			return err
+		}
+		records = append(records, wire)
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return records, nil
+}
+
 func (v *ReadView[T]) Close() error {
 	v.mu.Lock()
 	if v.closed {

@@ -66,17 +66,22 @@ func (i *Instance[K, T]) Maintain(ctx context.Context, selection SourceSelection
 			return nil, e
 		}
 		for _, binding := range bindings {
-			if source, ok := binding.Source.(interface{ watchPaths() []string }); ok {
-				for _, p := range source.watchPaths() {
+			if source, ok := binding.Source.(interface {
+				watchTargets(context.Context) ([]string, []string, error)
+			}); ok {
+				files, directories, err := source.watchTargets(ctx)
+				if err != nil {
+					cancel()
+					return nil, err
+				}
+				for _, p := range files {
 					p = filepath.Clean(p)
 					if !seen[p] {
 						seen[p] = true
 						paths = append(paths, p)
 					}
 				}
-			}
-			if source, ok := binding.Source.(interface{ watchTrees() []string }); ok {
-				trees = append(trees, source.watchTrees()...)
+				trees = append(trees, directories...)
 			}
 		}
 	}

@@ -85,18 +85,11 @@ func AgentIngestor[K, T any](spec AgentSpec) Ingestor[K, T] {
 }
 func (w *agentIngestor[K, T]) Ingest(ctx context.Context, r IngestRequest[K, T]) (Proposal[T], error) {
 	var proposal Proposal[T]
-	records := []Record[json.RawMessage]{}
 	if r.Current == nil {
 		return proposal, ErrInvalidConfig
 	}
-	if e := r.Current.Export(ctx, Query{}, func(record Record[T]) error {
-		wire, e := encodeRecord(r.Current.contract, record)
-		if e != nil {
-			return e
-		}
-		records = append(records, wire)
-		return nil
-	}); e != nil {
+	records, e := r.Current.wireRecords(ctx)
+	if e != nil {
 		return proposal, e
 	}
 	b, e := w.run(ctx, struct {
@@ -123,15 +116,8 @@ func AgentGuard[K, T any](spec AgentSpec) Guard[K, T] {
 }
 func (w *agentGuard[K, T]) Review(ctx context.Context, r ReviewRequest[K, T]) (ReviewDecision, error) {
 	var decision ReviewDecision
-	records := []Record[json.RawMessage]{}
-	if e := r.Current.Export(ctx, Query{}, func(record Record[T]) error {
-		wire, e := encodeRecord(r.Current.contract, record)
-		if e != nil {
-			return e
-		}
-		records = append(records, wire)
-		return nil
-	}); e != nil {
+	records, e := r.Current.wireRecords(ctx)
+	if e != nil {
 		return decision, e
 	}
 	wireProposal, e := encodeProposal(r.Current.contract, r.Proposal)

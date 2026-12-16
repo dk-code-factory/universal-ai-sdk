@@ -15,7 +15,9 @@ type review4Source struct {
 	captures, failures *atomic.Int32
 }
 
-func (s review4Source) watchPaths() []string { return []string{s.path} }
+func (s review4Source) watchTargets(context.Context) ([]string, []string, error) {
+	return []string{s.path}, nil, nil
+}
 func (s review4Source) Capture(ctx context.Context, _ CaptureRequest) (SourceRevision, error) {
 	if err := ctx.Err(); err != nil {
 		return SourceRevision{}, err
