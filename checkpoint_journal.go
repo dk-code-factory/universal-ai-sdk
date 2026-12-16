@@ -235,6 +235,12 @@ func checkpointTerminalCompatible(before, after checkpointStateRecord) bool {
 			}
 		}
 	}
+	if before.Profile != nil && before.Profile.OriginalRevision != 0 {
+		a, b := before.Profile, after.Profile
+		if b == nil || a.Kind != b.Kind || a.WorkID != b.WorkID || a.StageID != b.StageID || a.AssignmentID != b.AssignmentID || a.Epoch != b.Epoch || a.OriginalRevision != b.OriginalRevision || a.GraphRevision != b.GraphRevision || !reflect.DeepEqual(a.Scope, b.Scope) || !reflect.DeepEqual(a.SourceIDs, b.SourceIDs) {
+			return false
+		}
+	}
 	immutable := before.Grant != nil && before.Grant.Kind != "operation" && !checkpointOneOf(before.Grant.State, "requested", "approved", "active") || before.Proposal != nil || before.Report != nil || before.Genesis != nil || before.Dependency != nil || before.Status != nil && before.Status.State != "pending" || before.Lifecycle != nil && before.Lifecycle.Done || before.Decision != nil && !(checkpointOneOf(before.Decision.State, "pending", "validating", "repairing", "preparing") || before.Decision.Kind == "request" && before.Decision.State == "repair") || before.Profile != nil && !checkpointOneOf(before.Profile.Phase, "declared", "pending") || before.Delivery != nil && before.Delivery.Settled || before.Effect != nil && before.Effect.Settled
 	if immutable {
 		a, b := before, after
