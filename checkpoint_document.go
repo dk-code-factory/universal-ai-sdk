@@ -173,12 +173,14 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 	nativeReservations := map[string]bool{}
 	callbackReservations := map[string]bool{}
 	statusReservations := map[string]bool{}
+	supervisorReservations := map[string]bool{}
 	coordinatorReservations := map[string]string{}
 	for _, r := range d.Journal.Reservations {
 		allowances[r.ID] = max(uint64(1), r.Terminal.Entries)
 		nativeReservations[r.ID] = r.Kind == "native"
 		callbackReservations[r.ID] = r.Kind == "callback"
 		statusReservations[r.ID] = r.Kind == "status_policy"
+		supervisorReservations[r.ID] = r.Kind == "supervisor"
 		if checkpointOneOf(r.Kind, "coordinator_request", "coordinator_validator") {
 			coordinatorReservations[r.ID] = r.Kind
 		}
@@ -206,7 +208,7 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 		if !checkpointOptionalLabel(r.CapabilityDecisionID) || !checkpointRecordLabel(r.ID) || !checkpointRecordLabel(r.TransactionID) || !checkpointRecordLabel(r.ReservationID) || !checkpointRecordLabel(r.Owner) || !checkpointRecordLabel(r.Kind) || !checkpointOptionalLabel(r.RequestID) || !checkpointOptionalLabel(r.RootID) || !checkpointOptionalLabel(r.ParentID) || !r.Error.valid() || !checkpointOneOf(r.Disposition, "applied", "rejected", "stale", "conflict", "observed") || ids[r.ID] || transactions[r.TransactionID] || finished[r.ReservationID] || r.Mutation == "audit" && len(r.Changes) != 0 {
 			return checkpointFailure(errCheckpointInvalid, "document_journal_record", nil)
 		}
-		if r.Native != nil || r.Callback != nil || r.Coordinator != nil || r.StatusPolicy != nil || r.PeerDecision != nil || r.DeliveryEvent != nil {
+		if r.Native != nil || r.Callback != nil || r.Coordinator != nil || r.StatusPolicy != nil || r.PeerDecision != nil || r.DeliveryEvent != nil || r.Supervisor != nil {
 			if err := charge(historyBytes); err != nil {
 				return err
 			}
@@ -220,6 +222,12 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 			if r.DeliveryEvent.Phase == "approved" {
 				approved++
 			}
+		}
+		if (r.Supervisor != nil) != supervisorReservations[r.ReservationID] {
+			return checkpointFailure(errCheckpointInvalid, "document_supervisor_reservation", nil)
+		}
+		if err := checkpointValidateSupervisor(r, d.Journal.Records[:recordIndex], options.MaxRecordHistory); err != nil {
+			return err
 		}
 		if err := checkpointValidateDelivery(r, d.Journal.Records[:recordIndex], content, cutLimits, options.MaxRecordHistory); err != nil {
 			return err
@@ -272,6 +280,16 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 			return checkpointFailure(errCheckpointLimit, "document_journal_bytes", nil)
 		}
 		cost := checkpointJournalBudget{Entries: 1, Bytes: uint64(len(raw)), History: uint64(len(r.Changes))}
+		if r.Supervisor != nil {
+			cost.History++
+			x, err := checkpointBuildIdentityIndex(rows, content, cutLimits)
+			if err != nil {
+				return err
+			}
+			if !checkpointSupervisorGraph(r.Supervisor, x) {
+				return checkpointFailure(errCheckpointInvalid, "supervisor_identity", nil)
+			}
+		}
 		if r.StatusPolicy != nil {
 			cost.History++
 			if !checkpointOneOf(r.StatusPolicy.Phase, "finalized", "published", "overflow") {

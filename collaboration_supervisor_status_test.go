@@ -9,6 +9,10 @@ import (
 )
 
 func TestSupervisorDuplicateStatusSuggestionRetainsEveryRequestResult(t *testing.T) {
+	testSupervisorDuplicateStatusSuggestion(t, nil)
+}
+
+func testSupervisorDuplicateStatusSuggestion(t *testing.T, journal *CheckpointJournalOptions) {
 	t.Parallel()
 
 	for _, arrival := range []string{"pending", "completed"} {
@@ -18,7 +22,7 @@ func TestSupervisorDuplicateStatusSuggestionRetainsEveryRequestResult(t *testing
 			reports := make(chan WorkReport, 2)
 			release := make(chan struct{})
 			var policyCalls atomic.Int32
-			f := newSupervisorFixture(t, 2, SupervisorOptions{AllowStatusSuggestions: true}, func(o *CollaborationOptions) {
+			f := newSupervisorJournalFixture(t, 2, SupervisorOptions{AllowStatusSuggestions: true}, func(o *CollaborationOptions) {
 				o.Work = nil
 				o.AssignedWork = &AssignedWorkOptions{StatusPolicy: func(ctx context.Context, report WorkReport, snapshot AssignedWorkSnapshot) (WorkStatusDecision, error) {
 					policyCalls.Add(1)
@@ -34,7 +38,7 @@ func TestSupervisorDuplicateStatusSuggestionRetainsEveryRequestResult(t *testing
 						return WorkStatusDecision{}, ctx.Err()
 					}
 				}}
-			})
+			}, journal)
 			var once sync.Once
 			unblock := func() { once.Do(func() { close(release) }) }
 			t.Cleanup(unblock) // Release before fixture cleanup, including Fatal paths.
@@ -122,6 +126,18 @@ func TestSupervisorDuplicateStatusSuggestionRetainsEveryRequestResult(t *testing
 			}
 			if err := f.h.DetachSupervisor(); err != nil {
 				t.Fatal("idle role retained after duplicate policy result", err)
+			}
+			if journal != nil {
+				last := make(map[string]checkpointSupervisorRecord)
+				for _, fact := range supervisorFacts(t, f.h) {
+					last[fact.RequestID] = fact
+				}
+				for _, id := range []string{one.RequestID, two.RequestID} {
+					fact := last[id]
+					journalFailIf(t, !fact.SchedulingDone || fact.StatusPending || fact.StatusReportID != final.ReportID || fact.StatusState != final.State, "duplicate lost final observation", fact)
+				}
+				_, err := checkpointDecodeDocument(documentJSON(t, nativeDocument(t, f.h)), checkpointReadLimits{})
+				journalError(t, err, nil)
 			}
 			finishPeerSession(source)
 		})

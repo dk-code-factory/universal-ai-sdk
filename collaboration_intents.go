@@ -14,6 +14,7 @@ import (
 // Configured delivery orders this boundary without adding a second delivery
 // claim, accounting owner, or guessed native completion.
 type collaborationNativeIntent struct {
+	supervisor         *supervisorRequest
 	rootID, proposalID string
 	deliveryID         string
 	deadline           time.Time

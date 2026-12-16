@@ -172,13 +172,17 @@ func supervisorSend(call supervisorTestCall, r SupervisorResponse) {
 	call.reply <- supervisorTestReply{response: Response{Structured: data, Accounting: testAccounting()}}
 }
 func TestSupervisorEveryDecisionUsesC3(t *testing.T) {
+	testSupervisorEveryDecision(t, nil)
+}
+
+func testSupervisorEveryDecision(t *testing.T, journal *CheckpointJournalOptions) {
 	t.Parallel()
 
 	for _, kind := range []string{"accept", "reject", "redirect", "revise", "update", "stop"} {
 		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
 
-			f := newSupervisorFixture(t, 1, SupervisorOptions{}, nil)
+			f := newSupervisorJournalFixture(t, 1, SupervisorOptions{}, nil, journal)
 			source := f.start(t, "variants")
 			if kind == "update" {
 				_, err := coordinateCall(t, source, map[string]any{"action": "state", "key": "state", "effects": CoordinatorEffects{Metadata: []CoordinatorMetadata{{Participant: "b", Values: map[string]string{"role": "reviewer"}}}}})
@@ -229,6 +233,13 @@ func TestSupervisorEveryDecisionUsesC3(t *testing.T) {
 			}
 			if seen != 1 {
 				t.Fatal("supervisor task not accounted exactly once", entries)
+			}
+			if journal != nil {
+				facts := supervisorFacts(t, f.h)
+				last := facts[len(facts)-1]
+				journalFailIf(t, !last.SchedulingDone || !last.Applied || last.DecisionKind != kind || last.DecisionID != out.Decision.Decision.ID, "original decision receipt lost", last, out)
+				_, err := checkpointDecodeDocument(documentJSON(t, nativeDocument(t, f.h)), checkpointReadLimits{})
+				journalError(t, err, nil)
 			}
 		})
 	}

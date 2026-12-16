@@ -1,0 +1,307 @@
+package agents
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"reflect"
+	"strings"
+	"sync"
+	"testing"
+)
+
+func supervisorJournalFixture(t *testing.T, options SupervisorOptions, adjust func(*CollaborationOptions), extras ...func(*supervisorFixture, *Options, *SupervisorOptions)) *supervisorFixture {
+	return newSupervisorJournalFixture(t, 2, options, adjust, &CheckpointJournalOptions{MaxValidationBytes: 4 << 30}, extras...)
+}
+func supervisorFacts(t *testing.T, h *Collaboration) []checkpointSupervisorRecord {
+	t.Helper()
+	snapshot, _ := journalRead(t, h.journal)
+	var out []checkpointSupervisorRecord
+	for _, r := range snapshot.Records {
+		if r.Supervisor != nil {
+			out = append(out, *r.Supervisor)
+		}
+	}
+	return out
+}
+func TestCheckpointSupervisorRepairAndOriginalNative(t *testing.T) {
+	f := supervisorJournalFixture(t, SupervisorOptions{}, nil)
+	source := f.start(t, "repair")
+	peerPropose(t, source, "proposal", "b")
+	finishPeerSession(source)
+	call := collabReceive(t, f.calls)
+	before := supervisorFacts(t, f.h)
+	journalFailIf(t, len(before) != 2 || before[1].Phase != "turn" || before[1].SchedulingDone, "held native prematurely finished", before)
+	call.reply <- supervisorTestReply{response: Response{Structured: []byte(`{"private malformed"`), Accounting: testAccounting()}}
+	next := collabReceive(t, f.calls)
+	journalFailIf(t, next.request.Repair != 1, "missing original repair")
+	supervisorSend(next, supervisorReplyFor(next, "reject"))
+	result := collabReceive(t, f.h.SupervisorResults())
+	journalFailIf(t, result.Err != nil || result.Decision == nil || !result.Decision.Applied || len(result.Turns) != 2, result)
+	facts := supervisorFacts(t, f.h)
+	var phases []string
+	for _, fact := range facts {
+		phases = append(phases, fact.Phase)
+	}
+	journalFailIf(t, !reflect.DeepEqual(phases, []string{"admitted", "turn", "returned", "repair", "turn", "returned", "proposal", "decision", "finished"}), phases)
+	snapshot, _ := journalRead(t, f.h.journal)
+	var natives int
+	for i, r := range snapshot.Records {
+		if s := r.Supervisor; s != nil && (s.Phase == "proposal" || s.Phase == "finished") {
+			forged := *s
+			if s.Phase == "proposal" {
+				forged.Applied = true
+			} else {
+				forged.StatusPending = true
+			}
+			copy := r
+			copy.Supervisor = &forged
+			copy.Terminal = forged.SchedulingDone && !forged.StatusPending
+			journalError(t, checkpointValidateSupervisor(copy, snapshot.Records[:i], 128), ErrCheckpointInvalid, "fabricated commitment or pending policy")
+		}
+		if n := r.Native; n != nil && n.SupervisorRequestID == result.RequestID {
+			journalError(t, checkpointValidateNative(r, snapshot.Records[:i], snapshot.Options.Content, checkpointReadLimits{MaxRecords: 65536}, 128), nil)
+			if n.Phase == "waited" {
+				natives++
+				journalFailIf(t, n.Outcome == nil || n.Outcome.AccountingTaskID != n.Physical.TaskID || n.Outcome.AccountingRunID == "", "original accounting lost", n)
+			}
+		}
+	}
+	journalFailIf(t, natives != 2, "repair created wrong native ownership", natives)
+	for _, r := range snapshot.Reservations {
+		if r.Kind == "supervisor" {
+			journalFailIf(t, r.Normal.Entries+r.Terminal.Entries != 0, "supervisor reservation retained", r)
+		}
+	}
+	_, err := checkpointDecodeDocument(documentJSON(t, nativeDocument(t, f.h)), checkpointReadLimits{})
+	journalError(t, err, nil)
+	raw, _ := json.Marshal(snapshot)
+	journalFailIf(t, strings.Contains(string(raw), "private malformed"), "content-off leaked response")
+}
+func TestCheckpointSupervisorHeldStatusKeepsOriginalRole(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	defer close(release)
+	f := supervisorJournalFixture(t, SupervisorOptions{AllowStatusSuggestions: true}, func(o *CollaborationOptions) {
+		o.Work = nil
+		o.AssignedWork = &AssignedWorkOptions{StatusPolicy: func(_ context.Context, r WorkReport, s AssignedWorkSnapshot) (WorkStatusDecision, error) {
+			entered <- struct{}{}
+			<-release
+			return WorkStatusDecision{Revision: s.Revision}, nil
+		}}
+	})
+	f.assigned <- AssignedWork{ID: "status", Goal: "aggregate", Assignments: []WorkAssignment{{Participant: "a", Responsibility: "author"}}}
+	journalFailIf(t, !collabReceive(t, f.h.AssignedAdmissions()).Admitted, "not admitted")
+	source := collabReceive(t, f.sessions)
+	defer finishPeerSession(source)
+	peerPropose(t, source, "proposal", "b")
+	call := collabReceive(t, f.calls)
+	reply := supervisorReplyFor(call, "reject")
+	reply.Status = &SupervisorStatusSuggestion{Key: "judgment", Kind: "completion", Content: "private suggestion", Revision: call.request.Status.Revision}
+	supervisorSend(call, reply)
+	collabReceive(t, entered)
+	result := collabReceive(t, f.h.SupervisorResults())
+	journalFailIf(t, result.Status == nil || result.Status.State != "pending", result)
+	facts := supervisorFacts(t, f.h)
+	last := facts[len(facts)-1]
+	journalFailIf(t, last.Phase != "finished" || !last.SchedulingDone || !last.StatusPending || last.StatusReportID == "", "held status collapsed", facts)
+	snapshot, _ := journalRead(t, f.h.journal)
+	var claimed *checkpointStatusPolicyRecord
+	for i, r := range snapshot.Records {
+		if r.StatusPolicy != nil && r.StatusPolicy.Report.Supervisor {
+			claimed = r.StatusPolicy
+			journalFailIf(t, !checkpointSupervisorStatus(claimed, snapshot.Records[:i]) && claimed.Phase == "claimed", "bad original role")
+		}
+	}
+	journalFailIf(t, claimed == nil || claimed.Report.AssignmentID != last.RoleID || claimed.Report.Epoch != last.Epoch, "role provenance absent")
+	forged := *claimed
+	forged.Report.AssignmentID = "fake-assignment"
+	journalFailIf(t, checkpointSupervisorStatus(&forged, snapshot.Records), "fabricated role accepted")
+	// Reentry is an ordinary synchronized read while the original callback is held.
+	_ = f.h.Snapshot()
+	release <- struct{}{}
+	policy := collabReceive(t, f.h.WorkStatusResults())
+	journalFailIf(t, policy.Err != nil, policy)
+	collabEventually(t, func() bool { v := supervisorFacts(t, f.h); return v[len(v)-1].Phase == "status_final" })
+	facts = supervisorFacts(t, f.h)
+	last = facts[len(facts)-1]
+	journalFailIf(t, last.StatusPending || !last.SchedulingDone || last.StatusState == "pending", last)
+	_, err := checkpointDecodeDocument(documentJSON(t, nativeDocument(t, f.h)), checkpointReadLimits{})
+	journalError(t, err, nil)
+}
+
+func TestCheckpointSupervisorHeldNativeCancellation(t *testing.T) {
+	entered, cancelled, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	defer once.Do(func() { close(release) })
+	f := supervisorJournalFixture(t, SupervisorOptions{}, nil, func(_ *supervisorFixture, o *Options, _ *SupervisorOptions) {
+		original := o.Backend
+		o.Prices = nil
+		o.Backend = backendFunc(func(ctx context.Context, r Request, emit func(Event)) (Response, error) {
+			if r.Agent.OutputSchema == nil {
+				return original.Run(ctx, r, emit)
+			}
+			close(entered)
+			<-ctx.Done()
+			close(cancelled)
+			<-release
+			return Response{Text: "private held partial"}, ctx.Err()
+		})
+	})
+	source := f.start(t, "held")
+	peerPropose(t, source, "proposal", "b")
+	finishPeerSession(source)
+	collabDone(t, entered)
+	f.control <- CollaborationControl{CancelWorkID: "held"}
+	collabDone(t, cancelled)
+	facts := supervisorFacts(t, f.h)
+	journalFailIf(t, facts[len(facts)-1].SchedulingDone, "held native fabricated completion", facts)
+	snapshot, _ := journalRead(t, f.h.journal)
+	var intent, task string
+	for _, r := range snapshot.Records {
+		if n := r.Native; n != nil && n.SupervisorRequestID != "" {
+			intent, task = n.IntentID, n.Physical.TaskID
+			journalFailIf(t, n.Physical.Returned || n.Physical.Settled, "held native fabricated physical return", n)
+		}
+	}
+	journalFailIf(t, intent == "" || task == "", "missing original accepted native")
+	once.Do(func() { close(release) })
+	result := collabReceive(t, f.h.SupervisorResults())
+	journalFailIf(t, !errors.Is(result.Err, context.Canceled) || len(result.Turns) != 1 || result.Turns[0].Outcome.Result.Text != "private held partial", result)
+	snapshot, _ = journalRead(t, f.h.journal)
+	waited, accounted, ledger := 0, 0, 0
+	for _, r := range snapshot.Records {
+		n := r.Native
+		if n == nil || n.IntentID != intent {
+			continue
+		}
+		if n.Phase == "accounted" {
+			accounted++
+			journalFailIf(t, n.Money == nil || n.Money.Coverage != "unknown" || n.Money.EstimatedUSD != nil || !n.LedgerRecorded, "invented known money", n)
+		}
+		if n.Phase == "waited" {
+			waited++
+			journalFailIf(t, !n.Physical.Returned || !n.Physical.Settled || n.Physical.TaskID != task || n.Outcome == nil || n.Outcome.AccountingTaskID != task, "original settlement lost", n)
+		}
+	}
+	for _, entry := range f.team.Ledger().Entries() {
+		if entry.TaskID == task {
+			ledger++
+		}
+	}
+	journalFailIf(t, waited != 1 || accounted != 1 || ledger != 1, "duplicate original settlement", waited, accounted, ledger)
+	raw := documentJSON(t, nativeDocument(t, f.h))
+	journalFailIf(t, strings.Contains(string(raw), "private held partial"), "content-off leaked partial")
+	_, err := checkpointDecodeDocument(raw, checkpointReadLimits{})
+	journalError(t, err, nil)
+}
+
+func TestCheckpointSupervisorHeldHostDecision(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	defer once.Do(func() { close(release) })
+	var h *Collaboration
+	denied := errors.New("private supervisor host denial")
+	f := supervisorJournalFixture(t, SupervisorOptions{}, func(o *CollaborationOptions) {
+		o.Coordinator.ValidateGrants = func(context.Context, CoordinatorRequest, CoordinatorDecision) error {
+			_ = h.Snapshot()
+			_ = h.ID()
+			close(entered)
+			<-release
+			return denied
+		}
+	})
+	h = f.h
+	source := f.start(t, "host")
+	peerPropose(t, source, "proposal", "b")
+	finishPeerSession(source)
+	call := collabReceive(t, f.calls)
+	reply := supervisorReplyFor(call, "accept")
+	reply.Decision.Effects.Grants = []CoordinatorGrant{{Participant: "b", Operations: []string{"peer"}}}
+	supervisorSend(call, reply)
+	collabDone(t, entered)
+	facts := supervisorFacts(t, h)
+	last := facts[len(facts)-1]
+	journalFailIf(t, last.Phase != "proposal" || last.Applied || last.SchedulingDone || last.DecisionID != reply.Decision.ID, "proposal fabricated host commitment", last)
+	select {
+	case result := <-h.SupervisorResults():
+		t.Fatal("held host decision already finished", result)
+	default:
+	}
+	once.Do(func() { close(release) })
+	result := collabReceive(t, h.SupervisorResults())
+	journalFailIf(t, !errors.Is(result.Err, denied) || result.Decision == nil || result.Decision.Applied, result)
+	facts = supervisorFacts(t, h)
+	last = facts[len(facts)-1]
+	journalFailIf(t, !last.SchedulingDone || last.Applied || last.Error.Category == "none", last)
+	raw := documentJSON(t, nativeDocument(t, h))
+	journalFailIf(t, strings.Contains(string(raw), denied.Error()), "private host denial retained")
+	_, err := checkpointDecodeDocument(raw, checkpointReadLimits{})
+	journalError(t, err, nil)
+}
+
+func TestCheckpointSupervisorAdmissionHistoryBound(t *testing.T) {
+	f := supervisorJournalFixture(t, SupervisorOptions{MaxRepairs: 42}, nil)
+	source := f.start(t, "bounded")
+	defer finishPeerSession(source)
+	_, err := peerCall(t, source, map[string]any{"action": "propose", "key": "bounded", "content": "private proposal", "recipients": []string{"b"}})
+	journalError(t, err, ErrCheckpointLimit)
+	f.h.mu.Lock()
+	s := f.h.supervisor
+	unchanged := len(s.records) == 0 && len(s.byRequest) == 0 && s.active == 0 && s.turns == 0 && len(s.rootTurns) == 0
+	f.h.mu.Unlock()
+	journalFailIf(t, !unchanged, "journal rejection consumed supervisor ownership")
+	snapshot, _ := journalRead(t, f.h.journal)
+	for _, r := range snapshot.Records {
+		journalFailIf(t, r.Supervisor != nil, "rejected supervisor was published")
+	}
+	for _, r := range snapshot.Reservations {
+		journalFailIf(t, r.Kind == "supervisor", "rejected supervisor retained reservation")
+	}
+	select {
+	case call := <-f.calls:
+		t.Fatal("rejected supervisor invoked model", call.request)
+	default:
+	}
+}
+
+func TestCheckpointSupervisorDuplicateStatus(t *testing.T) {
+	testSupervisorDuplicateStatusSuggestion(t, &CheckpointJournalOptions{MaxValidationBytes: 4 << 30})
+}
+
+func TestCheckpointSupervisorEveryDecision(t *testing.T) {
+	testSupervisorEveryDecision(t, &CheckpointJournalOptions{MaxValidationBytes: 4 << 30})
+}
+
+func TestCheckpointSupervisorProtectedTerminalAfterExhaustion(t *testing.T) {
+	f := supervisorJournalFixture(t, SupervisorOptions{}, nil)
+	source := f.start(t, "exhausted")
+	peerPropose(t, source, "proposal", "b")
+	finishPeerSession(source)
+	call := collabReceive(t, f.calls)
+	snapshot, _ := journalRead(t, f.h.journal)
+	free := snapshot.Options.MaxEntries - snapshot.Used.Entries - snapshot.Reserved.Entries
+	journalFailIf(t, free < 2, "fixture lacks pressure capacity")
+	// Occupy remaining entry capacity without consuming any accepted owner's
+	// previously reserved physical or terminal allowance.
+	pressure, err := f.h.journal.reserve("pressure", checkpointJournalBudget{Entries: free - 1, Bytes: 1}, checkpointJournalBudget{Entries: 1, Bytes: 1})
+	journalError(t, err, nil)
+	defer f.h.journal.cancel(pressure)
+	supervisorSend(call, supervisorReplyFor(call, "reject"))
+	result := collabReceive(t, f.h.SupervisorResults())
+	facts := supervisorFacts(t, f.h)
+	last := facts[len(facts)-1]
+	journalFailIf(t, !last.SchedulingDone || last.StatusPending || last.RequestID != result.RequestID, "exhaustion lost supervisor terminal", last, result)
+	snapshot, _ = journalRead(t, f.h.journal)
+	for _, r := range snapshot.Reservations {
+		if r.Kind == "supervisor" {
+			journalFailIf(t, r.Normal.Entries+r.Terminal.Entries != 0, "exhaustion retained supervisor capacity", r)
+		}
+	}
+	var returned bool
+	for _, r := range snapshot.Records {
+		if n := r.Native; n != nil && n.SupervisorRequestID == result.RequestID && n.Phase == "waited" {
+			returned = n.Physical.Returned && n.Physical.Settled
+		}
+	}
+	journalFailIf(t, !returned, "exhaustion lost original physical return")
+}
