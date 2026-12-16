@@ -169,6 +169,7 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 	// omit released allowances and admission times; each observed unfinished
 	// action proves only a minimum of one held slot until its terminal record.
 	allowances := map[string]uint64{}
+	peerReservations := map[string]string{}
 	nativeReservations := map[string]bool{}
 	callbackReservations := map[string]bool{}
 	statusReservations := map[string]bool{}
@@ -183,7 +184,7 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 		}
 	}
 	active := map[string]uint64{}
-	var held uint64
+	var held, approved, outputs uint64
 	nativeTasks := map[string]checkpointTaskBinding{}
 	cutLimits := l
 	if options.MaxBytes < uint64(cutLimits.MaxBytes) {
@@ -205,10 +206,23 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 		if !checkpointOptionalLabel(r.CapabilityDecisionID) || !checkpointRecordLabel(r.ID) || !checkpointRecordLabel(r.TransactionID) || !checkpointRecordLabel(r.ReservationID) || !checkpointRecordLabel(r.Owner) || !checkpointRecordLabel(r.Kind) || !checkpointOptionalLabel(r.RequestID) || !checkpointOptionalLabel(r.RootID) || !checkpointOptionalLabel(r.ParentID) || !r.Error.valid() || !checkpointOneOf(r.Disposition, "applied", "rejected", "stale", "conflict", "observed") || ids[r.ID] || transactions[r.TransactionID] || finished[r.ReservationID] || r.Mutation == "audit" && len(r.Changes) != 0 {
 			return checkpointFailure(errCheckpointInvalid, "document_journal_record", nil)
 		}
-		if r.Native != nil || r.Callback != nil || r.Coordinator != nil || r.StatusPolicy != nil {
+		if r.Native != nil || r.Callback != nil || r.Coordinator != nil || r.StatusPolicy != nil || r.PeerDecision != nil || r.DeliveryEvent != nil {
 			if err := charge(historyBytes); err != nil {
 				return err
 			}
+		}
+		if r.PeerDecision != nil {
+			peerReservations[r.ReservationID] = "peer_decision"
+			outputs += uint64(len(r.PeerDecision.DeliveryIDs))
+		}
+		if r.DeliveryEvent != nil {
+			peerReservations[r.ReservationID] = "delivery"
+			if r.DeliveryEvent.Phase == "approved" {
+				approved++
+			}
+		}
+		if err := checkpointValidateDelivery(r, d.Journal.Records[:recordIndex], content, cutLimits, options.MaxRecordHistory); err != nil {
+			return err
 		}
 		if r.Native != nil && r.Native.Incomplete {
 			return checkpointFailure(errCheckpointInvalid, "native_incomplete", nil)
@@ -294,6 +308,19 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 			}
 			if !checkpointCoordinatorGraph(r.Coordinator, x, d.Journal.Records[:recordIndex]) {
 				return checkpointFailure(errCheckpointInvalid, "document_coordinator_identity", nil)
+			}
+		}
+		if r.PeerDecision != nil || r.DeliveryEvent != nil {
+			cost.History++
+			if r.DeliveryEvent != nil {
+				cost.Physical++
+			}
+			x, err := checkpointBuildIdentityIndex(rows, content, cutLimits)
+			if err != nil {
+				return err
+			}
+			if !checkpointPeerGraph(r, x, d.Journal.Records[:recordIndex]) {
+				return checkpointFailure(errCheckpointInvalid, "delivery_source", nil)
 			}
 		}
 		historyBytes += cost.Bytes
@@ -400,6 +427,9 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 	var validationReserved, finalHeld uint64
 	seen := map[string]bool{}
 	for i, r := range d.Journal.Reservations {
+		if kind := peerReservations[r.ID]; kind != "" && kind != r.Kind || kind == "" && checkpointOneOf(r.Kind, "peer_decision", "delivery") && r.Consumed.Entries > 0 {
+			return checkpointFailure(errCheckpointInvalid, "document_delivery_reservation", nil)
+		}
 		if !checkpointRecordLabel(r.ID) || !checkpointRecordLabel(r.Kind) || seen[r.ID] || i > 0 && d.Journal.Reservations[i-1].ID >= r.ID || r.Cancelled || r.Consumed != consumed[r.ID] || !r.Accepted && r.Consumed != (checkpointJournalBudget{}) || r.Consumed.Entries == 0 && (r.Normal.Entries == 0 || r.Normal.Bytes == 0) {
 			return checkpointFailure(errCheckpointInvalid, "document_reservation", nil)
 		}
@@ -455,6 +485,9 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 	}
 	if !genesis || !lifecycle {
 		return checkpointFailure(errCheckpointInvalid, "document_owner_roots", nil)
+	}
+	if approved != outputs {
+		return checkpointFailure(errCheckpointInvalid, "delivery_outputs", nil)
 	}
 	return nil
 }

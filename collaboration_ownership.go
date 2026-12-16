@@ -1283,7 +1283,7 @@ func (h *Collaboration) retireAssignmentDeliveriesLocked(w *collaborationWork, a
 			}
 		}
 		for _, d := range r.deliveries {
-			if (d.assignment == a || r.assignment == a) && !d.terminal && (d.row.State == "approved" || d.row.State == "waiting") {
+			if d.retires(r.assignment == a || d.assignment == a) {
 				h.peerSettleDeliveryLocked(r, d, Outcome{}, ErrWorkOwnership, "invalidated")
 				close(d.claimed)
 			}

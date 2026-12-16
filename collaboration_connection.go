@@ -422,9 +422,9 @@ func (h *Collaboration) reviewRepairCheckLocked(r *coordinatorRecord, d Coordina
 	return target, nil
 }
 
-// Caller holds h.mu and the complete final controller read set. This installs
-// a host-created guidance wait, never a forged author proposal or reopened route.
-func (h *Collaboration) installReviewRepairLocked(evidence, target *coordinatorRecord, d CoordinatorDecision) {
+// Caller holds h.mu and the complete final controller read set. This prepares
+// a detached guidance wait, never a forged author proposal or reopened route.
+func (h *Collaboration) prepareReviewRepairLocked(evidence, target *coordinatorRecord, d CoordinatorDecision) *coordinatorRecord {
 	w := evidence.route.work
 	now := h.policyNow()
 	deadline := minCoordinatorDeadline(now.Add(h.coordinator.options.Timeout), target.row.Request.RootDeadline)
@@ -441,11 +441,13 @@ func (h *Collaboration) installReviewRepairLocked(evidence, target *coordinatorR
 	req.Deadline = deadline
 	route := &peerRoute{row: PeerRoutingRecord{Kind: "guidance", RequestID: req.ID, Proposal: proposal, State: "repair"}, source: target.route.source, assignment: target.route.assignment, work: w, context: ctx, cancel: cancel, repairWaiting: true}
 	wait := &coordinatorRecord{row: CoordinatorRecord{Request: req, State: "repair", Guidance: d.Guidance}, route: route, parent: target, root: target.root, done: make(chan struct{})}
-	if err := h.checkpointCoordinatorAdmitLocked(wait); err != nil {
-		cancel()
-		h.checkpointFailLocked(err)
-		return
-	}
+	route.record = wait
+	return wait
+}
+func (h *Collaboration) installReviewRepairLocked(wait *coordinatorRecord, plan peerCommitPlan) {
+	route, req := wait.route, wait.row.Request
+	w, target := route.work, wait.parent
+	cancel, deadline := route.cancel, req.Deadline
 	route.record = wait
 	h.peers.routes = append(h.peers.routes, route)
 	h.peers.pending++
@@ -454,7 +456,7 @@ func (h *Collaboration) installReviewRepairLocked(evidence, target *coordinatorR
 	h.coordinator.byID[req.ID] = wait
 	route.stopGrant = context.AfterFunc(target.route.source.agent.c.collaborationTools.grantContext, cancel)
 	h.coordinatorArmLocked(wait, deadline)
-	h.peerApplyLocked(route, peerCommitPlan{aliases: []string{proposal.Participant}, leases: []*collaborationLease{target.route.source}, content: d.Guidance})
+	h.peerApplyLocked(route, plan)
 	route.row.State = "repair"
 	h.advanceRecipeLocked(w)
 	go h.peerWatch(route)

@@ -15,6 +15,7 @@ import (
 // claim, accounting owner, or guessed native completion.
 type collaborationNativeIntent struct {
 	rootID, proposalID string
+	deliveryID         string
 	deadline           time.Time
 
 	ping        *workLivenessPing
