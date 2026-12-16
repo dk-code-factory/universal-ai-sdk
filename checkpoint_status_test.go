@@ -494,3 +494,31 @@ func TestCheckpointStatusEnvelopeAllocationBound(t *testing.T) {
 		journalFailIf(t, allocation.AllocedBytesPerOp() > 8*int64(j.snapshot.Options.MaxRecordBytes), allocation)
 	}
 }
+
+func TestCheckpointFailedWorkWritePreservesOwnerProjection(t *testing.T) {
+	f, input := statusFixture(t, nil, func(context.Context, WorkReport, AssignedWorkSnapshot) (WorkStatusDecision, error) {
+		return WorkStatusDecision{}, nil
+	})
+	statusStart(t, f, input, "failed-write")
+	f.h.mu.Lock()
+	defer f.h.mu.Unlock()
+	work := f.h.byID["failed-write"]
+	before := f.h.checkpointOwners.works[work].row
+	journal := f.h.journal
+	journal.mu.Lock()
+	maximum, position := journal.snapshot.Options.MaxValidationBytes, journal.snapshot.Position
+	journal.snapshot.Options.MaxValidationBytes = journal.snapshot.ValidationUsed + journal.snapshot.ValidationReserved
+	journal.mu.Unlock()
+	defer func() {
+		journal.mu.Lock()
+		journal.snapshot.Options.MaxValidationBytes = maximum
+		journal.mu.Unlock()
+	}()
+	f.h.checkpointWorkLocked(work, "cancelled", true, false, "pending", context.Canceled)
+	journalError(t, f.h.err, errCheckpointLimit)
+	journal.mu.Lock()
+	afterPosition := journal.snapshot.Position
+	journal.mu.Unlock()
+	journalFailIf(t, afterPosition != position, "failed write changed journal position", position, afterPosition)
+	journalFailIf(t, !reflect.DeepEqual(before, f.h.checkpointOwners.works[work].row), "failed write advanced owner projection")
+}

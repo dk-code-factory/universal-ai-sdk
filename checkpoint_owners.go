@@ -330,11 +330,11 @@ func (h *Collaboration) checkpointWorkLocked(w *collaborationWork, state string,
 		v.Publication = publication
 	}
 	owner.row.Work = &v
-	h.checkpointOwners.works[w] = owner
 	if err := h.checkpointCommitLocked(owner.reservation, "work", settled, false, owner.row); err != nil {
 		h.checkpointFailLocked(err)
 		return
 	}
+	h.checkpointOwners.works[w] = owner
 }
 func (h *Collaboration) checkpointFailLocked(err error) {
 	// Cleanup must continue even when journal bounds are exhausted. This is a
