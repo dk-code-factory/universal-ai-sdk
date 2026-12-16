@@ -227,7 +227,24 @@ func hasOperation(ops []Operation, want Operation) bool {
 	return false
 }
 func (i *Instance[K, T]) ensure(ctx context.Context) error {
-	return i.pipeline.catalog.options.Store.update(ctx, func(st *storeState) error { ensureInstance(st, i.address, i.pipeline.spec.Contract.ID()); return nil })
+	order, err := i.pipeline.budgetOrder(ctx)
+	if err != nil {
+		return err
+	}
+	return i.pipeline.catalog.admit(ctx, func(st *storeState) error {
+		if instance := st.Instances[addressKey(i.address)]; instance != nil && st.Snapshots[instance.Head] != nil {
+			return nil
+		}
+		instance := ensureInstance(st, i.address, i.pipeline.spec.Contract.ID())
+		head := instance.Head
+		if err := pipelineBudget(st, i.address, i.pipeline.policy.Budget.MaxBytes, order); err != nil {
+			return err
+		}
+		if st.Snapshots[head] == nil {
+			return ErrLimit
+		}
+		return nil
+	})
 }
 func (i *Instance[K, T]) Acquire(ctx context.Context, o AcquireOptions) (*ReadView[T], error) {
 	if e := i.pipeline.catalog.check(); e != nil {

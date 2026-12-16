@@ -102,7 +102,11 @@ func (i *Instance[K, T]) Refresh(ctx context.Context, o RefreshOptions) (*Run, e
 	var overlay string
 	var lastSuccessful time.Time
 	var generation uint64
-	e := c.admit(ctx, func(st *storeState) error {
+	order, e := i.pipeline.budgetOrder(ctx)
+	if e != nil {
+		return nil, e
+	}
+	e = c.admit(ctx, func(st *storeState) error {
 		instance := ensureInstance(st, i.address, i.pipeline.spec.Contract.ID())
 		if o.RequestKey != "" {
 			if old := st.Requests[addressKey(i.address)+":refresh:"+o.RequestKey]; old != "" {
@@ -128,6 +132,12 @@ func (i *Instance[K, T]) Refresh(ctx context.Context, o RefreshOptions) (*Run, e
 		lastSuccessful = instance.LastSuccess
 		instance.Generation++
 		generation = instance.Generation
+		if e := pipelineBudget(st, i.address, i.pipeline.policy.Budget.MaxBytes, order); e != nil {
+			return e
+		}
+		if st.Snapshots[base] == nil {
+			return ErrLimit
+		}
 		return nil
 	})
 	if e != nil {
@@ -304,7 +314,7 @@ func (i *Instance[K, T]) Refresh(ctx context.Context, o RefreshOptions) (*Run, e
 	buildKey := buildIdentity(override)
 	var id RunID
 	newRun := false
-	order, e := i.pipeline.budgetOrder(ctx)
+	order, e = i.pipeline.budgetOrder(ctx)
 	if e != nil {
 		return nil, e
 	}
@@ -521,12 +531,19 @@ func (i *Instance[K, T]) ingest(id RunID, inputs []capturedInput[K, T], previous
 		if e != nil {
 			return
 		}
-		_ = c.options.Store.update(ctx, func(st *storeState) error {
+		order, err := i.pipeline.budgetOrder(ctx)
+		if err != nil {
+			return
+		}
+		e = c.options.Store.update(ctx, func(st *storeState) error {
 			if attempt == 0 {
 				st.Runs[id].Outcome.Proposals = append(st.Runs[id].Outcome.Proposals, receipt.ID)
 			}
-			return nil
+			return pipelineBudget(st, i.address, i.pipeline.policy.Budget.MaxBytes, order)
 		})
+		if e != nil {
+			return
+		}
 		state, e := i.WaitProposal(ctx, receipt.ID)
 		if e != nil {
 			return

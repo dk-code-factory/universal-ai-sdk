@@ -629,6 +629,12 @@ func (i *Instance[K, T]) review(id ProposalID) {
 				p.State.Proposal.Base = base
 				p.Grants = nil
 				p.Digest = digest([]any{p.State.Proposal, p.Origin, p.Authority})
+				order, err := i.pipeline.budgetOrder(ctx)
+				if err != nil {
+					_ = view.Close()
+					i.finishProposal(id, p.Fence, Failed, decision, "replacement_invalid")
+					return
+				}
 				e = c.options.Store.update(ctx, func(st *storeState) error {
 					live := st.Proposals[id]
 					if live == nil || live.Fence != p.Fence || live.Owner != c.owner || live.State.Status != Reviewing {
@@ -644,11 +650,15 @@ func (i *Instance[K, T]) review(id ProposalID) {
 					live.Digest = p.Digest
 					live.Grants = nil
 					p.State.Submission = live.State.Submission
-					return nil
+					return pipelineBudget(st, i.address, i.pipeline.policy.Budget.MaxBytes, order)
 				})
 				if e != nil {
 					_ = view.Close()
-					i.finishProposal(id, p.Fence, Failed, decision, "replacement_invalid")
+					code := "replacement_invalid"
+					if errors.Is(e, ErrLimit) {
+						code = "retention_budget"
+					}
+					i.finishProposal(id, p.Fence, Failed, decision, code)
 					return
 				}
 				_ = view.Close()

@@ -360,6 +360,12 @@ can omit source bytes while preserving provenance and marks `ContentOmitted`.
 `HistoryRetention`, `PinPolicy`, and `RetentionBudget` control history, leases,
 and `MaxBytes`/`OnFull`. Protected data is never silently evicted.
 
+The pipeline budget counts serialized retained data and its durable indexes,
+including instance heads, selector generations, build and request receipts, source
+ownership, and generation-index entries. Shared evidence is charged to each
+pipeline that retains it. Definition configuration, process pins, and shared store
+bookkeeping are covered by the store budget.
+
 Full review decisions also count toward retention and store limits. When feedback
 cannot fit, a compact receipt preserves proposal request-key retries. Pending
 repair or conflict feedback becomes `Failed` with failure code `retention_budget`.

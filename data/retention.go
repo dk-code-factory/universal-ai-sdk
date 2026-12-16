@@ -144,38 +144,55 @@ func referencedSources(st *storeState) map[SourceRevisionID]bool {
 }
 func pipelineBytes(st *storeState, a Address) int64 {
 	total := int64(0)
+	belongs := func(address Address) bool {
+		return address.Namespace == a.Namespace && address.PipelineID == a.PipelineID
+	}
+	instances := map[string]bool{}
+	for key, instance := range st.Instances {
+		if belongs(instance.Address) {
+			instances[key] = true
+			total += retainedEntryBytes(key, instance)
+		}
+	}
 	sources := map[SourceRevisionID]bool{}
-	for _, snapshot := range st.Snapshots {
-		if snapshot.Info.Address.Namespace == a.Namespace && snapshot.Info.Address.PipelineID == a.PipelineID {
-			b, _ := json.Marshal(snapshot)
-			total += int64(len(b))
+	for id, snapshot := range st.Snapshots {
+		if belongs(snapshot.Info.Address) {
+			total += retainedEntryBytes(string(id), snapshot)
 			for id := range snapshotSources(st, snapshot) {
 				sources[id] = true
 			}
 		}
 	}
-	for _, proposal := range st.Proposals {
-		if proposal.Address.Namespace == a.Namespace && proposal.Address.PipelineID == a.PipelineID {
-			b, _ := json.Marshal(proposal)
-			total += int64(len(b))
+	for id, proposal := range st.Proposals {
+		if belongs(proposal.Address) {
+			total += retainedEntryBytes(string(id), proposal)
 			for id := range proposalSources(st, proposal) {
 				sources[id] = true
 			}
 		}
 	}
-	for _, run := range st.Runs {
-		if run.Address.Namespace == a.Namespace && run.Address.PipelineID == a.PipelineID {
-			b, _ := json.Marshal(run)
-			total += int64(len(b))
+	for id, run := range st.Runs {
+		if belongs(run.Address) {
+			total += retainedEntryBytes(string(id), run)
 			for _, binding := range run.Manifest.Bindings {
 				sources[binding.Revision] = true
 			}
 		}
 	}
-	for _, decision := range st.Decisions {
-		if decision.Address.Namespace == a.Namespace && decision.Address.PipelineID == a.PipelineID {
-			b, _ := json.Marshal(decision)
-			total += int64(len(b))
+	for id, decision := range st.Decisions {
+		if belongs(decision.Address) {
+			total += retainedEntryBytes(string(id), decision)
+		}
+	}
+	for key, value := range st.Requests {
+		// Request keys begin with the fixed-width canonical instance hash.
+		if len(key) > 64 && key[64] == ':' && instances[key[:64]] {
+			total += retainedEntryBytes(key, value)
+		}
+	}
+	for key, id := range st.Builds {
+		if run := st.Runs[id]; run != nil && belongs(run.Address) {
+			total += retainedEntryBytes(key, id)
 		}
 	}
 	ownerKey := definitionKey(a.Namespace, a.PipelineID)
@@ -188,11 +205,22 @@ func pipelineBytes(st *storeState, a Address) int64 {
 	}
 	for id := range sources {
 		if source, ok := st.Sources[id]; ok {
-			b, _ := json.Marshal(source)
-			total += int64(len(b))
+			total += retainedEntryBytes(string(id), source)
+		}
+		if owners, ok := st.SourceOwners[id]; ok {
+			total += retainedEntryBytes(string(id), owners)
 		}
 	}
 	return total
+}
+
+// Retained data includes each immutable document and its generation-index entry.
+// Definition configuration and process pins remain part of the store budget.
+func retainedEntryBytes(key string, value any) int64 {
+	document, _ := json.Marshal(value)
+	encodedKey, _ := json.Marshal(key)
+	// Index entries contain a quoted 64-character digest, colon, and separator.
+	return int64(len(document)) + int64(len(encodedKey)) + 64 + 4
 }
 
 // retainProposalOutcome keeps completion and retry receipts even when feedback

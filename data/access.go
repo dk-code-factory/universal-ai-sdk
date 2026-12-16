@@ -69,8 +69,8 @@ func (i *Instance[K, T]) OpenAccess(ctx context.Context, o AccessOptions) (*Acce
 	if e != nil {
 		return nil, e
 	}
+	defer view.Close()
 	id := view.Snapshot().ID
-	_ = view.Close()
 	a.view, e = a.open(ctx, id)
 	if e != nil {
 		return nil, e
