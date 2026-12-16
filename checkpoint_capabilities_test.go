@@ -114,21 +114,24 @@ func TestCheckpointCapabilityDirectOwnershipAndRejectedCut(t *testing.T) {
 	req = participantPropose(t, f, a, "atomic", CoordinatorEffects{Groups: []CoordinatorGroup{{Name: "never", Participants: []string{"b"}}, {Name: "second", Participants: []string{"c"}}}})
 	// Force late bounded journal failure after a staged valid group; original
 	// grant/metadata/group containers and journal must all retain their old cuts.
-	f.h.mu.Lock()
-	original := f.h.journal.snapshot.Options.MaxEntries
-	f.h.journal.snapshot.Options.MaxEntries = f.h.journal.snapshot.Used.Entries + f.h.journal.snapshot.Reserved.Entries + 2
-	state, rows, err := f.h.journal.read()
-	journalError(t, err, nil)
-	d := coordinatorDecisionFor(req, "bounded", "update")
-	d.Effects = req.Effects
-	record := f.h.coordinator.byID[req.ID]
-	err = f.h.coordinatorCommitLocked(record, d)
-	journalFailIf(t, err == nil, "unbounded detached cut accepted")
-	next, nextRows, readErr := f.h.journal.read()
-	journalError(t, readErr, nil)
-	journalFailIf(t, !reflect.DeepEqual(state, next) || !reflect.DeepEqual(rows, nextRows) || f.h.peers.groups["never"] != nil || f.h.peers.groups["second"] != nil, "failed preflight published")
-	f.h.journal.snapshot.Options.MaxEntries = original
-	f.h.mu.Unlock()
+	func() {
+		f.h.mu.Lock()
+		defer f.h.mu.Unlock()
+		original := f.h.journal.snapshot.Options.MaxEntries
+		defer func() { f.h.journal.snapshot.Options.MaxEntries = original }()
+		f.h.journal.snapshot.Options.MaxEntries = f.h.journal.snapshot.Used.Entries + f.h.journal.snapshot.Reserved.Entries + 2
+		state, rows, err := f.h.journal.read()
+		journalError(t, err, nil)
+		d := coordinatorDecisionFor(req, "bounded", "update")
+		d.Effects = req.Effects
+		record := f.h.coordinator.byID[req.ID]
+		err = f.h.coordinatorCommitLocked(record, d)
+		journalFailIf(t, err == nil, "unbounded detached cut accepted")
+		next, nextRows, readErr := f.h.journal.read()
+		journalError(t, readErr, nil)
+		journalFailIf(t, !reflect.DeepEqual(state, next) || !reflect.DeepEqual(rows, nextRows) || f.h.peers.groups["never"] != nil || f.h.peers.groups["second"] != nil, "failed preflight published")
+
+	}()
 	journalError(t, f.h.SetToolGrants("a", "invalid"), ErrCollaborationTools)
 	ownerDocumentValid(t, f.h)
 }
@@ -137,6 +140,7 @@ func TestCheckpointCapabilityBatchAbortAndReservationIsolation(t *testing.T) {
 	before, rows, _ := runtimeJournalState(t, h)
 	b, err := h.journal.beginBatch()
 	journalError(t, err, nil)
+	defer b.abort()
 	_, err = b.draft.reserve("temporary", checkpointJournalBudget{Entries: 1, Bytes: 1024}, checkpointJournalBudget{Entries: 1, Bytes: 1024})
 	journalError(t, err, nil)
 	b.abort()
@@ -144,17 +148,26 @@ func TestCheckpointCapabilityBatchAbortAndReservationIsolation(t *testing.T) {
 	journalFailIf(t, !reflect.DeepEqual(before, after) || !reflect.DeepEqual(rows, next), "abort changed original")
 	b, err = h.journal.beginBatch()
 	journalError(t, err, nil)
+	defer b.abort()
 	done := make(chan error, 1)
+	contended := make(chan bool, 1)
 	go func() {
+		locked := h.journal.mu.TryLock()
+		if locked {
+			h.journal.mu.Unlock()
+		}
+		contended <- !locked
 		id, e := h.journal.reserve("concurrent", checkpointJournalBudget{Entries: 1, Bytes: 1024}, checkpointJournalBudget{Entries: 1, Bytes: 1024})
 		if e == nil {
 			e = h.journal.cancel(id)
 		}
 		done <- e
 	}()
+	journalFailIf(t, !collabReceive(t, contended), "reservation mutex available during detached cut")
 	b.commit()
-	journalError(t, <-done, nil)
-	_, _, _ = runtimeJournalState(t, h)
+	journalError(t, collabReceive(t, done), nil)
+	final, finalRows, _ := runtimeJournalState(t, h)
+	journalFailIf(t, !reflect.DeepEqual(after, final) || !reflect.DeepEqual(next, finalRows), "concurrent reservation was lost or retained")
 	journalFailIf(t, !errors.Is(h.context.Err(), nil), "owner stopped")
 }
 func TestCheckpointCapabilityHostRejectionPolicyRevokeAndPermitExpiry(t *testing.T) {
@@ -241,4 +254,53 @@ func TestCheckpointCapabilityCoordinatorReassignmentSharesCut(t *testing.T) {
 	}
 	journalFailIf(t, !found, "retirement escaped prepared coordinator cut")
 	ownerDocumentValid(t, f.h)
+}
+func TestCheckpointCapabilityNoopMetadataReleasesCapacity(t *testing.T) {
+	h, _, agent := ownerJournalFixture(t, CollaborationOptions{Work: make(chan Work), Peers: &PeerOptions{}, Coordinator: &CoordinatorOptions{}}, &CheckpointJournalOptions{}, backendFunc(func(context.Context, Request, func(Event)) (Response, error) { return Response{}, nil }))
+	journalError(t, h.Detach("p"), nil)
+	before, _, _ := runtimeJournalState(t, h)
+	for range 3 {
+		journalError(t, h.Attach("p", agent), nil)
+		journalError(t, h.Detach("p"), nil)
+	}
+	after, _, _ := runtimeJournalState(t, h)
+	journalFailIf(t, before.Reserved != after.Reserved || before.ValidationReserved != after.ValidationReserved, "no-op metadata retained capacity", before, after)
+	for _, r := range after.Reservations {
+		journalFailIf(t, r.Kind == "capability" && r.Consumed.Entries == 0, "unused capability reservation retained", r)
+	}
+	ownerDocumentValid(t, h)
+}
+func TestCheckpointCapabilityRestoredOperationsProtectCombinedTerminal(t *testing.T) {
+	operations := make([]CollaborationOperation, 64)
+	names := make([]string, 64)
+	for i := range operations {
+		names[i] = strings.Repeat("x", 46) + string(rune('a'+i/26)) + string(rune('a'+i%26))
+		operations[i] = CollaborationOperation{Name: names[i], InputSchema: map[string]any{"type": "object"}, Execute: func(context.Context, CollaborationInvocation, json.RawMessage) (any, error) { return nil, nil }}
+	}
+	bridge := mustBridge(t, operations...)
+	_, agent := ownerAgent(t, Options{Backend: backendFunc(func(context.Context, Request, func(Event)) (Response, error) { return Response{}, nil }), Agents: map[string]AgentConfig{"a": {Provider: Codex, Tools: []Tool{bridge.Tool()}}}}, "a")
+	ordinary, err := NewCollaboration(context.Background(), CollaborationOptions{Work: make(chan Work)})
+	journalError(t, err, nil)
+	t.Cleanup(func() { _ = collabClose(t, ordinary) })
+	journalError(t, bridge.Bind(ordinary, "p", agent), nil)
+	journalError(t, ordinary.Attach("p", agent), nil)
+	journalError(t, ordinary.SetToolGrants("p"), nil)
+	journalError(t, ordinary.Detach("p"), nil)
+	h := newRuntimeJournalTest(t, CollaborationOptions{Work: make(chan Work)}, &CheckpointJournalOptions{MaxRecordBytes: 16 << 10})
+	journalError(t, bridge.Bind(h, "p", agent), nil)
+	journalError(t, h.Attach("p", agent), nil)
+	before, rows, _ := runtimeJournalState(t, h)
+	beforeGrant := capabilityRow(t, h, agent.c.id)
+	journalError(t, h.SetToolGrants("p", names...), errCheckpointLimit)
+	after, next, _ := runtimeJournalState(t, h)
+	journalFailIf(t, !reflect.DeepEqual(before, after) || !reflect.DeepEqual(rows, next) || !reflect.DeepEqual(beforeGrant, capabilityRow(t, h, agent.c.id)), "oversized restoration partially published")
+	journalError(t, h.Detach("p"), nil)
+	journalFailIf(t, capabilityRow(t, h, agent.c.id).State != "revoked" || h.Err() != nil, "protected retirement failed", h.Err())
+	_, retired, _ := runtimeJournalState(t, h)
+	for _, row := range retired {
+		if row.Participant != nil {
+			journalFailIf(t, row.Participant.Current || !row.Participant.Retired, "membership remained current")
+		}
+	}
+	ownerDocumentValid(t, h)
 }

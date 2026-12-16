@@ -103,19 +103,22 @@ func (h *Collaboration) checkpointCapabilityRowLocked(row checkpointStateRecord,
 			}
 		}
 	}
+	if member != nil {
+		// Restoring operations can enlarge the original membership terminal too.
+		if err := h.checkpointLifetimeFits(memberOwner.row, row); err != nil {
+			return err
+		}
+	}
 	// Uses and mutable descriptive rows have independent bounded transactions;
 	// an issued capability keeps its protected terminal reservation untouched.
 	oneShot := row.Grant == nil || row.Grant.Kind == "operation" || use && !terminal
 	if !exists || oneShot {
-		// Admission proves a later terminal envelope at maximal counters/remaining.
+		// Pad terminal positions, versions, uses and decision labels. The current
+		// remaining allowance bounds later retirement, including unused permits.
 		future := row
 		if row.Grant != nil {
 			v := *row.Grant
-			v.State = "exhausted"
-			if v.Kind != "self_update" {
-				v.State = "revoked"
-			}
-			v.Remaining = 0
+			v.State = "reassigned"
 			v.Uses = ^uint64(0)
 			future.Grant = &v
 		}

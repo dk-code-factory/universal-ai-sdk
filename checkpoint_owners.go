@@ -59,6 +59,9 @@ func (h *Collaboration) checkpointCommitLocked(id, kind string, terminal, claim 
 		changes = append(changes, checkpointJournalChange{Before: old, After: &copy})
 	}
 	if len(changes) == 0 {
+		if claim {
+			return j.cancel(id)
+		}
 		return nil
 	}
 	name := newID()
