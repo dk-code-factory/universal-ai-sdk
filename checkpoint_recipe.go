@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // Installed declarations are inert copies of normalized owners, not another
@@ -86,14 +87,134 @@ type checkpointPipelineRecipe struct {
 	NeedsRebind bool                     `json:"needsRebind"`
 }
 
+// Visit only normalized plain JSON data. Check its encoded size, depth and
+// value count before Marshal can allocate its whole output or sorted key list.
+// This path calls no caller serializer, String or Error method.
+func checkpointRecipeSchemaFits(schema any, b checkpointContentBounds) bool {
+	remaining, values := b.MaxBytes, b.MaxFields
+	charge := func(n uint64) bool {
+		if n > remaining {
+			return false
+		}
+		remaining -= n
+		return true
+	}
+	stringFits := func(text string) bool {
+		if uint64(len(text)) > remaining || !utf8.ValidString(text) || !charge(2) {
+			return false
+		}
+		for _, r := range text {
+			n := uint64(utf8.RuneLen(r))
+			switch r {
+			case '"', '\\', '\b', '\f', '\n', '\r', '\t':
+				n = 2
+			case '<', '>', '&', '\u2028', '\u2029':
+				n = 6
+			default:
+				if r < 0x20 {
+					n = 6
+				}
+			}
+			if !charge(n) {
+				return false
+			}
+		}
+		return true
+	}
+	var visit func(any, uint64) bool
+	visit = func(value any, depth uint64) bool {
+		if depth > b.MaxDepth || values == 0 {
+			return false
+		}
+		values--
+		switch v := value.(type) {
+		case nil:
+			return charge(4)
+		case bool:
+			if v {
+				return charge(4)
+			}
+			return charge(5)
+		case string:
+			return stringFits(v)
+		case json.Number:
+			return charge(uint64(len(v)))
+		case []any:
+			if v == nil {
+				return charge(4)
+			}
+			if uint64(len(v)) > values || !charge(2) {
+				return false
+			}
+			for i, item := range v {
+				if i > 0 && !charge(1) || !visit(item, depth+1) {
+					return false
+				}
+			}
+			return true
+		case map[string]any:
+			if v == nil {
+				return charge(4)
+			}
+			if uint64(len(v)) > values || !charge(2) {
+				return false
+			}
+			i := 0
+			for key, item := range v {
+				if i > 0 && !charge(1) || !stringFits(key) || !charge(1) || !visit(item, depth+1) {
+					return false
+				}
+				i++
+			}
+			return true
+		}
+		return false
+	}
+	return visit(schema, 0)
+}
+
+func checkpointRecipeSchemaContent(c checkpointContentConfiguration, v *checkpointInstalledRecipes) error {
+	if v == nil || v.Pipeline == nil {
+		return nil
+	}
+	b, _ := c.category("work_messages")
+	check := func(schema checkpointContentValue) error {
+		if schema.Category != "work_messages" {
+			return checkpointFailure(errCheckpointInvalid, "recipe_schema_category", nil)
+		}
+		if err := checkpointValidateContent(c, schema); err != nil {
+			return err
+		}
+		if schema.State == "included" {
+			return checkpointScanJSON([]byte(*schema.Text), checkpointContentReadLimits(b))
+		}
+		return nil
+	}
+	if err := check(v.Pipeline.Input.Schema); err != nil {
+		return err
+	}
+	for _, s := range v.Pipeline.Stages {
+		if err := check(s.Input.Schema); err != nil {
+			return err
+		}
+		if err := check(s.Output.Schema); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func checkpointRecipeProjectContract(c checkpointContentConfiguration, v PipelineValueContract) (checkpointRecipeContract, error) {
 	out := checkpointRecipeContract{Kind: v.Kind, MaxBytes: uint64(v.MaxBytes), AllowEmpty: v.AllowEmpty}
 	text := ""
 	// Do not examine or marshal content when its category is disabled.
-	if _, enabled := c.category("work_messages"); enabled && v.Schema != nil {
+	if bounds, enabled := c.category("work_messages"); enabled && v.Schema != nil {
+		if !checkpointRecipeSchemaFits(v.Schema, bounds) {
+			return out, checkpointFailure(errCheckpointLimit, "recipe_schema_bounds", nil)
+		}
 		raw, err := json.Marshal(v.Schema)
 		if err != nil {
-			return out, err
+			return out, checkpointFailure(errCheckpointInvalid, "recipe_schema", nil)
 		}
 		text = string(raw)
 	}

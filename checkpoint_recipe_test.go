@@ -259,3 +259,72 @@ func TestCheckpointRecipesBoundedGenesisAndOptInContent(t *testing.T) {
 		t.Fatal("lost omission")
 	}
 }
+
+type checkpointRecipeTrap struct{ calls *int }
+
+func (v checkpointRecipeTrap) MarshalJSON() ([]byte, error) { *v.calls++; return nil, v }
+func (v checkpointRecipeTrap) Error() string                { *v.calls++; return "private serializer error" }
+
+func TestCheckpointRecipeSchemaPreflight(t *testing.T) {
+	c, err := (checkpointContentConfiguration{Policy: checkpointContentPolicy{Categories: []string{"work_messages"}}}).normalized()
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	contract := PipelineValueContract{Kind: PipelineStructured, MaxBytes: 1024, Schema: map[string]any{"default": checkpointRecipeTrap{&calls}}}
+	if _, err := checkpointRecipeProjectContract(c, contract); !errors.Is(err, ErrCheckpointLimit) || calls != 0 {
+		t.Fatal("caller method invoked", calls, err)
+	}
+	off := c
+	off.Policy.Categories = nil
+	if row, err := checkpointRecipeProjectContract(off, contract); err != nil || row.Schema.State != "omitted" || calls != 0 {
+		t.Fatal("content-off inspected schema", calls, err)
+	}
+	// Check exact escaped JSON bytes before allocating a whole encoded document.
+	plain := map[string]any{"const": "<>&\u2028\n\"é", "number": json.Number("9007199254740993")}
+	raw, err := json.Marshal(plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := checkpointContentBounds{MaxBytes: uint64(len(raw)), MaxFields: 3, MaxDepth: 1}
+	if !checkpointRecipeSchemaFits(plain, b) {
+		t.Fatal("exact finite schema rejected")
+	}
+	b.MaxBytes--
+	if checkpointRecipeSchemaFits(plain, b) {
+		t.Fatal("encoded schema byte limit ignored")
+	}
+	b.MaxBytes++
+	b.MaxFields--
+	if checkpointRecipeSchemaFits(plain, b) {
+		t.Fatal("schema value count ignored")
+	}
+	nested := map[string]any{"allOf": []any{map[string]any{"type": "string"}}}
+	if checkpointRecipeSchemaFits(nested, checkpointContentBounds{MaxBytes: 1024, MaxFields: 20, MaxDepth: 2}) {
+		t.Fatal("schema depth ignored")
+	}
+	wide := make(map[string]any, 10000)
+	for i := 0; i < 10000; i++ {
+		wide[string(rune(i+32))] = nil
+	}
+	contract.Schema = wide
+	c.WorkMessages.MaxFields = 2
+	if _, err := checkpointRecipeProjectContract(c, contract); !errors.Is(err, ErrCheckpointLimit) {
+		t.Fatal("wide schema admitted", err)
+	}
+	// Reader content limits are checked before reconstructing an included schema.
+	h, owner := recipePrepared(t, recipePipelineOptions(recipePipeline(t, true), nil))
+	owner = recipeClone(t, owner)
+	text := `{"allOf":[{"type":"string"}]}`
+	owner.Recipes.Pipeline.Input.Schema = checkpointContentValue{Category: "work_messages", State: "included", Text: &text}
+	limits := h.journal.snapshot.Options.Content
+	limits.Policy.Categories = []string{"work_messages"}
+	limits.WorkMessages.MaxDepth = 2
+	if err := checkpointValidateStateRecord(recipeRow(owner), limits, checkpointReadLimits{}); !errors.Is(err, ErrCheckpointLimit) {
+		t.Fatal("reader schema bound ignored", err)
+	}
+	owner.Recipes.Pipeline.Input.Schema.Category = "metadata"
+	if err := checkpointValidateStateRecord(recipeRow(owner), limits, checkpointReadLimits{}); err == nil {
+		t.Fatal("schema category forged")
+	}
+}

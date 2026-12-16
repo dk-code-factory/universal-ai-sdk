@@ -140,6 +140,11 @@ func checkpointValidateStateRecord(r checkpointStateRecord, c checkpointContentC
 	if err := checkpointBoundStateRecord(r, l); err != nil {
 		return err
 	}
+	if r.Policy != nil && r.Policy.Configuration != nil {
+		if err := checkpointRecipeSchemaContent(c, r.Policy.Configuration.Recipes); err != nil {
+			return err
+		}
+	}
 	valid := true
 	switch r.Kind {
 	case "replacement":
