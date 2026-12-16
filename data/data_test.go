@@ -268,7 +268,7 @@ func TestReadModesAndStablePagination(t *testing.T) {
 		t.Fatal(page)
 	}
 	propose, _ := accesses[ReadYourWrites].Tool(OpPropose)
-	result, e := propose.Execute(ctx, json.RawMessage(`{"request_key":"own","changes":[{"kind":"put","key":"a","expected_revision":1,"record":{"key":"a","title":"updated","context":"","value":{"text":"new"}}}]}`))
+	result, e := propose.Execute(ctx, json.RawMessage(`{"request_key":"own","changes":[{"kind":"put","key":"a","expected_revision":1,"record":{"key":"a","title":"updated","context":"","value":{"text":"new"}}},{"kind":"put","key":"b","expected_revision":1,"record":{"key":"b","title":"updated b","context":"","value":{"text":"new b"}}}]}`))
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -294,8 +294,20 @@ func TestReadModesAndStablePagination(t *testing.T) {
 		}
 	}
 	second, e := list.Execute(ctx, json.RawMessage(fmt.Sprintf(`{"limit":1,"cursor":%q}`, page.NextCursor)))
-	if e != nil || second.(Page[RecordSummary]).Items[0].Key != "b" {
-		t.Fatal(second, e)
+	if e != nil {
+		t.Fatal(e)
+	}
+	continuation := second.(Page[RecordSummary])
+	if len(continuation.Items) != 1 || continuation.Items[0].Key != "b" || continuation.Items[0].Revision != 1 || continuation.Items[0].Title != "b" {
+		t.Fatal("cursor did not retain original snapshot", continuation)
+	}
+	fresh, e := list.Execute(ctx, json.RawMessage(`{"limit":3}`))
+	if e != nil {
+		t.Fatal(e)
+	}
+	latest := fresh.(Page[RecordSummary])
+	if len(latest.Items) != 3 || latest.Items[1].Key != "b" || latest.Items[1].Revision != 2 || latest.Items[1].Title != "updated b" {
+		t.Fatal("fresh latest read did not observe concurrent update", latest)
 	}
 	if e = accesses[Pinned].Advance(ctx, AcquireOptions{Freshness: CachedOnly}); e != nil {
 		t.Fatal(e)

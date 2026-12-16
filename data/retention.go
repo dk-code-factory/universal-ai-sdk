@@ -30,6 +30,12 @@ func validateRetention(p RetentionPolicy) error {
 	}
 	return nil
 }
+
+// Rejected proposals remain revisable while their full bodies are retained.
+func retainsProposalDependencies(status ProposalStatus) bool {
+	return pendingProposal(status) || status == Rejected
+}
+
 func protectedRuns(st *storeState, now time.Time) map[RunID]bool {
 	protected := map[RunID]bool{}
 	for id, run := range st.Runs {
@@ -43,7 +49,7 @@ func protectedRuns(st *storeState, now time.Time) map[RunID]bool {
 		}
 	}
 	for _, proposal := range st.Proposals {
-		if pendingProposal(proposal.State.Status) && proposal.Origin.RunID != "" {
+		if retainsProposalDependencies(proposal.State.Status) && proposal.Origin.RunID != "" {
 			protected[proposal.Origin.RunID] = true
 		}
 	}
@@ -71,7 +77,7 @@ func protectedSnapshots(st *storeState, now time.Time) map[SnapshotID]bool {
 		}
 	}
 	for _, p := range st.Proposals {
-		if pendingProposal(p.State.Status) {
+		if retainsProposalDependencies(p.State.Status) {
 			protected[p.State.Proposal.Base] = true
 		}
 	}
@@ -148,7 +154,7 @@ func referencedSources(st *storeState) map[SourceRevisionID]bool {
 		}
 	}
 	for _, p := range st.Proposals {
-		if pendingProposal(p.State.Status) {
+		if retainsProposalDependencies(p.State.Status) {
 			for id := range proposalSources(st, p) {
 				referenced[id] = true
 			}
@@ -364,7 +370,6 @@ func pipelineBudget(st *storeState, a Address, max int64, orders ...[]SnapshotID
 	}
 	now := time.Now()
 	protected := protectedSnapshots(st, now)
-	runProtection := protectedRuns(st, now)
 	candidates := []*storedSnapshot{}
 	for id, snapshot := range st.Snapshots {
 		if snapshot.Info.Address.Namespace == a.Namespace && snapshot.Info.Address.PipelineID == a.PipelineID && !protected[id] {
@@ -396,6 +401,7 @@ func pipelineBudget(st *storeState, a Address, max int64, orders ...[]SnapshotID
 				delete(st.Proposals, id)
 			}
 		}
+		runProtection := protectedRuns(st, now)
 		for id, r := range st.Runs {
 			if r.Address.Namespace == a.Namespace && r.Address.PipelineID == a.PipelineID && !runProtection[id] && st.Snapshots[r.Outcome.Snapshot] == nil {
 				delete(st.Runs, id)
@@ -609,7 +615,7 @@ func (c *Catalog) Collect(ctx context.Context) (RetentionReport, error) {
 			}
 		}
 		for _, p := range st.Proposals {
-			if pendingProposal(p.State.Status) {
+			if retainsProposalDependencies(p.State.Status) {
 				for id := range proposalSources(st, p) {
 					contentNeeded[id] = true
 				}
