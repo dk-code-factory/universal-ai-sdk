@@ -304,3 +304,73 @@ func TestCheckpointCapabilityRestoredOperationsProtectCombinedTerminal(t *testin
 	}
 	ownerDocumentValid(t, h)
 }
+func TestCheckpointCapabilityFullTableNoopRetirement(t *testing.T) {
+	h, _, agent := ownerJournalFixture(t, CollaborationOptions{Work: make(chan Work), Peers: &PeerOptions{}, Coordinator: &CoordinatorOptions{}}, &CheckpointJournalOptions{MaxReservations: 5}, backendFunc(func(context.Context, Request, func(Event)) (Response, error) { return Response{}, nil }))
+	journalError(t, h.Detach("p"), nil)
+	journalError(t, h.Attach("p", agent), nil)
+	before, _, _ := runtimeJournalState(t, h)
+	journalFailIf(t, len(before.Reservations) != 5, "table is not full")
+	journalError(t, h.Detach("p"), nil)
+	journalFailIf(t, h.Err() != nil || capabilityRow(t, h, agent.c.id).State != "revoked", "accepted lease retirement failed", h.Err())
+	ownerDocumentValid(t, h)
+}
+func TestCheckpointCapabilityConfiguredGroupsBindAtomically(t *testing.T) {
+	for _, reject := range []bool{false, true} {
+		t.Run(map[bool]string{false: "retained", true: "rejected"}[reject], func(t *testing.T) {
+			groups := []PeerGroup{{Name: "both", Participants: []string{"a", "b"}}}
+			for i := range 15 {
+				groups = append(groups, PeerGroup{Name: strings.Repeat("g", 46) + string(rune('a'+i)), Participants: []string{"b"}})
+			}
+			h := newRuntimeJournalTest(t, CollaborationOptions{AssignedWork: &AssignedWorkOptions{Work: make(chan AssignedWork)}, Room: &CollaborationRoomOptions{Required: []RoomParticipantRequirement{{Participant: "a"}, {Participant: "b"}}, Groups: groups}}, &CheckpointJournalOptions{})
+			assertGroups := func(want int) {
+				t.Helper()
+				_, rows, _ := runtimeJournalState(t, h)
+				n := 0
+				for _, row := range rows {
+					if row.Group != nil {
+						n++
+						journalFailIf(t, row.Group.Revision != uint64(len(groups)) || !reflect.DeepEqual(row.Group.Participants, h.peers.groups[row.ID]), "installed group changed", row)
+					}
+				}
+				journalFailIf(t, n != want || h.peers.groupRevision != uint64(len(groups)), "group coverage/revision", n)
+				ownerDocumentValid(t, h)
+			}
+			assertGroups(0) // Unbound configured aliases cannot be ordinary group references.
+			attach := func(alias string) *Agent {
+				bridge := mustBridge(t, RoomOperations()...)
+				_, a := ownerAgent(t, Options{Backend: backendFunc(func(context.Context, Request, func(Event)) (Response, error) { return Response{}, nil }), Agents: map[string]AgentConfig{"a": {Provider: Codex, Tools: []Tool{bridge.Tool()}}}}, "a")
+				journalError(t, bridge.Bind(h, alias, a), nil)
+				return a
+			}
+			a, b := attach("a"), attach("b")
+			journalError(t, h.Attach("a", a), nil)
+			assertGroups(0)
+			if reject {
+				before, rows, _ := runtimeJournalState(t, h)
+				func() {
+					h.journal.mu.Lock()
+					limit, sequence := h.journal.snapshot.Options.MaxRecordBytes, h.journal.next
+					h.journal.snapshot.Options.MaxRecordBytes = 8 << 10
+					h.journal.mu.Unlock()
+					defer func() {
+						h.journal.mu.Lock()
+						h.journal.snapshot.Options.MaxRecordBytes = limit
+						h.journal.mu.Unlock()
+					}()
+					journalError(t, h.Attach("b", b), errCheckpointLimit)
+					h.journal.mu.Lock()
+					reserved := h.journal.next == sequence+1
+					h.journal.mu.Unlock()
+					journalFailIf(t, !reserved, "failure did not reach staged binding")
+				}()
+				after, next, _ := runtimeJournalState(t, h)
+				journalFailIf(t, !reflect.DeepEqual(before, after) || !reflect.DeepEqual(rows, next) || b.c.lease != nil, "rejected binding published a partial cut")
+			}
+			journalError(t, h.Attach("b", b), nil)
+			assertGroups(len(groups))
+			final, _, _ := runtimeJournalState(t, h)
+			last := final.Records[len(final.Records)-1]
+			journalFailIf(t, last.Kind != "membership" || len(last.Changes) != 2+len(groups), "groups escaped binding cut", last)
+		})
+	}
+}

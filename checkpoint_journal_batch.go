@@ -19,7 +19,7 @@ func (j *checkpointJournal) beginBatch() (*checkpointJournalBatch, error) {
 	j.producerMu.Lock()
 	j.mu.Lock()
 	// Charge detached container storage before allocating it. Payloads are immutable
-	// and shared; map overhead is bounded conservatively per retained entry.
+	// and shared; map terms estimate per-entry storage, not exact sparse-map heap size.
 	cost := uint64(len(j.rows))*uint64(unsafe.Sizeof(checkpointStateRecord{})) + uint64(len(j.snapshot.Records))*uint64(unsafe.Sizeof(checkpointJournalRecord{})) + uint64(len(j.history))*uint64(unsafe.Sizeof(checkpointReference{})+unsafe.Sizeof(checkpointStateRecord{})+64) + uint64(len(j.reservations))*uint64(unsafe.Sizeof(checkpointJournalReservationRecord{})+80) + uint64(len(j.ids))*128
 	remaining := j.snapshot.Options.MaxValidationBytes - j.snapshot.ValidationUsed - j.snapshot.ValidationReserved - j.transientValidation
 	if cost > remaining {

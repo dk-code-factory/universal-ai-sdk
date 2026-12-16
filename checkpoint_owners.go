@@ -96,7 +96,29 @@ func (h *Collaboration) checkpointAttachLocked(alias, role string, lease *collab
 	if err := h.checkpointLifetimeFits(row, rows[1:]...); err != nil {
 		return err
 	}
-	id, err := h.checkpointReserve("membership", 1, 1, 2)
+	// Installed groups become graph-resolvable only after their real aliases
+	// are indexed. Publish them with the binding, never in a later fallible cut.
+	if h.peers != nil {
+		h.journal.mu.Lock()
+		names := make([]string, 0, len(h.peers.groups))
+		for name := range h.peers.groups {
+			names = append(names, name)
+		}
+		slices.Sort(names)
+		for _, name := range names {
+			aliases := h.peers.groups[name]
+			known := !slices.ContainsFunc(aliases, func(member string) bool {
+				return member != alias && !slices.ContainsFunc(h.journal.rows, func(r checkpointStateRecord) bool {
+					return r.Participant != nil && r.Participant.Participant == member
+				})
+			})
+			if known && !slices.ContainsFunc(h.journal.rows, func(r checkpointStateRecord) bool { return r.Kind == "group" && r.ID == name }) {
+				rows = append(rows, checkpointStateRecord{Kind: "group", ID: name, Group: &checkpointGroupRecord{Name: name, Participants: slices.Clone(aliases), Revision: h.peers.groupRevision}})
+			}
+		}
+		h.journal.mu.Unlock()
+	}
+	id, err := h.checkpointReserve("membership", 1, 1, uint64(len(rows)))
 	if err != nil {
 		return err
 	}
@@ -144,7 +166,7 @@ func (h *Collaboration) checkpointMembershipBatchLocked(effects []CoordinatorMem
 		return err
 	}
 	copy := b.draft
-	shadow := &Collaboration{journal: copy, checkpointOwners: &checkpointRuntimeOwners{members: maps.Clone(h.checkpointOwners.members)}}
+	shadow := &Collaboration{journal: copy, checkpointOwners: &checkpointRuntimeOwners{members: maps.Clone(h.checkpointOwners.members)}, peers: h.peers}
 	for i, effect := range effects {
 		if effect.Detach {
 			shadow.checkpointReleaseLocked(h.leases[effect.Participant], h.membershipRevision+uint64(i)+1)

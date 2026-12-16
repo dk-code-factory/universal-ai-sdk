@@ -3,6 +3,7 @@ package agents
 import (
 	"encoding/json"
 	"maps"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -57,7 +58,7 @@ func (h *Collaboration) checkpointCapabilityBatchLocked(build func(*Collaboratio
 	if owners.capabilities == nil {
 		owners.capabilities = map[string]checkpointStateOwner{}
 	}
-	shadow := &Collaboration{journal: b.draft, checkpointOwners: &owners, leases: h.leases, membershipRevision: h.membershipRevision}
+	shadow := &Collaboration{journal: b.draft, checkpointOwners: &owners, leases: h.leases, membershipRevision: h.membershipRevision, peers: h.peers}
 	if err := build(shadow); err != nil {
 		return err
 	}
@@ -68,6 +69,19 @@ func (h *Collaboration) checkpointCapabilityBatchLocked(build func(*Collaboratio
 func (h *Collaboration) checkpointCapabilityRowLocked(row checkpointStateRecord, terminal, use bool) error {
 	if h.journal == nil {
 		return nil
+	}
+	// Descriptive no-ops must not require fresh capacity during lease retirement.
+	if row.Grant == nil {
+		h.journal.mu.Lock()
+		unchanged := slices.ContainsFunc(h.journal.rows, func(old checkpointStateRecord) bool {
+			candidate := row
+			candidate.Version = old.Version
+			return old.Kind == row.Kind && old.ID == row.ID && reflect.DeepEqual(old, candidate)
+		})
+		h.journal.mu.Unlock()
+		if unchanged {
+			return nil
+		}
 	}
 	owners := h.checkpointOwners
 	if owners.capabilities == nil {
