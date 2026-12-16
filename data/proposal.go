@@ -1,0 +1,780 @@
+package data
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"reflect"
+	"time"
+)
+
+func (i *Instance[K, T]) Submit(ctx context.Context, proposal Proposal[T]) (Submission, error) {
+	return i.submit(ctx, proposal, Origin{}, nil, nil)
+}
+
+type buildPublication struct {
+	Contributions contributions
+	Fence         uint64
+	Owner         string
+	Manifest      SourceManifest
+	BuildKey      string
+	Selector      string
+	Generation    uint64
+	Run           RunID
+}
+
+func (i *Instance[K, T]) submit(ctx context.Context, proposal Proposal[T], origin Origin, authority *storedAuthority, build *buildPublication) (Submission, error) {
+	var receipt Submission
+	if e := i.pipeline.catalog.check(); e != nil {
+		return receipt, e
+	}
+	raw, e := i.rawProposal(proposal)
+	if e != nil {
+		return receipt, e
+	}
+	c := i.pipeline.catalog
+	order, e := i.pipeline.budgetOrder(ctx)
+	if e != nil {
+		return Submission{}, e
+	}
+	e = c.options.Store.update(ctx, func(st *storeState) error {
+		if st.Definitions[definitionKey(i.address.Namespace, i.address.PipelineID)].Revision != i.pipeline.spec.Revision {
+			return ErrContractMismatch
+		}
+		instance := ensureInstance(st, i.address, i.pipeline.spec.Contract.ID())
+		if raw.Base == "" {
+			raw.Base = instance.Head
+			request := addressKey(i.address) + ":proposal:" + raw.RequestKey
+			if old := st.Proposals[ProposalID(st.Requests[request])]; old != nil {
+				raw.Base = old.Receipts[raw.RequestKey].Base
+			} else if decision, ok := st.Decisions[ProposalID(st.Requests[request])]; ok {
+				raw.Base = decision.Receipts[raw.RequestKey].Base
+			}
+		}
+		hash := digest([]any{raw, origin, authority})
+		request := addressKey(i.address) + ":proposal:" + raw.RequestKey
+		if id := st.Requests[request]; id != "" {
+			old := st.Proposals[ProposalID(id)]
+			if old == nil {
+				decision, ok := st.Decisions[ProposalID(id)]
+				if !ok || decision.Receipts[raw.RequestKey].Digest != hash {
+					return ErrConflict
+				}
+				receipt = decision.Receipts[raw.RequestKey].Submission
+				return nil
+			}
+			if old.Receipts[raw.RequestKey].Digest != hash {
+				return ErrConflict
+			}
+			receipt = old.Receipts[raw.RequestKey].Submission
+			return nil
+		}
+		base := st.Snapshots[raw.Base]
+		if base == nil || base.Info.Address != i.address {
+			return ErrNotFound
+		}
+
+		pending := 0
+		for _, p := range st.Proposals {
+			if p.Address.Namespace == i.address.Namespace && p.Address.PipelineID == i.address.PipelineID && pendingProposal(p.State.Status) {
+				pending++
+			}
+		}
+		if pending >= i.pipeline.limits.MaxPendingProposals {
+			return ErrBusy
+		}
+		if e := validateChanges(st, base, raw, authority); e != nil {
+			return e
+		}
+		now := time.Now().UTC()
+		receipt = Submission{ID: ProposalID(newID()), Revision: 1, RunID: origin.RunID}
+		p := &storedProposal{DefinitionRevision: i.pipeline.spec.Revision, State: ProposalState[json.RawMessage]{Submission: receipt, Proposal: raw, Status: Queued, CreatedAt: now, UpdatedAt: now}, Address: i.address, Origin: origin, Authority: copyJSON(authority), Digest: hash, Receipts: map[string]storedReceipt{raw.RequestKey: {Digest: hash, Submission: receipt, Base: raw.Base}}}
+		if build != nil {
+			if e := validateRunFence(st, build); e != nil {
+				return e
+			}
+			p.Contributions = copyJSON(build.Contributions)
+			p.RunFence = build.Fence
+			p.RunOwner = build.Owner
+			manifest := copyJSON(build.Manifest)
+			p.Manifest = &manifest
+			p.BuildKey = build.BuildKey
+			p.Selector = build.Selector
+			p.Generation = build.Generation
+		}
+		st.Proposals[receipt.ID] = p
+		st.Requests[request] = string(receipt.ID)
+		return pipelineBudget(st, i.address, i.pipeline.policy.Budget.MaxBytes, order)
+	})
+	if e != nil {
+		return Submission{}, e
+	}
+	c.launch("proposal:"+string(receipt.ID), func() { i.review(receipt.ID) })
+	return receipt, nil
+}
+func proposalTerminal(s ProposalStatus) bool { return s != Queued && s != Reviewing }
+func pendingProposal(s ProposalStatus) bool {
+	return s == Queued || s == Reviewing || s == ChangesRequested || s == Conflicted
+}
+func validateChanges(st *storeState, base *storedSnapshot, p Proposal[json.RawMessage], authority *storedAuthority) error {
+	records := copyJSON(base.Records)
+	for _, change := range p.Changes {
+		if change.Kind == RetractSource {
+			if authority != nil && !authority.Writes.AllowDelete {
+				return ErrForbidden
+			}
+			if st.Sources[change.SourceRevision].ID == "" {
+				return ErrNotFound
+			}
+			for _, r := range records {
+				if (sourceSupported(r, change.SourceRevision, st) || contributionSupports(base.Contributions[r.Key], change.SourceRevision)) && authority != nil && !scopeAllows(authority.Scope, r.Scope) {
+					return ErrForbidden
+				}
+			}
+			continue
+		}
+		old, exists := records[change.Key]
+		if exists {
+			if old.Revision != change.ExpectedRevision {
+				return ErrConflict
+			}
+			if authority != nil && (!scopeAllows(authority.Scope, old.Scope) || change.Kind == Delete && !authority.Writes.AllowDelete || change.Kind == Put && !authority.Writes.AllowUpdate) {
+				return ErrForbidden
+			}
+		} else {
+			if change.Kind != Put || change.ExpectedRevision != 0 {
+				return ErrConflict
+			}
+			if authority != nil && !authority.Writes.AllowCreate {
+				return ErrForbidden
+			}
+		}
+		if change.Kind == Put {
+			r := change.Record
+			if r == nil {
+				return ErrInvalidRecord
+			}
+			if authority != nil && (!scopeAllows(authority.Scope, r.Scope) || authority.Writes.RequireSources && len(r.Sources) == 0) {
+				return ErrForbidden
+			}
+			if r.Key != change.Key {
+				if _, ok := records[r.Key]; ok {
+					return ErrConflict
+				}
+			}
+			if exists && r.ID != "" && r.ID != old.ID || !exists && r.ID != "" {
+				return ErrInvalidRecord
+			}
+			delete(records, change.Key)
+			records[r.Key] = *r
+		} else {
+			delete(records, change.Key)
+		}
+	}
+	return nil
+}
+func sourceSupported(r Record[json.RawMessage], id SourceRevisionID, st *storeState) bool {
+	source := st.Sources[id]
+	for _, ref := range r.Sources {
+		if ref.Revision == string(id) || ref.URI == source.URI && ref.Revision == source.Digest {
+			return true
+		}
+	}
+	return false
+}
+func (i *Instance[K, T]) Proposal(ctx context.Context, id ProposalID) (ProposalState[T], error) {
+	var out ProposalState[T]
+	var raw ProposalState[json.RawMessage]
+	e := i.pipeline.catalog.options.Store.read(ctx, func(st *storeState) error {
+		p := st.Proposals[id]
+		if p == nil {
+			d, ok := st.Decisions[id]
+			if !ok || d.Address != i.address {
+				return ErrNotFound
+			}
+			raw = ProposalState[json.RawMessage]{Submission: d.Submission, Status: d.State, Decision: copyJSON(d.Decision), PublishedSnapshot: d.Snapshot, CreatedAt: d.CreatedAt, UpdatedAt: d.UpdatedAt, FailureCode: d.FailureCode, HistoryPruned: true}
+			return nil
+		}
+		if p.Address != i.address {
+			return ErrNotFound
+		}
+		raw = copyJSON(p.State)
+		return nil
+	})
+	if e != nil {
+		return out, e
+	}
+	proposal, e := decodeProposal(i.pipeline.spec.Contract, raw.Proposal)
+	if e != nil {
+		return out, e
+	}
+	out = ProposalState[T]{raw.Submission, proposal, raw.Status, raw.Decision, raw.PublishedSnapshot, raw.CreatedAt, raw.UpdatedAt, raw.FailureCode, raw.HistoryPruned}
+	return out, nil
+}
+func (i *Instance[K, T]) WaitProposal(ctx context.Context, id ProposalID) (ProposalState[T], error) {
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		state, e := i.Proposal(ctx, id)
+		if e != nil {
+			return state, e
+		}
+		if proposalTerminal(state.Status) {
+			return state, nil
+		}
+		select {
+		case <-ctx.Done():
+			return state, ctx.Err()
+		case <-ticker.C:
+		}
+	}
+}
+func (i *Instance[K, T]) ReviseProposal(ctx context.Context, id ProposalID, expectedRevision uint64, replacement Proposal[T]) (Submission, error) {
+	return i.revise(ctx, id, expectedRevision, replacement, "")
+}
+func (i *Instance[K, T]) revise(ctx context.Context, id ProposalID, expectedRevision uint64, replacement Proposal[T], binding string, builds ...*buildPublication) (Submission, error) {
+	var receipt Submission
+	if e := i.pipeline.catalog.check(); e != nil {
+		return receipt, e
+	}
+	raw, e := i.rawProposal(replacement)
+	if e != nil {
+		return receipt, e
+	}
+	c := i.pipeline.catalog
+	order, e := i.pipeline.budgetOrder(ctx)
+	if e != nil {
+		return Submission{}, e
+	}
+	e = c.options.Store.update(ctx, func(st *storeState) error {
+		p := st.Proposals[id]
+		if p == nil || p.Address != i.address {
+			return ErrNotFound
+		}
+		if binding != "" && (p.Authority == nil || p.Authority.Binding != binding) {
+			return ErrForbidden
+		}
+		if prior, ok := p.Receipts[raw.RequestKey]; ok && (raw.Base == "" || binding != "") {
+			raw.Base = prior.Base
+		} else if raw.Base == "" {
+			raw.Base = st.Instances[addressKey(i.address)].Head
+		}
+		hash := digest([]any{raw, p.Origin, p.Authority})
+		if prior, ok := p.Receipts[raw.RequestKey]; ok {
+			if prior.Digest != hash || prior.ExpectedRevision != expectedRevision {
+				return ErrConflict
+			}
+			receipt = prior.Submission
+			return nil
+		}
+
+		if p.State.Submission.Revision != expectedRevision {
+			return ErrConflict
+		}
+		if p.State.Status != ChangesRequested && p.State.Status != Conflicted && p.State.Status != Rejected {
+			return ErrConflict
+		}
+		if raw.Base == "" {
+			raw.Base = st.Instances[addressKey(i.address)].Head
+		}
+		base := st.Snapshots[raw.Base]
+		if base == nil || base.Info.Address != i.address {
+			return ErrNotFound
+		}
+		if e := validateChanges(st, base, raw, p.Authority); e != nil {
+			return e
+		}
+		request := addressKey(i.address) + ":proposal:" + raw.RequestKey
+		if existing := st.Requests[request]; existing != "" && existing != string(id) {
+			return ErrConflict
+		}
+		if len(builds) > 0 {
+			if e := validateRunFence(st, builds[0]); e != nil {
+				return e
+			}
+			p.Contributions = copyJSON(builds[0].Contributions)
+		} else {
+			p.RunFence = 0
+			p.RunOwner = ""
+		}
+		p.State.Submission.Revision++
+		p.State.Proposal = raw
+		p.State.Status = Queued
+		p.State.Decision = ReviewDecision{}
+		p.State.FailureCode = ""
+		p.State.UpdatedAt = time.Now().UTC()
+		p.Owner = ""
+		p.Fence++
+		p.Grants = nil
+		p.Digest = digest([]any{raw, p.Origin, p.Authority})
+		p.Receipts[raw.RequestKey] = storedReceipt{Digest: hash, Submission: p.State.Submission, Base: raw.Base, ExpectedRevision: expectedRevision}
+		st.Requests[request] = string(id)
+		receipt = p.State.Submission
+		return pipelineBudget(st, i.address, i.pipeline.policy.Budget.MaxBytes, order)
+	})
+	if e != nil {
+		return Submission{}, e
+	}
+	c.launch("proposal:"+string(id), func() { i.review(id) })
+	return receipt, nil
+}
+func (i *Instance[K, T]) CancelProposal(ctx context.Context, id ProposalID) error {
+	return i.pipeline.catalog.options.Store.update(ctx, func(st *storeState) error {
+		p := st.Proposals[id]
+		if p == nil || p.Address != i.address {
+			return ErrNotFound
+		}
+		if p.State.Status == Published {
+			return ErrConflict
+		}
+		p.State.Status = Cancelled
+		p.State.UpdatedAt = time.Now().UTC()
+		p.Fence++
+		retainDecision(st, id, p)
+		return nil
+	})
+}
+func (i *Instance[K, T]) Approve(ctx context.Context, a Approval) (OverrideGrant, error) {
+	var grant OverrideGrant
+	if !validText(a.RequestKey) || !validText(a.Actor) || !validText(a.Reason) || len(a.Conflicts) == 0 || !a.ExpiresAt.After(time.Now()) {
+		return grant, ErrInvalidConfig
+	}
+	a = copyJSON(a)
+	e := i.pipeline.catalog.options.Store.update(ctx, func(st *storeState) error {
+		p := st.Proposals[a.ProposalID]
+		if p == nil || p.Address != i.address {
+			return ErrNotFound
+		}
+		for _, old := range p.Grants {
+			if old.RequestKey == a.RequestKey {
+				if !reflect.DeepEqual(old.Approval, a) {
+					return ErrConflict
+				}
+				grant = copyJSON(old)
+				return nil
+			}
+		}
+		if p.State.Status != Conflicted || p.State.Submission.Revision != a.ProposalRevision {
+			return ErrConflict
+		}
+		seen := map[string]bool{}
+		for _, ref := range a.Conflicts {
+			found := false
+			for _, conflict := range p.State.Decision.Conflicts {
+				if ref.ID == conflict.ID && reflect.DeepEqual(ref.Records, conflict.Records) {
+					found = true
+					break
+				}
+			}
+			if !found || seen[ref.ID] {
+				return ErrConflict
+			}
+			seen[ref.ID] = true
+		}
+		grant = OverrideGrant{a, GrantID(newID()), p.Digest}
+		p.Grants = append(p.Grants, grant)
+		p.RunFence = 0
+		p.RunOwner = ""
+		p.State.Status = Queued
+		p.State.UpdatedAt = time.Now().UTC()
+		p.Owner = ""
+		p.Fence++
+		return nil
+	})
+	if e != nil {
+		return OverrideGrant{}, e
+	}
+	i.pipeline.catalog.launch("proposal:"+string(a.ProposalID), func() { i.review(a.ProposalID) })
+	return grant, nil
+}
+func validGrants(p *storedProposal, current *storedSnapshot) []OverrideGrant {
+	valid := []OverrideGrant{}
+	for _, g := range p.Grants {
+		if g.ProposalRevision != p.State.Submission.Revision || g.ProposalDigest != p.Digest || !g.ExpiresAt.After(time.Now()) {
+			continue
+		}
+		ok := true
+		for _, ref := range g.Conflicts {
+			for _, record := range ref.Records {
+				found := false
+				for _, r := range current.Records {
+					if r.ID == record.ID && r.Revision == record.Revision {
+						found = true
+						break
+					}
+				}
+				if !found {
+					ok = false
+				}
+			}
+		}
+		if ok {
+			valid = append(valid, copyJSON(g))
+		}
+	}
+	return valid
+}
+func conflictsGranted(conflicts []Conflict, grants []OverrideGrant) bool {
+	if len(conflicts) == 0 {
+		return false
+	}
+	for _, conflict := range conflicts {
+		found := false
+		for _, grant := range grants {
+			for _, ref := range grant.Conflicts {
+				if ref.ID == conflict.ID && reflect.DeepEqual(ref.Records, conflict.Records) {
+					found = true
+				}
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
+}
+func (i *Instance[K, T]) review(id ProposalID) {
+	c := i.pipeline.catalog
+	ctx, cancel := context.WithTimeout(c.ctx, i.pipeline.limits.MaxRunDuration)
+	defer cancel()
+	var p storedProposal
+	claimed := false
+	e := c.options.Store.update(ctx, func(st *storeState) error {
+		sp := st.Proposals[id]
+		if sp == nil || sp.Address != i.address {
+			return ErrNotFound
+		}
+		if sp.State.Status == Reviewing && sp.Lease.Before(time.Now()) {
+			sp.State.Status = Interrupted
+			sp.State.FailureCode = "worker_lease_expired"
+			sp.Fence++
+			sp.State.UpdatedAt = time.Now()
+			return nil
+		}
+		if sp.DefinitionRevision != i.pipeline.spec.Revision {
+			sp.State.Status = Interrupted
+			sp.State.FailureCode = "definition_changed"
+			sp.Fence++
+			return nil
+		}
+		if sp.State.Status != Queued {
+			return nil
+		}
+		sp.State.Status = Reviewing
+		sp.Owner = c.owner
+		sp.Fence++
+		sp.Lease = time.Now().Add(60 * time.Second)
+		sp.State.UpdatedAt = time.Now()
+		p = copyJSON(*sp)
+		claimed = true
+		return nil
+	})
+	if e != nil || !claimed {
+		return
+	}
+	defer func() {
+		if recover() != nil {
+			i.finishProposal(id, p.Fence, Failed, ReviewDecision{}, "callback_panic")
+		}
+	}()
+	base := p.State.Proposal.Base
+	for attempt := 0; attempt <= i.pipeline.limits.MaxRevalidations; attempt++ {
+		view, e := i.OpenSnapshot(ctx, base)
+		if e != nil {
+			i.finishProposal(id, p.Fence, Failed, ReviewDecision{}, "base_unavailable")
+			return
+		}
+		var current storedSnapshot
+		e = c.options.Store.read(ctx, func(st *storeState) error {
+			snapshot := st.Snapshots[base]
+			if snapshot == nil {
+				return ErrNotFound
+			}
+			current = copyJSON(*snapshot)
+			p.Grants = validGrants(&p, snapshot)
+			return nil
+		})
+		if e != nil {
+			_ = view.Close()
+			i.finishProposal(id, p.Fence, Failed, ReviewDecision{}, "base_unavailable")
+			return
+		}
+		proposal, e := decodeProposal(i.pipeline.spec.Contract, p.State.Proposal)
+		if e != nil {
+			_ = view.Close()
+			i.finishProposal(id, p.Fence, Failed, ReviewDecision{}, "contract_invalid")
+			return
+		}
+		proposal.Base = base
+		key, e := i.typedKey()
+		if e != nil {
+			_ = view.Close()
+			i.finishProposal(id, p.Fence, Failed, ReviewDecision{}, "key_invalid")
+			return
+		}
+		request := ReviewRequest[K, T]{Key: key, Proposal: proposal, Current: view, Origin: p.Origin, Grants: copyJSON(p.Grants)}
+		decision, e := i.pipeline.spec.Guard.Review(ctx, request)
+		if e == nil {
+			e = validateDecision(decision, len(proposal.Changes))
+			if encoded, err := json.Marshal(decision); err != nil || len(encoded) > i.pipeline.limits.MaxProposalBytes {
+				e = ErrLimit
+			}
+		}
+		if e != nil {
+			_ = view.Close()
+			status := Failed
+			code := "guard_failed"
+			if ctx.Err() != nil {
+				status = Interrupted
+				code = "review_interrupted"
+			}
+			i.finishProposal(id, p.Fence, status, ReviewDecision{}, code)
+			return
+		}
+		decision = copyJSON(decision)
+		if decision.Kind == ReportConflict && !conflictsGranted(decision.Conflicts, p.Grants) && i.pipeline.spec.Resolver != nil {
+			resolution, err := i.pipeline.spec.Resolver.Resolve(ctx, request, copyJSON(decision.Conflicts))
+			if err != nil {
+				_ = view.Close()
+				i.finishProposal(id, p.Fence, Failed, decision, "resolver_failed")
+				return
+			}
+			switch resolution.Kind {
+			case KeepExisting:
+				decision = ReviewDecision{Kind: Reject, Reason: resolution.Reason}
+			case UseProposed:
+				decision = ReviewDecision{Kind: Accept, Reason: resolution.Reason}
+			case ReplaceProposal:
+				if resolution.Proposal == nil {
+					_ = view.Close()
+					i.finishProposal(id, p.Fence, Failed, decision, "resolver_invalid")
+					return
+				}
+				raw, err := i.rawProposal(*resolution.Proposal)
+				if err != nil {
+					_ = view.Close()
+					i.finishProposal(id, p.Fence, Failed, decision, "replacement_invalid")
+					return
+				}
+				p.State.Proposal = raw
+				p.State.Proposal.Base = base
+				p.Grants = nil
+				p.Digest = digest([]any{p.State.Proposal, p.Origin, p.Authority})
+				e = c.options.Store.update(ctx, func(st *storeState) error {
+					live := st.Proposals[id]
+					if live == nil || live.Fence != p.Fence || live.Owner != c.owner || live.State.Status != Reviewing {
+						return ErrInterrupted
+					}
+					if err := validateChanges(st, &current, p.State.Proposal, p.Authority); err != nil {
+						return err
+					}
+					live.State.Proposal = copyJSON(p.State.Proposal)
+					live.State.Submission.Revision++
+					live.Digest = p.Digest
+					live.Grants = nil
+					p.State.Submission = live.State.Submission
+					return nil
+				})
+				if e != nil {
+					_ = view.Close()
+					i.finishProposal(id, p.Fence, Failed, decision, "replacement_invalid")
+					return
+				}
+				_ = view.Close()
+				continue
+			case Unresolved:
+			default:
+				_ = view.Close()
+				i.finishProposal(id, p.Fence, Failed, decision, "resolver_invalid")
+				return
+			}
+		}
+		_ = view.Close()
+		if decision.Kind == ReportConflict && conflictsGranted(decision.Conflicts, p.Grants) {
+			decision.Kind = Accept
+		}
+		if decision.Kind != Accept {
+			status := Rejected
+			switch decision.Kind {
+			case RequestChanges:
+				status = ChangesRequested
+			case ReportConflict:
+				status = Conflicted
+			}
+			i.finishProposal(id, p.Fence, status, decision, "")
+			return
+		}
+		var next SnapshotID
+		var published SnapshotID
+		order, err := i.pipeline.budgetOrder(ctx)
+		if err != nil {
+			i.finishProposal(id, p.Fence, Failed, decision, "budget_read_failed")
+			return
+		}
+		e = c.options.Store.update(ctx, func(st *storeState) error {
+			live := st.Proposals[id]
+			if live == nil || live.Fence != p.Fence || live.Owner != c.owner || live.State.Status != Reviewing || live.Lease.Before(time.Now()) {
+				return ErrInterrupted
+			}
+			if live.RunFence > 0 {
+				run := st.Runs[live.Origin.RunID]
+				if run == nil || run.Fence != live.RunFence || run.Owner != live.RunOwner || run.Outcome.Status != RunRunning || !run.Lease.After(time.Now()) {
+					return ErrInterrupted
+				}
+			}
+			instance := st.Instances[addressKey(i.address)]
+			if st.Definitions[definitionKey(i.address.Namespace, i.address.PipelineID)].Revision != i.pipeline.spec.Revision {
+				return ErrInterrupted
+			}
+			targetHead := instance.Head
+			historical := false
+			if live.BuildKey != "" {
+				targetHead = instance.Heads[live.Selector]
+				if targetHead == "" {
+					targetHead = live.State.Proposal.Base
+				}
+				historical = instance.Desired[live.Selector] != live.Generation
+			}
+			if targetHead != base && !historical {
+				next = targetHead
+				return ErrStale
+			}
+			if e := validateChanges(st, &current, p.State.Proposal, p.Authority); e != nil {
+				return e
+			}
+			if len(p.Grants) > 0 && len(validGrants(live, &current)) != len(p.Grants) {
+				return ErrConflict
+			}
+			records, supports, e := applyChanges(st, &current, p.State.Proposal, live)
+			if e != nil {
+				return e
+			}
+			now := time.Now().UTC()
+			published = SnapshotID(newID())
+			manifest := current.Info.Manifest
+			if live.Manifest != nil {
+				manifest = *live.Manifest
+			}
+			instance.Revision++
+			info := SnapshotInfo{ID: published, Address: i.address, Revision: instance.Revision, CreatedAt: now, Manifest: copyJSON(manifest), BuildKey: live.BuildKey}
+			for _, record := range records {
+				encoded, err := json.Marshal(record)
+				if err != nil || len(encoded) > i.pipeline.limits.MaxRecordBytes {
+					return ErrLimit
+				}
+			}
+			st.Snapshots[published] = &storedSnapshot{Info: info, ContractID: i.pipeline.spec.Contract.ID(), Records: records, LastAccess: now, Contributions: supports}
+			if live.BuildKey == "" || instance.Desired[live.Selector] == live.Generation {
+				instance.Head = published
+				if live.BuildKey != "" {
+					instance.Heads[live.Selector] = published
+				}
+			}
+			if live.BuildKey == "" {
+				instance.Override++
+				for selector, head := range instance.Heads {
+					if head == base {
+						instance.Heads[selector] = published
+					}
+				}
+			}
+			if live.BuildKey != "" && len(p.Grants) > 0 {
+				instance.Override++
+			}
+			instance.LastSuccess = now
+			live.State.Proposal = p.State.Proposal
+			live.State.Status = Published
+			live.State.Decision = decision
+			live.State.PublishedSnapshot = published
+			live.State.UpdatedAt = now
+			retainDecision(st, id, live)
+			return pipelineBudget(st, i.address, i.pipeline.policy.Budget.MaxBytes, order)
+		})
+		if errors.Is(e, ErrStale) {
+			if i.pipeline.spec.Concurrency == RejectStale {
+				i.finishProposal(id, p.Fence, Conflicted, ReviewDecision{Kind: ReportConflict, Reason: "accepted head changed"}, "stale_base")
+				return
+			}
+			base = next
+			continue
+		}
+		if e != nil {
+			status := Failed
+			code := "publication_failed"
+			if errors.Is(e, ErrConflict) || errors.Is(e, ErrForbidden) {
+				status = Conflicted
+				code = "revision_conflict"
+			}
+			if errors.Is(e, ErrInterrupted) || ctx.Err() != nil {
+				status = Interrupted
+				code = "publication_interrupted"
+			}
+			if errors.Is(e, ErrCommitUncertain) {
+				return
+			}
+			i.finishProposal(id, p.Fence, status, decision, code)
+			return
+		}
+		c.emit(Event{Kind: "proposal.published", Address: i.address, ProposalID: id, RunID: p.Origin.RunID, SnapshotID: published})
+		return
+	}
+	i.finishProposal(id, p.Fence, Conflicted, ReviewDecision{Kind: ReportConflict, Reason: "revalidation limit exceeded"}, "revalidation_limit")
+}
+func validateDecision(d ReviewDecision, changes int) error {
+	switch d.Kind {
+	case Accept, Reject:
+	case RequestChanges:
+		if len(d.Repairs) == 0 {
+			return ErrInvalidRecord
+		}
+	case ReportConflict:
+		if len(d.Conflicts) == 0 {
+			return ErrInvalidRecord
+		}
+	default:
+		return ErrInvalidRecord
+	}
+	ids := map[string]bool{}
+	for _, r := range d.Repairs {
+		if r.ChangeIndex < 0 || r.ChangeIndex >= changes || !validText(r.Correction) {
+			return ErrInvalidRecord
+		}
+	}
+	for _, c := range d.Conflicts {
+		if !validText(c.ID) || ids[c.ID] || c.ChangeIndex < 0 || c.ChangeIndex >= changes {
+			return ErrInvalidRecord
+		}
+		ids[c.ID] = true
+	}
+	return nil
+}
+func (i *Instance[K, T]) finishProposal(id ProposalID, fence uint64, status ProposalStatus, d ReviewDecision, code string) {
+	applied := false
+	e := i.pipeline.catalog.options.Store.update(context.Background(), func(st *storeState) error {
+		p := st.Proposals[id]
+		if p == nil || p.Owner != i.pipeline.catalog.owner || p.Fence != fence || p.State.Status != Reviewing {
+			return nil
+		}
+		p.State.Status = status
+		p.State.Decision = d
+		p.State.FailureCode = code
+		p.State.UpdatedAt = time.Now().UTC()
+		retainDecision(st, id, p)
+		applied = true
+		return nil
+	})
+	if e == nil && applied {
+		i.pipeline.catalog.emit(Event{Kind: "proposal." + string(status), Address: i.address, ProposalID: id, FailureCode: code})
+	}
+}
+func retainDecision(st *storeState, id ProposalID, p *storedProposal) {
+	st.Decisions[id] = storedDecision{Address: p.Address, CreatedAt: p.State.CreatedAt, FailureCode: p.State.FailureCode, State: p.State.Status, Submission: p.State.Submission, Decision: copyJSON(p.State.Decision), Grants: copyJSON(p.Grants), Snapshot: p.State.PublishedSnapshot, Receipts: copyJSON(p.Receipts), UpdatedAt: p.State.UpdatedAt}
+}
+
+func validateRunFence(st *storeState, build *buildPublication) error {
+	run := st.Runs[build.Run]
+	if run == nil || run.Owner != build.Owner || run.Fence != build.Fence || run.Outcome.Status != RunRunning || !run.Lease.After(time.Now()) {
+		return ErrInterrupted
+	}
+	return nil
+}

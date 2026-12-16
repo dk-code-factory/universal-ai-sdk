@@ -1,0 +1,545 @@
+package data
+
+import (
+	"context"
+	"encoding/json"
+	"sort"
+	"time"
+)
+
+func defaultRetention() RetentionPolicy {
+	return RetentionPolicy{
+		Snapshots: SnapshotRetention{KeepLast: 5, IdleTTL: 7 * 24 * time.Hour, Eviction: LeastRecentlyUsed},
+		Sources:   SourceRetention{EvidenceMode: CapturedEvidence, UnreferencedTTL: 7 * 24 * time.Hour},
+		History:   HistoryRetention{RejectedProposalTTL: 7 * 24 * time.Hour, RunDetailsTTL: 14 * 24 * time.Hour, DecisionTTL: 90 * 24 * time.Hour},
+		Pins:      PinPolicy{LeaseDuration: 60 * time.Second, RenewEvery: 20 * time.Second}, Budget: RetentionBudget{MaxBytes: 512 << 20, OnFull: RejectGrowth},
+	}
+}
+func validateRetention(p RetentionPolicy) error {
+	if p.Snapshots.KeepLast < 0 || p.Snapshots.MaxAge < 0 || p.Snapshots.IdleTTL < 0 || p.Sources.UnreferencedTTL < 0 || p.History.RejectedProposalTTL < 0 || p.History.RunDetailsTTL < 0 || p.History.DecisionTTL < 0 || p.Pins.LeaseDuration <= 0 || p.Pins.RenewEvery <= 0 || p.Pins.RenewEvery >= p.Pins.LeaseDuration || p.Budget.MaxBytes < 0 {
+		return ErrInvalidConfig
+	}
+	if p.Snapshots.Eviction != "" && p.Snapshots.Eviction != LeastRecentlyUsed && p.Snapshots.Eviction != OldestFirst {
+		return ErrInvalidConfig
+	}
+	if p.Sources.EvidenceMode != "" && p.Sources.EvidenceMode != CapturedEvidence && p.Sources.EvidenceMode != ReferenceMetadata {
+		return ErrInvalidConfig
+	}
+	if p.Budget.OnFull != "" && p.Budget.OnFull != RejectGrowth {
+		return ErrInvalidConfig
+	}
+	return nil
+}
+func protectedSnapshots(st *storeState, now time.Time) map[SnapshotID]bool {
+	protected := map[SnapshotID]bool{}
+	active := map[string]bool{}
+	for _, pin := range st.Pins {
+		if pin.Expires.After(now) {
+			protected[pin.Snapshot] = true
+			if snapshot := st.Snapshots[pin.Snapshot]; snapshot != nil {
+				active[addressKey(snapshot.Info.Address)] = true
+			}
+		}
+	}
+	for key, instance := range st.Instances {
+		definition := st.Definitions[definitionKey(instance.Address.Namespace, instance.Address.PipelineID)]
+		if definition.Mode == Durable || active[key] {
+			protected[instance.Head] = true
+			for _, head := range instance.Heads {
+				protected[head] = true
+			}
+		}
+	}
+	for _, p := range st.Proposals {
+		if p.State.Status == Queued || p.State.Status == Reviewing || p.State.Status == ChangesRequested || p.State.Status == Conflicted {
+			protected[p.State.Proposal.Base] = true
+		}
+	}
+	for _, r := range st.Runs {
+		if r.Outcome.Status == RunQueued || r.Outcome.Status == RunRunning {
+			protected[r.Base] = true
+			for _, binding := range r.Manifest.Bindings {
+				if source := st.Sources[binding.Revision]; source.Upstream != nil {
+					protected[source.Upstream.ID] = true
+				}
+			}
+		}
+	}
+	// Every retained downstream snapshot protects exact upstream evidence, even
+	// when that downstream snapshot itself is optional history.
+	for _, snapshot := range st.Snapshots {
+		for _, binding := range snapshot.Info.Manifest.Bindings {
+			if source := st.Sources[binding.Revision]; source.Upstream != nil {
+				protected[source.Upstream.ID] = true
+			}
+		}
+	}
+	return protected
+}
+func referencedSources(st *storeState) map[SourceRevisionID]bool {
+	referenced := map[SourceRevisionID]bool{}
+	for _, snapshot := range st.Snapshots {
+		for _, binding := range snapshot.Info.Manifest.Bindings {
+			referenced[binding.Revision] = true
+		}
+		for _, r := range snapshot.Records {
+			for _, ref := range r.Sources {
+				if st.Sources[SourceRevisionID(ref.Revision)].ID != "" {
+					referenced[SourceRevisionID(ref.Revision)] = true
+				}
+			}
+		}
+	}
+	for _, p := range st.Proposals {
+		if p.State.Status == Queued || p.State.Status == Reviewing || p.State.Status == ChangesRequested || p.State.Status == Conflicted {
+			if p.Manifest != nil {
+				for _, binding := range p.Manifest.Bindings {
+					referenced[binding.Revision] = true
+				}
+			}
+			for _, change := range p.State.Proposal.Changes {
+				if change.SourceRevision != "" {
+					referenced[change.SourceRevision] = true
+				}
+			}
+		}
+	}
+	for _, run := range st.Runs {
+		if run.Outcome.Status == RunQueued || run.Outcome.Status == RunRunning {
+			for _, binding := range run.Manifest.Bindings {
+				referenced[binding.Revision] = true
+			}
+		}
+	}
+	return referenced
+}
+func pipelineBytes(st *storeState, a Address) int64 {
+	total := int64(0)
+	sources := map[SourceRevisionID]bool{}
+	for _, snapshot := range st.Snapshots {
+		if snapshot.Info.Address.Namespace == a.Namespace && snapshot.Info.Address.PipelineID == a.PipelineID {
+			b, _ := json.Marshal(snapshot)
+			total += int64(len(b))
+			for _, binding := range snapshot.Info.Manifest.Bindings {
+				sources[binding.Revision] = true
+			}
+		}
+	}
+	for _, proposal := range st.Proposals {
+		if proposal.Address.Namespace == a.Namespace && proposal.Address.PipelineID == a.PipelineID {
+			b, _ := json.Marshal(proposal)
+			total += int64(len(b))
+			if proposal.Manifest != nil {
+				for _, binding := range proposal.Manifest.Bindings {
+					sources[binding.Revision] = true
+				}
+			}
+		}
+	}
+	for _, run := range st.Runs {
+		if run.Address.Namespace == a.Namespace && run.Address.PipelineID == a.PipelineID {
+			b, _ := json.Marshal(run)
+			total += int64(len(b))
+			for _, binding := range run.Manifest.Bindings {
+				sources[binding.Revision] = true
+			}
+		}
+	}
+	for _, decision := range st.Decisions {
+		if decision.Address.Namespace == a.Namespace && decision.Address.PipelineID == a.PipelineID {
+			b, _ := json.Marshal(decision)
+			total += int64(len(b))
+		}
+	}
+	ownerKey := definitionKey(a.Namespace, a.PipelineID)
+	for id, owners := range st.SourceOwners {
+		for _, owner := range owners {
+			if owner == ownerKey {
+				sources[id] = true
+			}
+		}
+	}
+	for id := range sources {
+		b, _ := json.Marshal(st.Sources[id])
+		total += int64(len(b))
+	}
+	return total
+}
+func pipelineBudget(st *storeState, a Address, max int64, orders ...[]SnapshotID) error {
+	if max == 0 || pipelineBytes(st, a) <= max {
+		return nil
+	}
+	protected := protectedSnapshots(st, time.Now())
+	candidates := []*storedSnapshot{}
+	for id, snapshot := range st.Snapshots {
+		if snapshot.Info.Address.Namespace == a.Namespace && snapshot.Info.Address.PipelineID == a.PipelineID && !protected[id] {
+			candidates = append(candidates, snapshot)
+		}
+	}
+	rank := map[SnapshotID]int{}
+	if len(orders) > 0 {
+		for index, id := range orders[0] {
+			rank[id] = index + 1
+		}
+	}
+	sort.Slice(candidates, func(i, j int) bool {
+		a, aok := rank[candidates[i].Info.ID]
+		b, bok := rank[candidates[j].Info.ID]
+		if aok != bok {
+			return aok
+		}
+		if aok && bok && a != b {
+			return a < b
+		}
+		return candidates[i].LastAccess.Before(candidates[j].LastAccess)
+	})
+	for _, candidate := range candidates {
+		removeSnapshot(st, candidate.Info.ID)
+		for id, p := range st.Proposals {
+			if p.Address.Namespace == a.Namespace && p.Address.PipelineID == a.PipelineID && proposalTerminal(p.State.Status) && p.State.Status != ChangesRequested && p.State.Status != Conflicted && st.Snapshots[p.State.PublishedSnapshot] == nil {
+				retainDecision(st, id, p)
+				delete(st.Proposals, id)
+			}
+		}
+		for id, r := range st.Runs {
+			if r.Address.Namespace == a.Namespace && r.Address.PipelineID == a.PipelineID && r.Outcome.Status != RunQueued && r.Outcome.Status != RunRunning && st.Snapshots[r.Outcome.Snapshot] == nil {
+				delete(st.Runs, id)
+			}
+		}
+		for key, id := range st.Builds {
+			if st.Runs[id] == nil {
+				delete(st.Builds, key)
+			}
+		}
+		for key, id := range st.Requests {
+			if st.Proposals[ProposalID(id)] == nil && st.Decisions[ProposalID(id)].Submission.ID == "" {
+				var run struct {
+					ID   RunID
+					Hash string
+				}
+				if json.Unmarshal([]byte(id), &run) == nil && st.Runs[run.ID] != nil {
+					continue
+				}
+				delete(st.Requests, key)
+			}
+		}
+		referenced := referencedSources(st)
+		ownerKey := definitionKey(a.Namespace, a.PipelineID)
+		for sourceID, owners := range st.SourceOwners {
+			if referenced[sourceID] {
+				continue
+			}
+			remaining := []string{}
+			removed := false
+			for _, owner := range owners {
+				if owner == ownerKey {
+					removed = true
+				} else {
+					remaining = append(remaining, owner)
+				}
+			}
+			if removed {
+				if len(remaining) == 0 {
+					delete(st.Sources, sourceID)
+					delete(st.SourceOwners, sourceID)
+				} else {
+					st.SourceOwners[sourceID] = remaining
+				}
+			}
+		}
+		if pipelineBytes(st, a) <= max {
+			return nil
+		}
+	}
+	return ErrLimit
+}
+func removeSnapshot(st *storeState, id SnapshotID) {
+	delete(st.Snapshots, id)
+	for _, instance := range st.Instances {
+		if instance.Head == id {
+			instance.Head = ""
+		}
+		for selector, head := range instance.Heads {
+			if head == id {
+				delete(instance.Heads, selector)
+			}
+		}
+	}
+}
+func (c *Catalog) Collect(ctx context.Context) (RetentionReport, error) {
+	var report RetentionReport
+	if e := c.check(); e != nil {
+		return report, e
+	}
+	now := time.Now()
+	type candidate struct {
+		snapshot storedSnapshot
+		rank     float64
+	}
+	candidates := []candidate{}
+	policies := map[string]RetentionPolicy{}
+	definitions := map[string]definition{}
+	c.mu.Lock()
+	for id, d := range c.definitions {
+		policies[id] = d.retention()
+		definitions[id] = d
+	}
+	c.mu.Unlock()
+	e := c.options.Store.read(ctx, func(st *storeState) error {
+		protected := protectedSnapshots(st, now)
+		for id, snapshot := range st.Snapshots {
+			if snapshot.Info.Address.Namespace == c.options.Namespace && definitions[snapshot.Info.Address.PipelineID] != nil && !protected[id] {
+				candidates = append(candidates, candidate{snapshot: *snapshot})
+			}
+		}
+		return nil
+	})
+	if e != nil {
+		return report, e
+	}
+	for index := range candidates {
+		candidate := &candidates[index]
+		candidate.rank = definitions[candidate.snapshot.Info.Address.PipelineID].snapshotRank(candidate.snapshot.Info)
+	}
+	sort.Slice(candidates, func(i, j int) bool {
+		a, b := candidates[i], candidates[j]
+		ak, bk := addressKey(a.snapshot.Info.Address), addressKey(b.snapshot.Info.Address)
+		if ak != bk {
+			return ak < bk
+		}
+		if a.rank != b.rank {
+			return a.rank < b.rank
+		}
+		policy := policies[a.snapshot.Info.Address.PipelineID]
+		if policy.Snapshots.Eviction == OldestFirst {
+			return a.snapshot.Info.CreatedAt.Before(b.snapshot.Info.CreatedAt)
+		}
+		return a.snapshot.LastAccess.Before(b.snapshot.LastAccess)
+	})
+	e = c.options.Store.update(ctx, func(st *storeState) error {
+		before, _ := json.Marshal(st)
+		for id, pin := range st.Pins {
+			if !pin.Expires.After(now) {
+				delete(st.Pins, id)
+			}
+		}
+		protected := protectedSnapshots(st, now)
+		// Counts apply per keyed instance, excluding its current heads.
+		counts := map[string]int{}
+		for _, s := range st.Snapshots {
+			instance := st.Instances[addressKey(s.Info.Address)]
+			if instance != nil {
+				definition := st.Definitions[definitionKey(s.Info.Address.Namespace, s.Info.Address.PipelineID)]
+				if s.Info.ID != instance.Head || definition.Mode != Durable {
+					counts[addressKey(s.Info.Address)]++
+				}
+			}
+		}
+		for _, candidate := range candidates {
+			id := candidate.snapshot.Info.ID
+			snapshot := st.Snapshots[id]
+			if snapshot == nil || protected[id] {
+				continue
+			}
+			p := policies[snapshot.Info.Address.PipelineID]
+			key := addressKey(snapshot.Info.Address)
+			eligible := counts[key] > p.Snapshots.KeepLast || p.Snapshots.MaxAge > 0 && now.Sub(snapshot.Info.CreatedAt) > p.Snapshots.MaxAge || p.Snapshots.IdleTTL > 0 && now.Sub(snapshot.LastAccess) > p.Snapshots.IdleTTL
+			definition := st.Definitions[definitionKey(snapshot.Info.Address.Namespace, snapshot.Info.Address.PipelineID)]
+			if definition.Mode == Ephemeral {
+				eligible = true
+			}
+			if p.Budget.MaxBytes > 0 && pipelineBytes(st, snapshot.Info.Address) > p.Budget.MaxBytes {
+				eligible = true
+			}
+			if eligible {
+				removeSnapshot(st, id)
+				report.Snapshots++
+				counts[key]--
+			}
+		}
+		for id, p := range st.Proposals {
+			policy, ok := policies[p.Address.PipelineID]
+			if !ok || p.Address.Namespace != c.options.Namespace {
+				continue
+			}
+			if !proposalTerminal(p.State.Status) || p.State.Status == ChangesRequested || p.State.Status == Conflicted {
+				continue
+			}
+			if st.Snapshots[p.State.PublishedSnapshot] != nil {
+				continue
+			}
+			ttl := policy.History.RejectedProposalTTL
+			if p.State.Status == Published {
+				ttl = policy.History.DecisionTTL
+			}
+			if ttl > 0 && now.Sub(p.State.UpdatedAt) > ttl {
+				retainDecision(st, id, p)
+				delete(st.Proposals, id)
+				report.Proposals++
+			}
+		}
+		for id, run := range st.Runs {
+			policy, ok := policies[run.Address.PipelineID]
+			if !ok || run.Address.Namespace != c.options.Namespace || run.Outcome.Status == RunQueued || run.Outcome.Status == RunRunning {
+				continue
+			}
+			if policy.History.RunDetailsTTL > 0 && now.Sub(run.UpdatedAt) > policy.History.RunDetailsTTL {
+				delete(st.Runs, id)
+				report.Runs++
+			}
+		}
+		contentNeeded := map[SourceRevisionID]bool{}
+		for _, snapshot := range st.Snapshots {
+			policy, known := policies[snapshot.Info.Address.PipelineID]
+			if snapshot.Info.Address.Namespace != c.options.Namespace || !known || policy.Sources.EvidenceMode != ReferenceMetadata {
+				for _, b := range snapshot.Info.Manifest.Bindings {
+					contentNeeded[b.Revision] = true
+				}
+			}
+		}
+		for _, p := range st.Proposals {
+			if p.State.Status == Queued || p.State.Status == Reviewing || p.State.Status == ChangesRequested || p.State.Status == Conflicted {
+				if p.Manifest != nil {
+					for _, b := range p.Manifest.Bindings {
+						contentNeeded[b.Revision] = true
+					}
+				}
+			}
+		}
+		for _, run := range st.Runs {
+			if run.Outcome.Status == RunQueued || run.Outcome.Status == RunRunning {
+				for _, b := range run.Manifest.Bindings {
+					contentNeeded[b.Revision] = true
+				}
+			}
+		}
+		referenced := referencedSources(st)
+		for id, source := range st.Sources {
+			if referenced[id] {
+				if !contentNeeded[id] && len(source.Content) > 0 {
+					source.Content = nil
+					source.ContentOmitted = true
+					st.Sources[id] = source
+				}
+				continue
+			}
+			owners := st.SourceOwners[id]
+			eligible := len(owners) > 0
+			ownedHere := false
+			for _, owner := range owners {
+				definition, ok := st.Definitions[owner]
+				if !ok {
+					eligible = false
+					continue
+				}
+				ttl := definition.Retention.Sources.UnreferencedTTL
+				if ttl <= 0 || now.Sub(source.CapturedAt) <= ttl {
+					eligible = false
+				}
+				for pipelineID := range policies {
+					if owner == definitionKey(c.options.Namespace, pipelineID) {
+						ownedHere = true
+					}
+				}
+			}
+			if eligible && ownedHere {
+				delete(st.Sources, id)
+				delete(st.SourceOwners, id)
+				report.Sources++
+			}
+		}
+		for id, decision := range st.Decisions {
+			policy, ok := policies[decision.Address.PipelineID]
+			if !ok || decision.Address.Namespace != c.options.Namespace || st.Proposals[id] != nil || st.Snapshots[decision.Snapshot] != nil {
+				continue
+			}
+			if ttl := policy.History.DecisionTTL; ttl > 0 && now.Sub(decision.UpdatedAt) > ttl {
+				delete(st.Decisions, id)
+			}
+		}
+		for key, id := range st.Requests {
+			if st.Proposals[ProposalID(id)] == nil && st.Decisions[ProposalID(id)].Submission.ID == "" {
+				var stored struct {
+					ID   RunID
+					Hash string
+				}
+				if json.Unmarshal([]byte(id), &stored) == nil && st.Runs[stored.ID] != nil {
+					continue
+				}
+				delete(st.Requests, key)
+			}
+		}
+		for key, id := range st.Builds {
+			if st.Runs[id] == nil {
+				delete(st.Builds, key)
+			}
+		}
+		after, _ := json.Marshal(st)
+		report.BytesReclaimed = int64(len(before) - len(after))
+		return nil
+	})
+	return report, e
+}
+
+// Pin retains a named immutable snapshot until closed (and renews its lease).
+// It is useful for host workflows that retain evidence without an access handle.
+func (v *ReadView[T]) Pin(ctx context.Context, name string) (*Pin, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if e := v.check(ctx); e != nil {
+		return nil, e
+	}
+	if !validText(name) {
+		return nil, ErrInvalidKey
+	}
+	id, e := v.catalog.addPin(ctx, v.info.ID, v.lease, name)
+	if e != nil {
+		return nil, e
+	}
+	return &Pin{catalog: v.catalog, id: id}, nil
+}
+
+type Pin struct {
+	catalog *Catalog
+	id      string
+}
+
+func (p *Pin) Close() error { return p.catalog.dropPin(p.id) }
+
+func (p *Pipeline[K, T]) budgetOrder(ctx context.Context) ([]SnapshotID, error) {
+	type item struct {
+		info SnapshotInfo
+		last time.Time
+		rank float64
+	}
+	items := []item{}
+	e := p.catalog.options.Store.read(ctx, func(st *storeState) error {
+		for _, snapshot := range st.Snapshots {
+			if snapshot.Info.Address.Namespace == p.catalog.options.Namespace && snapshot.Info.Address.PipelineID == p.spec.ID {
+				items = append(items, item{info: copyJSON(snapshot.Info), last: snapshot.LastAccess})
+			}
+		}
+		return nil
+	})
+	if e != nil {
+		return nil, e
+	}
+	for index := range items {
+		items[index].rank = p.snapshotRank(items[index].info)
+	}
+	sort.Slice(items, func(i, j int) bool {
+		a, b := items[i], items[j]
+		if a.rank != b.rank {
+			return a.rank < b.rank
+		}
+		if p.policy.Snapshots.Eviction == OldestFirst {
+			return a.info.CreatedAt.Before(b.info.CreatedAt)
+		}
+		return a.last.Before(b.last)
+	})
+	order := make([]SnapshotID, 0, len(items))
+	for _, item := range items {
+		order = append(order, item.info.ID)
+	}
+	return order, nil
+}
