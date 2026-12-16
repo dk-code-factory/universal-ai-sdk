@@ -288,6 +288,9 @@ func (j *checkpointJournal) stage(id string, record checkpointJournalRecord) (*c
 	if !checkpointOptionalLabel(record.CapabilityDecisionID) || !checkpointRecordLabel(record.ID) || !checkpointRecordLabel(record.TransactionID) || !checkpointRecordLabel(record.Owner) || !checkpointRecordLabel(record.Kind) || !checkpointOptionalLabel(record.RequestID) || !checkpointOptionalLabel(record.RootID) || !checkpointOptionalLabel(record.ParentID) || !record.Error.valid() || !checkpointOneOf(record.Disposition, "applied", "rejected", "stale", "conflict", "observed") || record.Mutation == "audit" && len(record.Changes) != 0 {
 		return nil, checkpointFailure(errCheckpointInvalid, "journal_record", nil)
 	}
+	if err := checkpointValidateDelivery(record, previous, options.Content, checkpointReadLimits{MaxBytes: int64(options.MaxBytes), MaxRecords: options.MaxEntries}, options.MaxRecordHistory); err != nil {
+		return nil, err
+	}
 	if err := checkpointValidateNative(record, previous, options.Content, checkpointReadLimits{MaxBytes: int64(options.MaxBytes), MaxRecords: options.MaxEntries}, options.MaxRecordHistory); err != nil {
 		return nil, err
 	}
@@ -314,6 +317,9 @@ func (j *checkpointJournal) stage(id string, record checkpointJournalRecord) (*c
 	}
 	if !checkpointCoordinatorGraph(record.Coordinator, x, previous) {
 		return nil, checkpointFailure(errCheckpointInvalid, "coordinator_identity", nil)
+	}
+	if !checkpointPeerGraph(record, x, previous) {
+		return nil, checkpointFailure(errCheckpointInvalid, "delivery_source", nil)
 	}
 	for _, ref := range record.References {
 		if !x.reference(ref) {
@@ -342,6 +348,15 @@ func (j *checkpointJournal) stage(id string, record checkpointJournalRecord) (*c
 		return nil, checkpointFailure(errCheckpointLimit, "journal_record_bytes", nil)
 	}
 	cost := checkpointJournalBudget{Entries: 1, Bytes: uint64(len(raw)), History: uint64(len(record.Changes))}
+	if (record.PeerDecision != nil) != (reservation.Kind == "peer_decision") || (record.DeliveryEvent != nil) != (reservation.Kind == "delivery") {
+		return nil, checkpointFailure(errCheckpointInvalid, "delivery_reservation", nil)
+	}
+	if record.PeerDecision != nil || record.DeliveryEvent != nil {
+		cost.History++
+		if record.DeliveryEvent != nil {
+			cost.Physical++
+		}
+	}
 	if (record.Coordinator != nil) != checkpointOneOf(reservation.Kind, "coordinator_request", "coordinator_validator") || record.Coordinator != nil && reservation.Kind != record.Kind {
 		return nil, checkpointFailure(errCheckpointInvalid, "coordinator_reservation", nil)
 	}
@@ -368,7 +383,7 @@ func (j *checkpointJournal) stage(id string, record checkpointJournalRecord) (*c
 		cost.Physical++
 	}
 	validation := cost.Bytes + x.validationBytes
-	if record.Native != nil || record.Callback != nil || record.Coordinator != nil || record.StatusPolicy != nil {
+	if record.Native != nil || record.Callback != nil || record.Coordinator != nil || record.StatusPolicy != nil || record.PeerDecision != nil || record.DeliveryEvent != nil {
 		validation += historyBytes
 	}
 	for _, row := range result {

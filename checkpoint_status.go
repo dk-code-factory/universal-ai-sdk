@@ -266,7 +266,7 @@ func checkpointValidateStatusPolicy(r checkpointJournalRecord, previous []checkp
 	fail := func() error { return checkpointFailure(errCheckpointInvalid, "status_history", nil) }
 	resultPhase := checkpointOneOf(v.Phase, "finalized", "published", "overflow")
 	returnedPhase := v.Phase == "returned" || resultPhase
-	if r.Kind != "status_policy" || r.Owner != "work" || r.Native != nil || r.Callback != nil || r.Coordinator != nil || v.Report.Host && v.Report.Supervisor || !checkpointRecordLabel(v.ReportID) || !checkpointRecordLabel(v.Report.Key) || v.Revision != v.Report.Revision+1 || !checkpointRecordLabel(v.FinalID) || !checkpointRecordLabel(v.PublicationID) || v.FinalID == v.PublicationID || r.Terminal != returnedPhase {
+	if r.Kind != "status_policy" || r.Owner != "work" || r.Native != nil || r.Callback != nil || r.Coordinator != nil || r.PeerDecision != nil || r.DeliveryEvent != nil || v.Report.Host && v.Report.Supervisor || !checkpointRecordLabel(v.ReportID) || !checkpointRecordLabel(v.Report.Key) || v.Revision != v.Report.Revision+1 || !checkpointRecordLabel(v.FinalID) || !checkpointRecordLabel(v.PublicationID) || v.FinalID == v.PublicationID || r.Terminal != returnedPhase {
 		return fail()
 	}
 	if v.Stage != nil && v.Report.TaskID == "" {

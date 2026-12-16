@@ -76,6 +76,8 @@ type checkpointJournalChange struct {
 	After  *checkpointStateRecord `json:"after"`
 }
 type checkpointJournalRecord struct {
+	PeerDecision         *checkpointPeerDecision       `json:"peerDecision,omitempty"`
+	DeliveryEvent        *checkpointDeliveryEvent      `json:"deliveryEvent,omitempty"`
 	CapabilityDecisionID string                        `json:"capabilityDecisionId,omitempty"`
 	StatusPolicy         *checkpointStatusPolicyRecord `json:"statusPolicy,omitempty"`
 	Coordinator          *checkpointCoordinatorRecord  `json:"coordinator,omitempty"`

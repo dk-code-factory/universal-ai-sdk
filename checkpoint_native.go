@@ -12,6 +12,7 @@ import (
 // They deliberately do not manufacture the work/membership state owned by the
 // other producers. Complete capture must bind these identities to that graph.
 type checkpointNativeRecord struct {
+	DeliveryID        string                   `json:"deliveryId,omitempty"`
 	Supervisor        *checkpointRecipient     `json:"supervisor,omitempty"`
 	InitialAssignment bool                     `json:"initialAssignment,omitempty"`
 	Outcome           *checkpointOutcomeRecord `json:"outcome,omitempty"`
@@ -25,6 +26,7 @@ type checkpointNativeRecord struct {
 
 type checkpointNativeKey struct{}
 type checkpointNativeObserver struct {
+	deliveryID        string
 	content           checkpointContentConfiguration
 	supervisor        *checkpointRecipient
 	initialAssignment bool
@@ -88,6 +90,9 @@ func checkpointValidateNative(r checkpointJournalRecord, previous []checkpointJo
 		return nil
 	}
 	fail := func() error { return checkpointFailure(errCheckpointInvalid, "native_history", nil) }
+	if !checkpointDeliveryNative(v, previous) {
+		return fail()
+	}
 	if !checkpointRecordLabel(v.IntentID) || r.Owner != "controller" || r.Kind != "native" || r.Mutation != "physical" || r.Disposition != "observed" || r.Terminal != (v.Phase == "waited") || len(r.Changes) != 0 || len(r.References) != 0 || r.RequestID != "" || r.RootID != "" || r.ParentID != "" || r.Attempt != 0 || v.Phase != "waited" && r.Error != (checkpointSafeError{Category: "none"}) {
 		return fail()
 	}
@@ -133,6 +138,9 @@ func checkpointValidateNative(r checkpointJournalRecord, previous []checkpointJo
 		before = prior.Physical
 		next := map[string]string{"intent": "submitting waited", "submitting": "accepted waited", "accepted": "queued", "queued": "running finalizing", "running": "invoked finalizing", "invoked": "returned", "returned": "finalizing", "finalizing": "accounted", "accounted": "waited"}
 		allowed = checkpointOneOf(v.Phase, strings.Fields(next[prior.Phase])...)
+	}
+	if prior != nil && prior.DeliveryID != v.DeliveryID {
+		return fail()
 	}
 	if !v.Incomplete && (!allowed || prior == nil && v.Phase != "intent" || before.TaskID != "" && before.TaskID != p.TaskID || v.Phase == "accepted" && p.TaskID == "" || v.Phase == "finalizing" && checkpointOneOf(prior.Phase, "queued", "running") && p.Invoked) {
 		return fail()
@@ -233,7 +241,7 @@ func (h *Collaboration) checkpointNativeIntentLocked(r *collaborationIntentReque
 	if s := h.supervisor; s != nil && s.lease == r.intent.lease && checkpointOneOf(r.intent.kind, "supervisor", "schema_repair") {
 		supervisor = &checkpointRecipient{s.alias, s.lease.agent.c.id, s.roleID, s.lease.revision}
 	}
-	observer := &checkpointNativeObserver{content: j.snapshot.Options.Content, supervisor: supervisor, initialAssignment: r.intent.kind == "assignment", journal: j, reservation: reservation, id: newID(), physical: p, collaboration: h, correlation: r.intent.correlation, agentID: r.intent.lease.agent.c.id}
+	observer := &checkpointNativeObserver{deliveryID: r.intent.deliveryID, content: j.snapshot.Options.Content, supervisor: supervisor, initialAssignment: r.intent.kind == "assignment", journal: j, reservation: reservation, id: newID(), physical: p, collaboration: h, correlation: r.intent.correlation, agentID: r.intent.lease.agent.c.id}
 	r.checkpoint = observer
 	r.context = context.WithValue(r.context, checkpointNativeKey{}, observer)
 	return observer.observe("intent", "", false, nil, nil)
@@ -294,7 +302,7 @@ func (o *checkpointNativeObserver) prepare(phase, task string, invoked bool, mon
 	position := j.snapshot.Position
 	j.mu.Unlock()
 	id := o.id + "-" + strconv.FormatUint(o.sequence+1, 10)
-	record := checkpointJournalRecord{ID: id, TransactionID: id, Owner: "controller", Kind: "native", Mutation: "physical", Disposition: "observed", Terminal: phase == "waited", Before: position, Native: &checkpointNativeRecord{Supervisor: o.supervisor, InitialAssignment: o.initialAssignment, Incomplete: poisoned, IntentID: o.id, Phase: phase, Physical: p, Money: money, LedgerRecorded: (phase == "accounted" || poisoned && phase == "waited") && o.ledgerRecorded}, Error: checkpointSafeError{Category: "none"}}
+	record := checkpointJournalRecord{ID: id, TransactionID: id, Owner: "controller", Kind: "native", Mutation: "physical", Disposition: "observed", Terminal: phase == "waited", Before: position, Native: &checkpointNativeRecord{DeliveryID: o.deliveryID, Supervisor: o.supervisor, InitialAssignment: o.initialAssignment, Incomplete: poisoned, IntentID: o.id, Phase: phase, Physical: p, Money: money, LedgerRecorded: (phase == "accounted" || poisoned && phase == "waited") && o.ledgerRecorded}, Error: checkpointSafeError{Category: "none"}}
 	if phase == "waited" {
 		record.Native.Outcome = o.outcomeRecord
 		record.Error = safe
@@ -368,7 +376,7 @@ func (o *checkpointNativeObserver) accounting(cost Spending, invoked bool, ledge
 }
 
 func checkpointTerminalValidation(kind string, options checkpointJournalOptions) uint64 {
-	if kind == "status_policy" || kind == "native" || kind == "callback" || kind == "coordinator_request" || kind == "coordinator_validator" {
+	if kind == "delivery" || kind == "status_policy" || kind == "native" || kind == "callback" || kind == "coordinator_request" || kind == "coordinator_validator" {
 		return 3*options.MaxBytes + options.MaxRecordBytes
 	}
 	return 2*options.MaxBytes + options.MaxRecordBytes

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"reflect"
 	"strings"
+	"time"
 )
 
 // Original request facts are independent of decision application and of the
@@ -215,7 +216,7 @@ func checkpointValidateCoordinator(r checkpointJournalRecord, previous []checkpo
 		} else if parent != nil && (parent.Request.Review != nil || q.Source.Participant != parent.Request.Source.Participant || q.Source.AgentID != parent.Request.Source.AgentID || q.MembershipRevision != parent.Request.MembershipRevision) {
 			return fail()
 		}
-		if r.Mutation != "audit" || v.Physical != nil || v.DecisionID != "" || v.Expected != (checkpointOwnerRevision{}) || !checkpointOneOf(v.State, "pending", "repair", "accept", "redirect", "update", "reject", "stop", "request_repair", "completed", "rejected", "expired", "revised", "repair_requested", "updated", "stopped", "failed", "cancelled", "exhausted") {
+		if r.Mutation != "audit" || v.Physical != nil || v.DecisionID != "" || v.Expected != (checkpointOwnerRevision{}) || !checkpointOneOf(v.State, "pending", "repair", "accept", "redirect", "update", "reject", "stop", "request_repair", "completed", "rejected", "expired", "revised", "repair_requested", "updated", "stopped", "failed", "cancelled", "exhausted", "invalidated") {
 			return fail()
 		}
 		if prior == nil {
@@ -322,21 +323,25 @@ func (h *Collaboration) checkpointCoordinatorAdmitLocked(r *coordinatorRecord) e
 	r.checkpoint = o
 	return nil
 }
-func (h *Collaboration) checkpointCoordinatorStateLocked(r *coordinatorRecord) {
-	o := r.checkpoint
+func (o *checkpointCoordinatorObserver) stateRecord(state string, deadline time.Time) (checkpointCoordinatorRecord, bool) {
 	if o == nil || o.terminal {
-		return
+		return checkpointCoordinatorRecord{}, false
 	}
 	v := o.row
 	v.Incomplete = o.err != nil
-	v.State = r.row.State
-	v.WaitDeadline, _ = checkpointTime(r.deadline)
+	v.State = state
+	v.WaitDeadline, _ = checkpointTime(deadline)
 	if !checkpointOneOf(v.State, "pending", "repair") {
 		v.Phase = "closed"
 	} else {
 		v.Phase = "repair"
 	}
-	if v.State == o.row.State && v.WaitDeadline == o.row.WaitDeadline && v.Phase != "closed" {
+	return v, v.State != o.row.State || v.WaitDeadline != o.row.WaitDeadline || v.Phase == "closed"
+}
+func (h *Collaboration) checkpointCoordinatorStateLocked(r *coordinatorRecord) {
+	o := r.checkpoint
+	v, changed := o.stateRecord(r.row.State, r.deadline)
+	if !changed {
 		return
 	}
 	if err := o.appendLocked(v, false); err != nil {

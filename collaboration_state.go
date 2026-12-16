@@ -181,6 +181,7 @@ func (h *Collaboration) coordinatorCommitLocked(r *coordinatorRecord, d Coordina
 	if err != nil {
 		return err
 	}
+	observedRouting := h.coordinatorRevisionLocked()
 	controllers := make(map[string]*controller)
 	if supervisor := h.supervisorDecisionLeaseLocked(r, d); supervisor != nil {
 		controllers[supervisor.agent.c.id] = supervisor.agent.c
@@ -282,12 +283,81 @@ func (h *Collaboration) coordinatorCommitLocked(r *coordinatorRecord, d Coordina
 			newLeases[effect.Participant] = &collaborationLease{agent: effect.Agent, stop: make(chan struct{}), handle: h, context: life, cancel: cancel, revision: h.membershipRevision + uint64(i) + 1}
 		}
 	}
-	if err := h.checkpointCoordinatorCapabilitiesLocked(r, d, metadata, groups, grantMaps, newLeases, participantPlan, workPlan); err != nil {
+	var wait *coordinatorRecord
+	var waitPlan peerCommitPlan
+	deadline := r.deadline
+	if d.Kind == "revise" {
+		deadline = minCoordinatorDeadline(c.options.Clock.Now().Add(c.options.Timeout), r.row.Request.RootDeadline)
+	}
+	if d.Kind == "request_repair" {
+		wait = h.prepareReviewRepairLocked(r, reviewTarget, d)
+		waitPlan = peerCommitPlan{assignments: []*assignedAssignment{wait.route.assignment}, aliases: []string{wait.row.Request.Proposal.Participant}, leases: []*collaborationLease{wait.route.source}, content: d.Guidance}
+	}
+	var installs []func()
+	prepareRouting := func(s *Collaboration) error {
+		if err := h.checkpointRetireRoutingLocked(s, workPlan, &installs); err != nil {
+			return err
+		}
+		var repair *CoordinatorRepair
+		request := r.checkpoint.row.Request
+		var repairRequest *checkpointCoordinatorRequest
+		routingPlan := &plan
+		if wait != nil {
+			if err := s.checkpointCoordinatorAdmitLocked(wait); err != nil {
+				return err
+			}
+			repairRequest = &wait.checkpoint.row.Request
+			q := wait.row.Request
+			repair = &CoordinatorRepair{RequestID: q.ID, RootID: q.RootID, ParentID: q.ParentID, Attempt: q.Attempt, Deadline: q.Deadline, RootDeadline: q.RootDeadline}
+			waitPlan.prepared = []*peerDelivery{h.peerPrepareDeliveryLocked(wait.route, waitPlan, 0, repair)}
+			routingPlan = &waitPlan
+		} else if d.Kind == "revise" {
+			q := r.row.Request
+			repair = &CoordinatorRepair{RequestID: q.ID, RootID: q.RootID, ParentID: q.ParentID, Attempt: q.Attempt, Deadline: deadline, RootDeadline: q.RootDeadline}
+		}
+		kind, content := d.Kind, d.Content
+		if kind == "accept" {
+			kind = "approve"
+		}
+		if repair != nil {
+			content = d.Guidance
+		}
+		state := map[string]string{"accept": "accept", "redirect": "redirect", "reject": "reject", "update": "updated", "request_repair": "repair_requested", "revise": "repair", "stop": "stop"}[d.Kind]
+		if err := checkpointPrepareRequest(s, r, state, deadline, &installs); err != nil {
+			return err
+		}
+		if err := h.checkpointRoutingLocked(s.journal, r.route, PeerDecision{ID: d.ID, Kind: kind, Content: content, Reason: d.Reason}, d.Revision, observedRouting, &request, repairRequest, routingPlan, repair); err != nil {
+			return err
+		}
+		if d.Kind == "stop" {
+			for _, route := range h.peers.routes {
+				if route.row.Proposal.WorkID == d.WorkID && !route.terminal && route.remaining == 0 {
+					if x := h.coordinatorForRouteLocked(route); x != nil && x != r {
+						if err := checkpointPrepareRequest(s, x, "stopped", x.deadline, &installs); err != nil {
+							return err
+						}
+					}
+				}
+			}
+		}
+		return nil
+	}
+	if err := h.checkpointCoordinatorCapabilitiesLocked(r, d, metadata, groups, grantMaps, newLeases, participantPlan, workPlan, prepareRouting); err != nil {
+		if wait != nil {
+			wait.route.cancel()
+		}
 		for _, lease := range newLeases {
 			lease.cancel()
 		}
 		return err
 	}
+	for _, install := range installs {
+		install()
+	}
+	if wait != nil && wait.checkpoint != nil {
+		wait.checkpoint.h = h
+	}
+
 	// All potential failures precede this point. No outside callback participates
 	// in the commit, and native intent goroutines cannot run until h.mu is released.
 	h.applyWorkEffectsLocked(workPlan)
@@ -333,7 +403,7 @@ func (h *Collaboration) coordinatorCommitLocked(r *coordinatorRecord, d Coordina
 	switch d.Kind {
 	case "request_repair":
 		h.coordinatorEndRequestLocked(r)
-		h.installReviewRepairLocked(r, reviewTarget, d)
+		h.installReviewRepairLocked(wait, waitPlan)
 		h.peerFinishLocked(r.route, "repair_requested", nil)
 	case "accept", "redirect":
 		h.coordinatorEndRequestLocked(r)
@@ -345,7 +415,7 @@ func (h *Collaboration) coordinatorCommitLocked(r *coordinatorRecord, d Coordina
 	case "revise":
 		r.row.State = "repair"
 		r.row.Guidance = d.Guidance
-		h.coordinatorArmLocked(r, minCoordinatorDeadline(c.options.Clock.Now().Add(c.options.Timeout), r.row.Request.RootDeadline))
+		h.coordinatorArmLocked(r, deadline)
 		// Guidance uses the same C2 delivery claim/normal native admission. It is not
 		// a second authoritative work admission. Settlement leaves the root waiting.
 		r.route.repairWaiting = true

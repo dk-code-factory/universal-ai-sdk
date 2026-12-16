@@ -234,6 +234,16 @@ func TestCheckpointCapabilityCoordinatorReassignmentSharesCut(t *testing.T) {
 	f.h.coordinatorDecision(d)
 	journalFailIf(t, !coordinatorResultFor(t, f.h, "permit").Applied, "permit rejected")
 	permit := f.h.Snapshot().ParticipantPolicy.SelfUpdates[0]
+	_, err = assignedTool(t, a, "peer", map[string]any{"action": "propose", "key": "old-source", "recipients": []string{"b"}, "content": "old source"})
+	journalError(t, err, nil)
+	pending := collabReceive(t, f.h.CoordinatorRequests())
+	_, err = assignedTool(t, b, "peer", map[string]any{"action": "propose", "key": "old-recipient", "recipients": []string{"a"}, "content": "old recipient"})
+	journalError(t, err, nil)
+	approved := collabReceive(t, f.h.CoordinatorRequests())
+	deliveryDecision := coordinatorDecisionFor(approved, "old-recipient", "accept")
+	f.h.coordinatorDecision(deliveryDecision)
+	journalFailIf(t, !coordinatorResultFor(t, f.h, deliveryDecision.ID).Applied, "recipient approval failed")
+	collabEventually(t, func() bool { return len(deliveryFacts(t, f.h)) == 2 })
 	_, err = assignedTool(t, b, "coordinate", map[string]any{"action": "state", "key": "retire", "effects": CoordinatorEffects{Metadata: []CoordinatorMetadata{{Participant: "b", Values: map[string]string{"status": "reassign"}}}}})
 	journalError(t, err, nil)
 	req = collabReceive(t, f.h.CoordinatorRequests())
@@ -243,6 +253,12 @@ func TestCheckpointCapabilityCoordinatorReassignmentSharesCut(t *testing.T) {
 	result := coordinatorResultFor(t, f.h, "retire")
 	journalFailIf(t, !result.Applied, result)
 	journalFailIf(t, capabilityRow(t, f.h, permit.ID).State != "reassigned", "retirement missing")
+	facts := deliveryFacts(t, f.h)
+	journalFailIf(t, len(facts) != 3 || facts[2].Phase != "invalidated" || facts[2].Delivery.Recipient != facts[0].Delivery.Recipient, "retired delivery changed identity", facts)
+	f.h.mu.Lock()
+	closed := f.h.coordinator.byID[pending.ID].checkpoint.terminal
+	f.h.mu.Unlock()
+	journalFailIf(t, !closed, "retired source request remained open")
 	state, _, _ := runtimeJournalState(t, f.h)
 	found := false
 	for _, record := range state.Records {

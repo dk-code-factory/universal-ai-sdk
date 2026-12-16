@@ -148,6 +148,7 @@ type peerRoute struct {
 	deliveries    []*peerDelivery
 }
 type peerDelivery struct {
+	checkpoint *checkpointDeliveryObserver
 	assignment *assignedAssignment
 
 	row      PeerDelivery
@@ -610,6 +611,7 @@ func (h *Collaboration) peerDecisionLocked(input PeerDecision) {
 
 // peerCommitPlan describes validated routing intents without applying them.
 type peerCommitPlan struct {
+	prepared    []*peerDelivery
 	assignments []*assignedAssignment
 
 	aliases []string
@@ -736,8 +738,36 @@ func (h *Collaboration) peerCommitLocked(route *peerRoute, d PeerDecision) error
 		}
 		return err
 	}
+	if h.journal != nil {
+		return h.checkpointPeerCommitLocked(route, d, plan)
+	}
 	h.peerApplyLocked(route, plan)
 	return nil
+}
+
+func (h *Collaboration) peerPrepareDeliveryLocked(route *peerRoute, plan peerCommitPlan, i int, repair *CoordinatorRepair) *peerDelivery {
+	proposal, lease := route.row.Proposal, plan.leases[i]
+	delivery := &peerDelivery{lease: lease, claimed: make(chan struct{}), row: PeerDelivery{SenderAssignmentID: proposal.AssignmentID, SenderEpoch: proposal.Epoch, Correlation: Correlation{CollaborationID: h.id, WorkID: proposal.WorkID, Participant: plan.aliases[i]}, ID: newID(), ProposalID: proposal.ProposalID, AgentID: lease.agent.c.id, Sender: proposal.Participant, SenderAgentID: proposal.AgentID, SenderTaskID: proposal.TaskID, Content: plan.content, State: "approved"}}
+	if repair != nil {
+		delivery.row.Purpose = "repair"
+		delivery.row.Repair = repair
+	}
+	if route.work.pipeline != nil {
+		a := plan.assignments[i]
+		delivery.assignment = a
+		delivery.row.AssignmentID = a.row.AssignmentID
+		delivery.row.Epoch = a.row.Epoch
+	} else if route.work.assigned != nil {
+		for _, a := range route.work.assigned.assignments {
+			if a.lease == lease {
+				delivery.assignment = a
+				delivery.row.AssignmentID = a.row.AssignmentID
+				delivery.row.Epoch = a.row.Epoch
+				break
+			}
+		}
+	}
+	return delivery
 }
 
 // peerApplyLocked installs prepared routing intents after all transaction
@@ -750,7 +780,7 @@ func (h *Collaboration) peerApplyLocked(route *peerRoute, plan peerCommitPlan) {
 	}
 	p := h.peers
 	proposal := route.row.Proposal
-	aliases, leases, content := plan.aliases, plan.leases, plan.content
+	leases, content := plan.leases, plan.content
 	if route.work.pipeline != nil {
 		if len(plan.assignments) != len(leases) {
 			h.peerFinishLocked(route, "rejected", ErrPipeline)
@@ -767,28 +797,18 @@ func (h *Collaboration) peerApplyLocked(route *peerRoute, plan peerCommitPlan) {
 	route.row.ApprovedContent = content
 	route.remaining = len(leases)
 	p.deliveries += len(leases)
-	for i, lease := range leases {
-		delivery := &peerDelivery{lease: lease, claimed: make(chan struct{}), row: PeerDelivery{SenderAssignmentID: proposal.AssignmentID, SenderEpoch: proposal.Epoch, Correlation: Correlation{CollaborationID: h.id, WorkID: proposal.WorkID, Participant: aliases[i]}, ID: newID(), ProposalID: proposal.ProposalID, AgentID: lease.agent.c.id, Sender: proposal.Participant, SenderAgentID: proposal.AgentID, SenderTaskID: proposal.TaskID, Content: content, State: "approved"}}
-		if route.repairWaiting {
-			delivery.row.Purpose = "repair"
-			r := h.coordinatorForRouteLocked(route)
-			req := r.row.Request
-			delivery.row.Repair = &CoordinatorRepair{RequestID: req.ID, RootID: req.RootID, ParentID: req.ParentID, Attempt: req.Attempt, Deadline: r.deadline, RootDeadline: req.RootDeadline}
-		}
-		if route.work.pipeline != nil {
-			a := plan.assignments[i]
-			delivery.assignment = a
-			delivery.row.AssignmentID = a.row.AssignmentID
-			delivery.row.Epoch = a.row.Epoch
-		} else if route.work.assigned != nil {
-			for _, a := range route.work.assigned.assignments {
-				if a.lease == lease {
-					delivery.assignment = a
-					delivery.row.AssignmentID = a.row.AssignmentID
-					delivery.row.Epoch = a.row.Epoch
-					break
-				}
+	for i := range leases {
+		var delivery *peerDelivery
+		if len(plan.prepared) != 0 {
+			delivery = plan.prepared[i]
+		} else {
+			var repair *CoordinatorRepair
+			if route.repairWaiting {
+				r := h.coordinatorForRouteLocked(route)
+				q := r.row.Request
+				repair = &CoordinatorRepair{RequestID: q.ID, RootID: q.RootID, ParentID: q.ParentID, Attempt: q.Attempt, Deadline: r.deadline, RootDeadline: q.RootDeadline}
 			}
+			delivery = h.peerPrepareDeliveryLocked(route, plan, i, repair)
 		}
 		route.deliveries = append(route.deliveries, delivery)
 		go h.peerDeliver(route, delivery)
@@ -812,13 +832,17 @@ func (h *Collaboration) peerInboxLocked(inv CollaborationInvocation) []PeerDeliv
 			}
 			c := delivery.lease.agent.c
 			c.mu.Lock()
-			same := c.running != nil && c.running.handle == delivery.boundary && c.running.id == inv.TaskID && (route.work.pipeline == nil || c.running.assignment == delivery.assignment && delivery.assignment.row.Epoch == delivery.row.Epoch)
+			same := c.running != nil && c.running.handle == delivery.boundary && c.running.id == inv.TaskID && (delivery.assignment == nil || c.running.assignment == delivery.assignment && delivery.assignment.row.Epoch == delivery.row.Epoch)
 			c.mu.Unlock()
 			if !same {
 				continue
 			}
-			delivery.row.Mode = "tool"
-			delivery.row.TaskID = inv.TaskID
+			row := delivery.row
+			row.Mode, row.TaskID, row.State = "tool", inv.TaskID, "delivered"
+			if err := h.checkpointObserveDeliveryLocked(delivery, row, inv.TaskID, checkpointSafeError{Category: "none"}); err != nil {
+				continue
+			}
+			delivery.row = row
 			h.peerSettleDeliveryLocked(route, delivery, Outcome{}, nil, "delivered")
 			close(delivery.claimed)
 			out = append(out, copyPeerDelivery(delivery.row))
@@ -861,11 +885,22 @@ func (h *Collaboration) peerDeliver(route *peerRoute, delivery *peerDelivery) {
 	}
 	c := delivery.lease.agent.c
 	c.mu.Lock()
-	if c.running != nil && c.running.correlation.WorkID == delivery.row.WorkID && c.running.ctx.Err() == nil && (route.work.pipeline == nil || c.running.assignment == delivery.assignment && delivery.assignment.row.Epoch == delivery.row.Epoch) {
-		delivery.boundary = c.running.handle
-		delivery.row.State = "waiting"
+	var candidate *TaskHandle
+	boundaryTaskID := ""
+	if c.running != nil && c.running.correlation.WorkID == delivery.row.WorkID && c.running.ctx.Err() == nil && (delivery.assignment == nil || c.running.assignment == delivery.assignment && delivery.assignment.row.Epoch == delivery.row.Epoch) {
+		candidate, boundaryTaskID = c.running.handle, c.running.id
 	}
 	c.mu.Unlock()
+	if candidate != nil {
+		row := delivery.row
+		row.State = "waiting"
+		if err := h.checkpointObserveDeliveryLocked(delivery, row, boundaryTaskID, checkpointSafeError{Category: "none"}); err != nil {
+			h.peerSettleDeliveryLocked(route, delivery, Outcome{}, err, "cancelled")
+			h.mu.Unlock()
+			return
+		}
+		delivery.boundary, delivery.row = candidate, row
+	}
 	boundary := delivery.boundary
 	h.mu.Unlock()
 	if boundary != nil {
@@ -893,8 +928,14 @@ func (h *Collaboration) peerDeliver(route *peerRoute, delivery *peerDelivery) {
 	}
 	// This claim wins over all later peer-inbox reads, even while submission waits
 	// for a synchronous acceptance callback. No SDK lock encloses submitOwned.
-	delivery.row.State = "dispatching"
-	delivery.row.Mode = "turn"
+	row := delivery.row
+	row.State, row.Mode = "dispatching", "turn"
+	if err := h.checkpointObserveDeliveryLocked(delivery, row, boundaryTaskID, checkpointSafeError{Category: "none"}); err != nil {
+		h.peerSettleDeliveryLocked(route, delivery, Outcome{}, err, "cancelled")
+		h.mu.Unlock()
+		return
+	}
+	delivery.row = row
 	payload := copyPeerDelivery(delivery.row)
 	kind := "peer"
 	if route.repairWaiting {
@@ -909,7 +950,7 @@ func (h *Collaboration) peerDeliver(route *peerRoute, delivery *peerDelivery) {
 		rootID = deadline.RootID
 		sourceDeadline = deadline.Deadline
 	}
-	result, err := h.runNativeIntent(route.context, collaborationNativeIntent{assignment: delivery.assignment, kind: kind, rootID: rootID, proposalID: payload.ProposalID, deadline: sourceDeadline, lease: delivery.lease, correlation: payload.Correlation, prompt: string(encoded), event: func(e Event) { h.peerEmit(delivery, e) }})
+	result, err := h.runNativeIntent(route.context, collaborationNativeIntent{deliveryID: payload.ID, assignment: delivery.assignment, kind: kind, rootID: rootID, proposalID: payload.ProposalID, deadline: sourceDeadline, lease: delivery.lease, correlation: payload.Correlation, prompt: string(encoded), event: func(e Event) { h.peerEmit(delivery, e) }})
 	h.mu.Lock()
 	delivery.row.TaskID = result.TaskID
 	if errors.Is(err, ErrBackpressure) && !errors.Is(err, ErrCollaborationLimit) {
@@ -930,6 +971,11 @@ func (h *Collaboration) peerSettleDeliveryLocked(route *peerRoute, delivery *pee
 	if delivery.terminal {
 		return
 	}
+	if o := delivery.checkpoint; o != nil && o.row.Phase != state {
+		row := delivery.row
+		row.State = state
+		_ = h.checkpointObserveDeliveryLocked(delivery, row, o.row.BoundaryTaskID, checkpointClassifyError(err))
+	}
 	delivery.terminal = true
 	delivery.row.State = state
 	delivery.row.Outcome = outcome
@@ -937,28 +983,42 @@ func (h *Collaboration) peerSettleDeliveryLocked(route *peerRoute, delivery *pee
 	route.remaining--
 	h.peers.deliveries--
 	if route.remaining == 0 {
-		if route.repairWaiting && route.context.Err() == nil {
-			return
-		}
 		var failure error
 		for _, d := range route.deliveries {
 			failure = errors.Join(failure, d.row.Outcome.Err)
 		}
-		terminal := "completed"
-		if failure != nil {
-			terminal = "failed"
+		terminal := route.completion(failure != nil)
+		if terminal == "" {
+			return
 		}
 		if route.context.Err() != nil {
-			terminal = "cancelled"
 			failure = errors.Join(failure, route.context.Err())
 		}
 		if route.terminalState != "" {
-			terminal = route.terminalState
 			failure = errors.Join(failure, route.terminalErr)
 		}
 		h.peerFinishLocked(route, terminal, failure)
 	}
 }
+func (route *peerRoute) completion(failed bool) string {
+	if route.remaining != 0 || route.repairWaiting && route.context.Err() == nil {
+		return ""
+	}
+	if route.terminalState != "" {
+		return route.terminalState
+	}
+	if route.context.Err() != nil {
+		return "cancelled"
+	}
+	if failed {
+		return "failed"
+	}
+	return "completed"
+}
+func (delivery *peerDelivery) retires(retired bool) bool {
+	return !delivery.terminal && retired && (delivery.row.State == "approved" || delivery.row.State == "waiting")
+}
+
 func (h *Collaboration) peerBusyLocked(participant string) bool {
 	if h.peers == nil {
 		return false

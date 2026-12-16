@@ -723,29 +723,45 @@ func (h *Collaboration) replacementReceiptSpaceLocked() int {
 // Claimed deliveries and live recipient-only repair waits do not emit a receipt.
 // Retiring a source with zero remaining deliveries terminates even a repair wait.
 func (h *Collaboration) replacementRetirementReceiptsLocked(retiring map[*assignedAssignment]bool) int {
+	receipts, _ := h.visitPeerRetirementLocked(retiring, nil)
+	return receipts
+}
+func (h *Collaboration) visitPeerRetirementLocked(retiring map[*assignedAssignment]bool, visit func(*peerRoute, *peerDelivery, string) error) (int, error) {
 	if h.peers == nil {
-		return 0
+		return 0, nil
 	}
 	receipts := 0
 	for _, route := range h.peers.routes {
-		if route.terminal {
-			continue
+		future := *route
+		if retiring[route.assignment] {
+			future.terminalState = "invalidated"
 		}
-		if retiring[route.assignment] && route.remaining == 0 {
-			receipts++
-			continue
-		}
-		remaining := route.remaining
 		for _, delivery := range route.deliveries {
-			if !delivery.terminal && (retiring[route.assignment] || retiring[delivery.assignment]) && (delivery.row.State == "approved" || delivery.row.State == "waiting") {
-				remaining--
+			if delivery.retires(retiring[route.assignment] || retiring[delivery.assignment]) {
+				future.remaining--
+				if visit != nil {
+					if err := visit(route, delivery, "invalidated"); err != nil {
+						return 0, err
+					}
+				}
 			}
 		}
-		if remaining == 0 && remaining < route.remaining && (!route.repairWaiting || route.context.Err() != nil) {
+		state := ""
+		if !route.terminal && retiring[route.assignment] && route.remaining == 0 {
+			state = "invalidated"
+		} else if !route.terminal && future.remaining < route.remaining {
+			state = future.completion(true)
+		}
+		if state != "" {
 			receipts++
+			if visit != nil {
+				if err := visit(route, nil, state); err != nil {
+					return 0, err
+				}
+			}
 		}
 	}
-	return receipts
+	return receipts, nil
 }
 
 func (h *Collaboration) replacementFenceLocked(w *collaborationWork, a *assignedAssignment) *ownershipFence {
