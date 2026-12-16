@@ -9,6 +9,7 @@ import (
 // Supervisor observations describe the original adapter. Native work, C3 host
 // validation and W1 status callbacks retain their own physical/accounting owners.
 type checkpointSupervisorRecord struct {
+	Incomplete     bool                `json:"incomplete,omitempty"`
 	RequestID      string              `json:"requestId"`
 	RootID         string              `json:"rootId"`
 	WorkID         string              `json:"workId"`
@@ -33,6 +34,7 @@ type checkpointSupervisorRecord struct {
 	Error          checkpointSafeError `json:"error"`
 }
 type checkpointSupervisorObserver struct {
+	incomplete  bool
 	h           *Collaboration
 	reservation string
 	row         checkpointSupervisorRecord
@@ -61,6 +63,7 @@ func (h *Collaboration) checkpointSupervisorAdmitLocked(s *collaborationSupervis
 	}
 	v := checkpointSupervisorRecord{RequestID: r.record.RequestID, RootID: r.record.RootID, WorkID: r.record.WorkID, RoleID: s.roleID, Participant: s.alias, AgentID: s.lease.agent.c.id, Epoch: s.lease.revision, MaxAttempts: n, Deadline: stamp, Phase: "admitted", State: "pending", Error: checkpointSafeError{Category: "none"}}
 	probe := v
+	probe.Incomplete = true
 	probe.Phase, probe.State, probe.SchedulingDone = "status_final", "cancelled", true
 	probe.Attempt, probe.StatusRevision = ^uint64(0), ^uint64(0)
 	probe.NativeIntentID, probe.StatusReportID = newID(), newID()
@@ -111,7 +114,13 @@ func (h *Collaboration) checkpointSupervisorLocked(r *supervisorRequest, phase s
 	if status != nil {
 		v.StatusReportID, v.StatusState, v.StatusRevision = status.ReportID, status.State, status.Decision.Revision
 	}
+	v.Incomplete = o.incomplete
+	if o.incomplete && !(v.SchedulingDone && !v.StatusPending) {
+		o.row = v
+		return nil
+	}
 	if err := o.append(v); err != nil {
+		o.incomplete, o.row = true, v
 		h.checkpointFailLocked(err)
 		return err
 	}
@@ -178,7 +187,7 @@ func checkpointValidateSupervisor(r checkpointJournalRecord, records []checkpoin
 	if !checkpointOptionalLabel(v.NativeIntentID) || !checkpointOptionalLabel(v.DecisionID) || !checkpointOptionalLabel(v.StatusReportID) || !checkpointOneOf(v.State, "pending", "queued", "submitted", "decided", "failed", "cancelled") || !checkpointOneOf(v.StatusState, "", "pending", "committed", "unchanged", "rejected") {
 		return fail()
 	}
-	if v.StatusPending != (v.StatusReportID != "" && v.StatusState == "pending") || v.SchedulingDone && !checkpointOneOf(v.State, "decided", "failed", "cancelled") || v.Applied && checkpointOneOf(v.Phase, "admitted", "turn", "returned", "repair", "proposal") {
+	if v.Incomplete && !r.Terminal || v.StatusPending != (v.StatusReportID != "" && v.StatusState == "pending") || v.SchedulingDone && !checkpointOneOf(v.State, "decided", "failed", "cancelled") || v.Applied && checkpointOneOf(v.Phase, "admitted", "turn", "returned", "repair", "proposal") {
 		return fail()
 	}
 	prior := checkpointSupervisorPrevious(records, v.RequestID)
@@ -206,33 +215,41 @@ func checkpointValidateSupervisor(r checkpointJournalRecord, records []checkpoin
 		}
 		return nil
 	}
+	if v.Incomplete && (!r.Terminal || !checkpointOneOf(v.Phase, "finished", "status_final")) {
+		return fail()
+	}
 	a, b := *prior, *v
+	a.Incomplete, b.Incomplete = false, false
 	a.Phase, b.Phase, a.State, b.State = "", "", "", ""
 	a.Attempt, b.Attempt, a.StatusRevision, b.StatusRevision = 0, 0, 0, 0
 	a.NativeIntentID, b.NativeIntentID, a.DecisionID, b.DecisionID, a.DecisionKind, b.DecisionKind = "", "", "", "", "", ""
 	a.StatusReportID, b.StatusReportID, a.StatusState, b.StatusState = "", "", "", ""
 	a.Applied, b.Applied, a.SchedulingDone, b.SchedulingDone, a.StatusPending, b.StatusPending = false, false, false, false, false, false
 	a.Error, b.Error = checkpointSafeError{}, checkpointSafeError{}
-	if !reflect.DeepEqual(a, b) || prior.SchedulingDone && !prior.StatusPending || prior.SchedulingDone && !v.SchedulingDone || prior.Applied && !v.Applied || prior.StatusReportID != "" && prior.StatusReportID != v.StatusReportID || prior.DecisionID != "" && (prior.DecisionID != v.DecisionID || prior.DecisionKind != v.DecisionKind) {
+	if !reflect.DeepEqual(a, b) || prior.SchedulingDone && !prior.StatusPending || prior.SchedulingDone && !v.SchedulingDone || prior.Applied && !v.Applied || !v.Incomplete && v.Phase != "decision" && v.Applied != prior.Applied || prior.StatusReportID != "" && prior.StatusReportID != v.StatusReportID || prior.DecisionID != "" && (prior.DecisionID != v.DecisionID || prior.DecisionKind != v.DecisionKind) {
 		return fail()
 	}
 	allowed := map[string]string{"admitted": "turn finished", "turn": "returned", "returned": "repair proposal finished", "repair": "turn finished", "proposal": "decision finished", "decision": "status finished", "status": "status_final finished", "status_final": "finished", "finished": "status_final"}
-	if !checkpointOneOf(v.Phase, strings.Fields(allowed[prior.Phase])...) || (v.Phase == "finished") != (!prior.SchedulingDone && v.SchedulingDone) || v.Phase != "turn" && v.Attempt != prior.Attempt || v.Phase == "turn" && (prior.Phase == "admitted" && v.Attempt != 0 || prior.Phase == "repair" && v.Attempt != prior.Attempt+1) {
+	if !v.Incomplete && (!checkpointOneOf(v.Phase, strings.Fields(allowed[prior.Phase])...) || (v.Phase == "finished") != (!prior.SchedulingDone && v.SchedulingDone) || v.Phase != "turn" && v.Attempt != prior.Attempt || v.Phase == "turn" && (prior.Phase == "admitted" && v.Attempt != 0 || prior.Phase == "repair" && v.Attempt != prior.Attempt+1)) {
 		return fail()
 	}
 	if v.Phase == "proposal" && (!checkpointRecordLabel(v.DecisionID) || !checkpointOneOf(v.DecisionKind, "accept", "redirect", "update", "revise", "request_repair", "reject", "stop")) || v.Applied && v.DecisionID == "" {
 		return fail()
 	}
-	if v.Phase == "returned" && v.NativeIntentID != "" {
-		found := false
+	if v.Phase == "returned" || v.Incomplete {
+		// A genuinely unaccepted turn can have no native observer. Once one
+		// exists, only its original physical wait can certify this return.
+		found := v.NativeIntentID == ""
 		for _, old := range records {
-			if n := old.Native; n != nil && n.IntentID == v.NativeIntentID && n.SupervisorRequestID == v.RequestID && n.SupervisorAttempt == v.Attempt && n.Phase == "waited" {
-				found = true
+			if n := old.Native; n != nil && n.SupervisorRequestID == v.RequestID && n.SupervisorAttempt == v.Attempt {
+				found = n.IntentID == v.NativeIntentID && n.Phase == "waited"
 			}
 		}
 		if !found {
 			return fail()
 		}
+	} else if v.Phase == "turn" && v.NativeIntentID != "" || v.Phase != "turn" && v.NativeIntentID != prior.NativeIntentID {
+		return fail()
 	}
 	if v.Phase == "status_final" && (v.StatusPending || v.StatusReportID == "" || v.StatusState == "pending" || v.StatusState == "") {
 		return fail()
@@ -240,7 +257,7 @@ func checkpointValidateSupervisor(r checkpointJournalRecord, records []checkpoin
 	if v.StatusReportID != "" {
 		found := false
 		for _, old := range records {
-			if s := old.StatusPolicy; s != nil && s.ReportID == v.StatusReportID && s.Report.Supervisor && s.Report.AssignmentID == v.RoleID && s.Report.AgentID == v.AgentID && s.Report.Epoch == v.Epoch && (v.StatusState == "pending" || s.Result != nil && s.Result.State == v.StatusState && s.Result.Revision == v.StatusRevision) {
+			if s := old.StatusPolicy; s != nil && s.ReportID == v.StatusReportID && s.Report.Supervisor && s.Report.AssignmentID == v.RoleID && s.Report.AgentID == v.AgentID && s.Report.Epoch == v.Epoch && s.Report.WorkID == v.WorkID && s.Report.Participant == v.Participant && (v.StatusState == "pending" || s.Result != nil && s.Result.State == v.StatusState && s.Result.Revision == v.StatusRevision) {
 				found = true
 			}
 		}

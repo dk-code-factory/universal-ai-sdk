@@ -384,7 +384,7 @@ func (o *checkpointNativeObserver) accounting(cost Spending, invoked bool, ledge
 }
 
 func checkpointTerminalValidation(kind string, options checkpointJournalOptions) uint64 {
-	if kind == "delivery" || kind == "status_policy" || kind == "native" || kind == "callback" || kind == "coordinator_request" || kind == "coordinator_validator" {
+	if kind == "delivery" || kind == "supervisor" || kind == "status_policy" || kind == "native" || kind == "callback" || kind == "coordinator_request" || kind == "coordinator_validator" {
 		return 3*options.MaxBytes + options.MaxRecordBytes
 	}
 	return 2*options.MaxBytes + options.MaxRecordBytes

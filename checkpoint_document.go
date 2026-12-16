@@ -226,6 +226,9 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 		if (r.Supervisor != nil) != supervisorReservations[r.ReservationID] {
 			return checkpointFailure(errCheckpointInvalid, "document_supervisor_reservation", nil)
 		}
+		if r.Supervisor != nil && r.Supervisor.Incomplete {
+			return checkpointFailure(errCheckpointInvalid, "supervisor_incomplete", nil)
+		}
 		if err := checkpointValidateSupervisor(r, d.Journal.Records[:recordIndex], options.MaxRecordHistory); err != nil {
 			return err
 		}
