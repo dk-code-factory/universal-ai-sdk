@@ -1003,6 +1003,11 @@ func (h *Collaboration) execute(ctx context.Context, w *collaborationWork, lease
 	// The lease keeps the public owner reachable until final accounting completes.
 	defer runtime.KeepAlive(lease.agent)
 	result, err := h.awaitNativeIntent(w.initial)
+	// A closed borrowed agent can reject before its attachment watcher cancels
+	// this work. Reconcile the actual lease cancellation before terminalizing.
+	if errors.Is(err, ErrClosed) && lease.context.Err() != nil {
+		w.cancel()
+	}
 	terminal := WorkOutcome{Correlation: w.row.Correlation, AgentID: w.row.AgentID, State: "completed", Outcome: Outcome{Result: result, Err: err}}
 	if err != nil {
 		terminal.State = "failed"

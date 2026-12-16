@@ -430,6 +430,9 @@ func checkpointStatusGraph(v *checkpointStatusPolicyRecord, rows []checkpointSta
 	if !work || v.Phase != "claimed" || v.Report.Host && v.Report.TaskID == "" && v.Stage == nil {
 		return work
 	}
+	if v.Report.Supervisor && !checkpointSupervisorStatus(v, previous) {
+		return false
+	}
 	for _, r := range previous {
 		n := r.Native
 		if n == nil {

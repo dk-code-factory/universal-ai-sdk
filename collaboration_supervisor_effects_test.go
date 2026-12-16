@@ -245,6 +245,12 @@ func TestSupervisorFIFOTracksProcessingAfterNativeAndRouteSettlement(t *testing.
 			break
 		}
 	}
+	collabEventually(t, func() bool {
+		f.h.mu.Lock()
+		defer f.h.mu.Unlock()
+		w := f.h.byID["processing"]
+		return w.nativeActive == 0 && w.peerActive == 0
+	})
 	f.work <- Work{ID: "after-processing", Goal: "next", Assignee: "c"}
 	if !collabReceive(t, f.h.Admissions()).Admitted {
 		t.Fatal("next not admitted")

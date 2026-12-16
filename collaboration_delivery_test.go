@@ -897,3 +897,35 @@ func TestWorkDeliveryLegacyQuotaWhileRoutePending(t *testing.T) {
 		})
 	}
 }
+
+func TestWorkExternalCloseReconcilesRejectedIntent(t *testing.T) {
+	for _, closed := range []bool{false, true} {
+		name, want := "live", "failed"
+		if closed {
+			name, want = "closed", "cancelled"
+		}
+		t.Run(name, func(t *testing.T) {
+			leaseContext, closeLease := context.WithCancel(context.Background())
+			defer closeLease()
+			if closed {
+				closeLease()
+			}
+			workContext, cancelWork := context.WithCancel(context.Background())
+			defer cancelWork()
+			// Delivery has rejected the original intent without native acceptance.
+			intent := &collaborationIntentRequest{done: make(chan struct{}), err: ErrClosed}
+			close(intent.done)
+			work := &collaborationWork{context: workContext, cancel: cancelWork, initial: intent}
+			lease := &collaborationLease{agent: &Agent{}, context: leaseContext}
+			h := &Collaboration{outcomes: make(chan WorkOutcome, 1), wake: make(chan struct{}, 1)}
+			h.execute(workContext, work, lease)
+			outcome := collabReceive(t, h.Outcomes())
+			if outcome.State != want || !errors.Is(outcome.Outcome.Err, ErrClosed) {
+				t.Fatal(outcome)
+			}
+			if errors.Is(outcome.Outcome.Err, context.Canceled) != closed {
+				t.Fatal("cancellation must retain actual lease closure", outcome)
+			}
+		})
+	}
+}

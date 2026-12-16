@@ -67,6 +67,7 @@ type SupervisorSnapshot struct {
 	Records              []SupervisorResult
 }
 type supervisorRequest struct {
+	checkpoint           *checkpointSupervisorObserver
 	request              SupervisorRequest
 	deadline             time.Time
 	record               SupervisorResult
@@ -363,6 +364,9 @@ func (h *Collaboration) supervisorAdmitLocked(source *coordinatorRecord) error {
 		r.request.Candidates = append(r.request.Candidates, key)
 	}
 	sort.Strings(r.request.Candidates)
+	if err := h.checkpointSupervisorAdmitLocked(s, r); err != nil {
+		return err
+	}
 	s.records = append(s.records, r)
 	s.byRequest[req.ID] = r
 	s.active++
@@ -380,6 +384,9 @@ func (h *Collaboration) supervisorAdmitLocked(source *coordinatorRecord) error {
 func (h *Collaboration) supervisorDecisionResultLocked(result CoordinatorResult) {
 	if s := h.supervisor; s != nil {
 		if r := s.byRequest[result.RequestID]; r != nil && r.decisionID != "" && r.decisionID == result.Decision.ID {
+			stored := copyCoordinatorResult(result)
+			r.record.Decision = &stored
+			_ = h.checkpointSupervisorLocked(r, "decision", result.Err)
 			if result.Applied {
 				// Only this exact atomic C3 commit may advance the associated
 				// suggestion's room read set. Never adopt unrelated current state
@@ -457,6 +464,7 @@ func (h *Collaboration) supervisorFinish(s *collaborationSupervisor, r *supervis
 		r.source.route.work.supervisorActive--
 		r.workActive = false
 	}
+	_ = h.checkpointSupervisorLocked(r, "finished", err)
 	select {
 	case s.results <- copySupervisorResult(r.record):
 	default:
@@ -508,9 +516,17 @@ func (h *Collaboration) supervisorRun(s *collaborationSupervisor, r *supervisorR
 				return
 			}
 		}
+		r.record.State = "queued"
+		if r.checkpoint != nil {
+			r.checkpoint.nativeID = ""
+		}
+		if err := h.checkpointSupervisorLocked(r, "turn", nil); err != nil {
+			h.mu.Unlock()
+			runErr = err
+			return
+		}
 		s.turns++
 		s.rootTurns[req.RootID]++
-		r.record.State = "queued"
 		ctx, cancel := context.WithCancelCause(r.source.route.context)
 		stopSupervisor := context.AfterFunc(s.context, func() { cancel(context.Cause(s.context)) })
 		timer := h.newDeadlineTimer(h.coordinator.options.Clock, r.deadline)
@@ -533,7 +549,7 @@ func (h *Collaboration) supervisorRun(s *collaborationSupervisor, r *supervisorR
 		if repair > 0 {
 			kind = "schema_repair"
 		}
-		result, taskErr := h.runNativeIntent(ctx, collaborationNativeIntent{kind: kind, rootID: req.RootID, proposalID: req.Proposal.ProposalID, deadline: r.deadline, lease: s.lease, correlation: Correlation{CollaborationID: h.id, WorkID: req.Proposal.WorkID, Participant: s.alias}, prompt: string(prompt), event: func(e Event) {
+		result, taskErr := h.runNativeIntent(ctx, collaborationNativeIntent{supervisor: r, kind: kind, rootID: req.RootID, proposalID: req.Proposal.ProposalID, deadline: r.deadline, lease: s.lease, correlation: Correlation{CollaborationID: h.id, WorkID: req.Proposal.WorkID, Participant: s.alias}, prompt: string(prompt), event: func(e Event) {
 			if e.Type == "task.queued" {
 				h.mu.Lock()
 				r.tasks[e.TaskID] = true
@@ -553,7 +569,12 @@ func (h *Collaboration) supervisorRun(s *collaborationSupervisor, r *supervisorR
 			turn.PreparedRequest = copySupervisorRequest(execution.prepared)
 		}
 		r.record.Turns = append(r.record.Turns, turn)
+		observationErr := h.checkpointSupervisorLocked(r, "returned", taskErr)
 		h.mu.Unlock()
+		if observationErr != nil {
+			runErr = observationErr
+			return
+		}
 		if timedErr != nil {
 			runErr = timedErr
 			return
@@ -578,6 +599,13 @@ func (h *Collaboration) supervisorRun(s *collaborationSupervisor, r *supervisorR
 		}
 		if decodeErr != nil {
 			if repair < s.options.MaxRepairs {
+				h.mu.Lock()
+				observationErr := h.checkpointSupervisorLocked(r, "repair", decodeErr)
+				h.mu.Unlock()
+				if observationErr != nil {
+					runErr = observationErr
+					return
+				}
 				continue
 			}
 			runErr = decodeErr
@@ -587,7 +615,12 @@ func (h *Collaboration) supervisorRun(s *collaborationSupervisor, r *supervisorR
 		r.record.Response = copySupervisorResponse(&response)
 		r.decisionID = decision.ID
 		r.record.State = "submitted"
+		observationErr = h.checkpointSupervisorLocked(r, "proposal", nil)
 		h.mu.Unlock()
+		if observationErr != nil {
+			runErr = observationErr
+			return
+		}
 		h.coordinatorDecision(decision)
 		// Retain processing ownership through the original C3 result recorder,
 		// even when cancellation ends its route while a host validator returns.
@@ -656,6 +689,7 @@ func (h *Collaboration) supervisorStatus(s *collaborationSupervisor, r *supervis
 		}
 	}
 	r.record.Status = &receipt
+	_ = h.checkpointSupervisorLocked(r, "status", receipt.Err)
 	if receipt.State == "rejected" && h.assigned != nil {
 		h.publishWorkStatusLocked(receipt)
 	}
@@ -703,6 +737,7 @@ func (h *Collaboration) supervisorStatusResultLocked(rec *workReportRecord) {
 		result := rec.result
 		request.record.StatusResult = &result
 		request.statusPending = false
+		_ = h.checkpointSupervisorLocked(request, "status_final", result.Err)
 		if request.finished && request.workActive {
 			request.source.route.work.supervisorActive--
 			request.workActive = false
