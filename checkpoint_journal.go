@@ -154,6 +154,9 @@ func checkpointTerminalCompatible(before, after checkpointStateRecord) bool {
 	if before.Kind != after.Kind || !checkpointRecordVariantValid(before) || !checkpointRecordVariantValid(after) {
 		return false
 	}
+	if !checkpointOwnershipCompatible(before, after) {
+		return false
+	}
 	// Participant and supervisor lease revisions have independent namespaces.
 	// Only an explicit retired-to-current boundary can establish a new role.
 	if a, b := before.Participant, after.Participant; a != nil && b != nil && a.Role != b.Role && !(a.Retired && b.Current) {
@@ -409,7 +412,7 @@ func (j *checkpointJournal) stage(id string, record checkpointJournalRecord) (*c
 		validation += size // Each cut has already passed MaxBytes.
 	}
 	for _, c := range record.Changes {
-		if c.After.Physical != nil {
+		if c.After.Physical != nil || c.After.Effect != nil && c.After.Effect.OwnershipRevision != 0 {
 			cost.Physical++
 		}
 	}

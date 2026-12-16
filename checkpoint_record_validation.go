@@ -261,7 +261,7 @@ func checkpointValidateStateRecord(r checkpointStateRecord, c checkpointContentC
 		}
 	case "fence":
 		v := r.Fence
-		valid = checkpointRecordLabel(v.WorkID) && checkpointRecipientValid(checkpointRecipient{v.Participant, v.AgentID, v.AssignmentID, v.Epoch}) && v.AssignmentID != "" && checkpointLabelsAnyOrder(v.TaskIDs, l.MaxRecords) && checkpointLabelsAnyOrder(v.EffectIDs, l.MaxRecords) && checkpointLabelsAnyOrder(v.ObligationIDs, l.MaxRecords) && v.Reason.Category == "work_messages" && checkpointOneOf(v.Outcome, "", "not_started", "completed", "failed", "abandoned") && v.Reconciled == (v.Outcome != "")
+		valid = (v.OwnershipRevision == 0 || v.OwnerRevision > 0) && checkpointRecordLabel(v.WorkID) && checkpointRecipientValid(checkpointRecipient{v.Participant, v.AgentID, v.AssignmentID, v.Epoch}) && v.AssignmentID != "" && checkpointLabelsAnyOrder(v.TaskIDs, l.MaxRecords) && checkpointLabelsAnyOrder(v.EffectIDs, l.MaxRecords) && checkpointLabelsAnyOrder(v.ObligationIDs, l.MaxRecords) && v.Reason.Category == "work_messages" && checkpointOneOf(v.Outcome, "", "not_started", "completed", "failed", "abandoned") && v.Reconciled == (v.Outcome != "")
 	case "effect":
 		v := r.Effect
 		valid = checkpointRecordLabel(v.WorkID) && checkpointRecipientValid(checkpointRecipient{v.Participant, v.AgentID, v.AssignmentID, v.Epoch}) && v.AssignmentID != "" && checkpointRecordLabel(v.TaskID) && checkpointRecordLabel(v.Operation) && checkpointRecordLabel(v.Resource) && checkpointRecordLabel(v.Action) && (v.State == "started" && !v.Settled || checkpointOneOf(v.State, "not_started", "completed", "failed", "unresolved") && v.Settled)

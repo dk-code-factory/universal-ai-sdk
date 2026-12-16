@@ -421,7 +421,7 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 			if !r.Terminal && c.After.Version >= options.MaxRecordHistory {
 				return checkpointFailure(errCheckpointLimit, "document_terminal_history", nil)
 			}
-			if c.After.Physical != nil {
+			if c.After.Physical != nil || c.After.Effect != nil && c.After.Effect.OwnershipRevision != 0 {
 				cost.Physical++
 			}
 		}

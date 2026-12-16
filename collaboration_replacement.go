@@ -667,6 +667,19 @@ func (h *Collaboration) replacementCommitLocked(r *replacementRecord) error {
 		cancel()
 		return ErrCollaborationOverflow
 	}
+	fences := []*ownershipFence{}
+	for _, change := range plan.changes {
+		if change.fence != nil {
+			fences = append(fences, change.fence)
+		}
+	}
+	for _, change := range legacy {
+		fences = append(fences, change.fence)
+	}
+	if err := h.checkpointReplacementFencesLocked(fences); err != nil {
+		cancel()
+		return err
+	}
 	// No failure-return path remains. Synchronous output stops are held until
 	// this complete ownership/alias write set and its terminal record are visible.
 	writeStop = &replacementCommitStop{}

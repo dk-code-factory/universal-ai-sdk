@@ -220,32 +220,34 @@ type checkpointPhysicalRecord struct {
 	Error            checkpointSafeError `json:"error"`
 }
 type checkpointFenceRecord struct {
-	OwnerRevision   uint64                 `json:"ownerRevision"`
-	WorkID          string                 `json:"workId"`
-	AssignmentID    string                 `json:"assignmentId"`
-	Participant     string                 `json:"participant"`
-	AgentID         string                 `json:"agentId"`
-	Epoch           uint64                 `json:"epoch"`
-	TaskIDs         []string               `json:"taskIds"`
-	EffectIDs       []string               `json:"effectIds"`
-	ObligationIDs   []string               `json:"obligationIds"`
-	PhysicalSettled bool                   `json:"physicalSettled"`
-	Reconciled      bool                   `json:"reconciled"`
-	Outcome         string                 `json:"outcome"`
-	Reason          checkpointContentValue `json:"reason"`
+	OwnershipRevision uint64                 `json:"ownershipRevision,omitempty"`
+	OwnerRevision     uint64                 `json:"ownerRevision"`
+	WorkID            string                 `json:"workId"`
+	AssignmentID      string                 `json:"assignmentId"`
+	Participant       string                 `json:"participant"`
+	AgentID           string                 `json:"agentId"`
+	Epoch             uint64                 `json:"epoch"`
+	TaskIDs           []string               `json:"taskIds"`
+	EffectIDs         []string               `json:"effectIds"`
+	ObligationIDs     []string               `json:"obligationIds"`
+	PhysicalSettled   bool                   `json:"physicalSettled"`
+	Reconciled        bool                   `json:"reconciled"`
+	Outcome           string                 `json:"outcome"`
+	Reason            checkpointContentValue `json:"reason"`
 }
 type checkpointEffectRecord struct {
-	WorkID       string `json:"workId"`
-	AssignmentID string `json:"assignmentId"`
-	Participant  string `json:"participant"`
-	AgentID      string `json:"agentId"`
-	TaskID       string `json:"taskId"`
-	Epoch        uint64 `json:"epoch"`
-	Operation    string `json:"operation"`
-	Resource     string `json:"resource"`
-	Action       string `json:"action"`
-	State        string `json:"state"`
-	Settled      bool   `json:"settled"`
+	OwnershipRevision uint64 `json:"ownershipRevision,omitempty"`
+	WorkID            string `json:"workId"`
+	AssignmentID      string `json:"assignmentId"`
+	Participant       string `json:"participant"`
+	AgentID           string `json:"agentId"`
+	TaskID            string `json:"taskId"`
+	Epoch             uint64 `json:"epoch"`
+	Operation         string `json:"operation"`
+	Resource          string `json:"resource"`
+	Action            string `json:"action"`
+	State             string `json:"state"`
+	Settled           bool   `json:"settled"`
 }
 type checkpointDependencyRecord struct {
 	Dependent    string `json:"dependent"`

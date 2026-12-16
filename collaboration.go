@@ -762,6 +762,7 @@ func (h *Collaboration) loop(ctx context.Context) {
 		h.advanceLivenessLocked()
 		h.advanceDeliveryLocked()
 		h.advancePipelineLocked()
+		h.checkpointFencesObserveLocked()
 		if !h.accepting {
 			work = nil
 			assignedWork = nil

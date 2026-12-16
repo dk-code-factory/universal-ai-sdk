@@ -212,7 +212,7 @@ func (h *Collaboration) checkpointGroupLocked(name string, aliases []string, rev
 	return h.checkpointCapabilityRowLocked(checkpointStateRecord{Kind: "group", ID: name, Group: &checkpointGroupRecord{Name: name, Participants: slices.Clone(aliases), Revision: revision}}, false, false)
 }
 func (h *Collaboration) checkpointCoordinatorCapabilitiesLocked(r *coordinatorRecord, d CoordinatorDecision, metadata map[string]map[string]string, groups map[string][]string, grantMaps map[string]map[string]bool, newLeases map[string]*collaborationLease, plan participantCommitPlan, workPlan *workEffectsPlan, prepare ...func(*Collaboration) error) error {
-	if len(prepare) == 0 && len(d.Effects.Metadata)+len(d.Effects.Groups)+len(d.Effects.Grants)+len(d.Effects.Membership)+len(d.Effects.Patches)+len(d.Effects.Access)+len(d.Effects.SelfUpdates)+len(workPlan.changes) == 0 && r.selfPermit == nil {
+	if len(prepare) == 0 && len(d.Effects.Metadata)+len(d.Effects.Groups)+len(d.Effects.Grants)+len(d.Effects.Membership)+len(d.Effects.Patches)+len(d.Effects.Access)+len(d.Effects.SelfUpdates)+len(workPlan.changes)+len(workPlan.reconciliations) == 0 && r.selfPermit == nil {
 		return nil
 	}
 	return h.checkpointCapabilityBatchLocked(func(s *Collaboration) error {

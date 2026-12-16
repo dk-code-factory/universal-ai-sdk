@@ -131,11 +131,13 @@ type WorkExecutionRecord struct {
 }
 
 type ownershipFence struct {
+	checkpoint *checkpointStateOwner
 	row        WorkExecutionFence
 	work       *collaborationWork
 	assignment *assignedAssignment
 }
 type ownershipEffect struct {
+	checkpoint *checkpointStateOwner
 	row        WorkEffectRecord
 	assignment *assignedAssignment
 	work       *collaborationWork
@@ -1144,8 +1146,8 @@ func (h *Collaboration) ApplyWorkTransaction(ctx context.Context, input WorkTran
 				}
 			}
 		}
-		if err == nil && h.pipeline != nil {
-			err = h.checkpointCapabilityBatchLocked(func(s *Collaboration) error { return s.checkpointPipelineEpochsLocked(plan) })
+		if err == nil {
+			err = h.checkpointOwnershipCutLocked(plan)
 		}
 		if err == nil {
 			h.applyWorkEffectsLocked(plan)
@@ -1220,6 +1222,11 @@ func RunCollaborationEffect(ctx context.Context, key string, callback func(conte
 		return "", ErrCollaborationOverflow
 	}
 	e := &ownershipEffect{row: WorkEffectRecord{ID: newID(), WorkID: proof.invocation.WorkID, AssignmentID: a.row.AssignmentID, Participant: a.row.Participant, AgentID: proof.invocation.AgentID, TaskID: proof.invocation.TaskID, Epoch: a.row.Epoch, Operation: proof.operation, Resource: proof.scope.Resource, Action: proof.scope.Action, Key: key, State: "started"}, assignment: a, work: g.work}
+	if err := h.checkpointEffectStartLocked(e); err != nil {
+		h.checkpointFailLocked(err)
+		h.mu.Unlock()
+		return "", err
+	}
 	s.effects = append(s.effects, e)
 	h.mu.Unlock()
 	outcome, err := callback(ctx)
@@ -1232,6 +1239,8 @@ func RunCollaborationEffect(ctx context.Context, key string, callback func(conte
 	h.mu.Lock()
 	e.row.State = outcome
 	e.row.Settled = true
+	h.checkpointEffectReturnLocked(e)
+	h.checkpointFencesObserveLocked()
 	h.signal()
 	h.mu.Unlock()
 	return e.row.ID, err
@@ -1306,6 +1315,7 @@ func (h *Collaboration) ownershipTaskQueuedLocked(r *collaborationIntentRequest,
 			f.row.TaskIDs = appendUnique(f.row.TaskIDs, id)
 		}
 	}
+	h.checkpointFencesObserveLocked()
 }
 
 func (h *Collaboration) retireAssignmentAccessLocked(w *collaborationWork, a *assignedAssignment) {
@@ -1357,6 +1367,7 @@ func (h *Collaboration) reconcileRejectedOwnershipLocked() {
 		f.row.Reason = "all submitting owners proved rejection before task acceptance"
 		s.revision++
 	}
+	h.checkpointFencesObserveLocked()
 }
 
 // InvalidateWorkOwnershipPolicy revokes pending validation read sets after an
