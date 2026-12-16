@@ -362,6 +362,7 @@ func (h *Collaboration) coordinatorCommitLocked(r *coordinatorRecord, d Coordina
 			}
 		}
 	}
+	h.checkpointCoordinatorStateLocked(r)
 	return nil
 }
 func minCoordinatorDeadline(a, b time.Time) time.Time {

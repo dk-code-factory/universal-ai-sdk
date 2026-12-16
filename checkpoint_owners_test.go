@@ -45,6 +45,10 @@ func TestCheckpointOwnerRoomAdmissionRevision(t *testing.T) {
 			for range 2 {
 				finishPeerSession(collabReceive(t, f.sessions))
 			}
+			collabEventually(t, func() bool {
+				s := roomStatus(t, f, "room-work")
+				return s.Assignments[0].Outcome != nil && s.Assignments[1].Outcome != nil
+			})
 			s := roomStatus(t, f, "room-work")
 			f.proposals <- WorkStatusProposal{WorkID: s.WorkID, Revision: s.Revision, Key: "complete", Kind: "completion", Content: "host completion"}
 			outcome := collabReceive(t, f.h.AssignedOutcomes())

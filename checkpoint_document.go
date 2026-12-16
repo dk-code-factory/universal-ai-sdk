@@ -171,10 +171,14 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 	allowances := map[string]uint64{}
 	nativeReservations := map[string]bool{}
 	callbackReservations := map[string]bool{}
+	coordinatorReservations := map[string]string{}
 	for _, r := range d.Journal.Reservations {
 		allowances[r.ID] = max(uint64(1), r.Terminal.Entries)
 		nativeReservations[r.ID] = r.Kind == "native"
 		callbackReservations[r.ID] = r.Kind == "callback"
+		if checkpointOneOf(r.Kind, "coordinator_request", "coordinator_validator") {
+			coordinatorReservations[r.ID] = r.Kind
+		}
 	}
 	active := map[string]uint64{}
 	var held uint64
@@ -199,7 +203,7 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 		if !checkpointRecordLabel(r.ID) || !checkpointRecordLabel(r.TransactionID) || !checkpointRecordLabel(r.ReservationID) || !checkpointRecordLabel(r.Owner) || !checkpointRecordLabel(r.Kind) || !checkpointOptionalLabel(r.RequestID) || !checkpointOptionalLabel(r.RootID) || !checkpointOptionalLabel(r.ParentID) || !r.Error.valid() || !checkpointOneOf(r.Disposition, "applied", "rejected", "stale", "conflict", "observed") || ids[r.ID] || transactions[r.TransactionID] || finished[r.ReservationID] || r.Mutation == "audit" && len(r.Changes) != 0 {
 			return checkpointFailure(errCheckpointInvalid, "document_journal_record", nil)
 		}
-		if r.Native != nil || r.Callback != nil {
+		if r.Native != nil || r.Callback != nil || r.Coordinator != nil {
 			if err := charge(historyBytes); err != nil {
 				return err
 			}
@@ -220,6 +224,15 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 			return checkpointFailure(errCheckpointInvalid, "callback_incomplete", nil)
 		}
 		if err := checkpointValidateCallback(r, d.Journal.Records[:recordIndex], content, cutLimits, options.MaxRecordHistory); err != nil {
+			return err
+		}
+		if (r.Coordinator != nil) != (coordinatorReservations[r.ReservationID] != "") || r.Coordinator != nil && r.Kind != coordinatorReservations[r.ReservationID] {
+			return checkpointFailure(errCheckpointInvalid, "document_coordinator_reservation", nil)
+		}
+		if r.Coordinator != nil && r.Coordinator.Incomplete {
+			return checkpointFailure(errCheckpointInvalid, "coordinator_incomplete", nil)
+		}
+		if err := checkpointValidateCoordinator(r, d.Journal.Records[:recordIndex], cutLimits, options.MaxRecordHistory); err != nil {
 			return err
 		}
 		next, err := checkpointJournalNext(position, r.Mutation)
@@ -251,6 +264,19 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 				if p := r.Native.Physical; p.TaskID != "" {
 					nativeTasks[p.TaskID] = checkpointNativeBinding(p)
 				}
+			}
+		}
+		if r.Coordinator != nil {
+			cost.History++
+			if r.Coordinator.Physical != nil {
+				cost.Physical++
+			}
+			x, err := checkpointBuildIdentityIndex(rows, content, cutLimits)
+			if err != nil {
+				return err
+			}
+			if !checkpointCoordinatorGraph(r.Coordinator, x, d.Journal.Records[:recordIndex]) {
+				return checkpointFailure(errCheckpointInvalid, "document_coordinator_identity", nil)
 			}
 		}
 		historyBytes += cost.Bytes
