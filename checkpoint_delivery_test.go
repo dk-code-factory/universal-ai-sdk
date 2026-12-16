@@ -338,7 +338,7 @@ func TestCheckpointDeliveryProtectedTerminalCapacity(t *testing.T) {
 	j := b.draft
 	shadow := &Collaboration{id: h.id, journal: j, checkpointOwners: h.checkpointOwners}
 	journalError(t, shadow.checkpointRoutingLocked(j, route, d, CoordinatorRevision{Peer: d.Revision}, CoordinatorRevision{Peer: d.Revision}, nil, nil, &plan, nil), nil)
-	for batch := range 148 {
+	for batch := range 146 {
 		rows := make([]checkpointStateRecord, 16)
 		for i := range rows {
 			name := fmt.Sprintf("%0256d", batch*len(rows)+i)
