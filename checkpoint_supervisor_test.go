@@ -284,11 +284,11 @@ func testCheckpointSupervisorAdmissionRejected(t *testing.T, options SupervisorO
 		f.h.mu.Lock()
 		recordBytes, f.h.journal.snapshot.Options.MaxRecordBytes = f.h.journal.snapshot.Options.MaxRecordBytes, recordBytes
 		f.h.mu.Unlock()
-		t.Cleanup(func() {
+		defer func() {
 			f.h.mu.Lock()
 			f.h.journal.snapshot.Options.MaxRecordBytes = recordBytes
 			f.h.mu.Unlock()
-		})
+		}()
 	}
 	_, err := peerCall(t, source, map[string]any{"action": "propose", "key": "bounded", "content": "private proposal", "recipients": []string{"b"}})
 	journalError(t, err, ErrCheckpointLimit)
