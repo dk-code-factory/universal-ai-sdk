@@ -365,6 +365,10 @@ including instance heads, selector generations, build and request receipts, sour
 ownership, and generation-index entries. Shared evidence is charged to each
 pipeline that retains it. Definition configuration, process pins, and shared store
 bookkeeping are covered by the store budget.
+Pending jobs reserve bounded status, receipt, and completion metadata at admission;
+mutable timestamps and source-omission metadata are also reserved. Completed
+jobs release their unused reservation. This keeps lifecycle bookkeeping within an
+admitted pipeline budget.
 
 Full review decisions also count toward retention and store limits. When feedback
 cannot fit, a compact receipt preserves proposal request-key retries. Pending

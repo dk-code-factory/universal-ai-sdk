@@ -125,6 +125,9 @@ func (i *Instance[K, T]) Refresh(ctx context.Context, o RefreshOptions) (*Run, e
 		if head == "" {
 			head = instance.Head
 		}
+		if st.Snapshots[head] == nil {
+			return ErrStale
+		}
 		previous = copyJSON(st.Snapshots[head].Info.Manifest)
 		base = head
 		overlay = hostState(st.Snapshots[head])
@@ -323,6 +326,9 @@ func (i *Instance[K, T]) Refresh(ctx context.Context, o RefreshOptions) (*Run, e
 		head := instance.Heads[selectionKey(o.Sources)]
 		if head == "" {
 			head = instance.Head
+		}
+		if st.Snapshots[head] == nil {
+			return ErrStale
 		}
 		if currentOverlay := hostState(st.Snapshots[head]); instance.Override != override || currentOverlay != overlay {
 			overlay = currentOverlay
@@ -742,7 +748,7 @@ func upstreamContains(st *storeState, id SnapshotID, address Address, seen map[S
 func (i *Instance[K, T]) finishRun(id RunID, fence uint64, status RunStatus, snapshot SnapshotID, code string) bool {
 	c := i.pipeline.catalog
 	applied := false
-	_ = c.options.Store.update(context.Background(), func(st *storeState) error {
+	err := c.options.Store.update(context.Background(), func(st *storeState) error {
 		r := st.Runs[id]
 		if r == nil || r.Owner != c.owner || r.Fence != fence || r.Outcome.Status != RunRunning {
 			return nil
@@ -751,10 +757,13 @@ func (i *Instance[K, T]) finishRun(id RunID, fence uint64, status RunStatus, sna
 		r.Outcome.Snapshot = snapshot
 		r.Outcome.FailureCode = code
 		r.UpdatedAt = time.Now()
+		if status == RunSucceeded {
+			st.Instances[addressKey(i.address)].LastSuccess = r.UpdatedAt
+		}
 		applied = true
 		return nil
 	})
-	return applied
+	return err == nil && applied
 }
 
 // Host-owned content is part of the applicable override state. Independent

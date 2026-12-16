@@ -208,7 +208,12 @@ func pipelineBytes(st *storeState, a Address) int64 {
 			total += retainedEntryBytes(string(id), source)
 		}
 		if owners, ok := st.SourceOwners[id]; ok {
-			total += retainedEntryBytes(string(id), owners)
+			for _, owner := range owners {
+				if owner == ownerKey {
+					total += retainedEntryBytes(string(id), []string{owner})
+					break
+				}
+			}
 		}
 	}
 	return total
@@ -218,9 +223,61 @@ func pipelineBytes(st *storeState, a Address) int64 {
 // Definition configuration and process pins remain part of the store budget.
 func retainedEntryBytes(key string, value any) int64 {
 	document, _ := json.Marshal(value)
+	reserved, _ := json.Marshal(retainedMetadataCapacity(value))
+	if len(reserved) > len(document) {
+		document = reserved
+	}
 	encodedKey, _ := json.Marshal(key)
 	// Index entries contain a quoted 64-character digest, colon, and separator.
 	return int64(len(document)) + int64(len(encodedKey)) + 64 + 4
+}
+
+// Pending work reserves its bounded lifecycle fields before admission. Reads,
+// expiry, and terminal bookkeeping can then finish without growing that charge.
+func retainedMetadataCapacity(value any) any {
+	stamp := time.Date(2000, 1, 1, 0, 0, 0, 999999999, time.FixedZone("capacity", 60*60))
+	code := "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+	id := "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+	switch value := value.(type) {
+	case *storedInstance:
+		copy := *value
+		copy.LastAccess, copy.LastSuccess = stamp, stamp
+		return &copy
+	case *storedSnapshot:
+		copy := *value
+		copy.LastAccess = stamp
+		return &copy
+	case *storedProposal:
+		if pendingProposal(value.State.Status) {
+			copy := *value
+			copy.State.UpdatedAt, copy.Lease = stamp, stamp
+			copy.Fence = ^uint64(0)
+			copy.State.Status = ChangesRequested
+			copy.State.FailureCode = code
+			return &copy
+		}
+	case *storedRun:
+		if value.Outcome.Status == RunQueued || value.Outcome.Status == RunRunning {
+			copy := *value
+			copy.UpdatedAt, copy.Lease = stamp, stamp
+			copy.Fence = ^uint64(0)
+			copy.Outcome.Status = RunInterrupted
+			copy.Outcome.FailureCode = code
+			copy.Outcome.Snapshot = SnapshotID(id)
+			if len(copy.Outcome.Proposals) == 0 {
+				// Ingestion admits one proposal; repair revisions reuse its ID.
+				copy.Outcome.Proposals = []ProposalID{ProposalID(id)}
+			}
+			return &copy
+		}
+	case SourceRevision:
+		value.CapturedAt = stamp
+		if len(value.Content) > 0 {
+			value.ContentOmitted = true
+		}
+		return value
+	}
+	return value
 }
 
 // retainProposalOutcome keeps completion and retry receipts even when feedback

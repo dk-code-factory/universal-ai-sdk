@@ -207,8 +207,8 @@ func (a *Access[K, T]) Advance(ctx context.Context, o AcquireOptions) error {
 	if e != nil {
 		return e
 	}
+	defer v.Close()
 	id := v.Snapshot().ID
-	_ = v.Close()
 	v, e = a.open(ctx, id)
 	if e != nil {
 		return e
@@ -373,6 +373,9 @@ func (a *Access[K, T]) execute(ctx context.Context, op Operation, schema *jsonsc
 		}
 		records := []Record[json.RawMessage]{}
 		size := 2
+		if size > a.instance.pipeline.limits.MaxExportBytes {
+			return nil, ErrLimit
+		}
 		e = a.view.Export(ctx, q, func(r Record[T]) error {
 			wire, e := encodeRecord(a.instance.pipeline.spec.Contract, r)
 			if e != nil {

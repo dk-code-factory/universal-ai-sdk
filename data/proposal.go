@@ -811,7 +811,6 @@ func (i *Instance[K, T]) review(id ProposalID) {
 					}
 				}
 			}
-			instance.LastSuccess = now
 			live.State.Proposal = p.State.Proposal
 			live.State.Status = Published
 			live.State.Decision = decision

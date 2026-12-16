@@ -162,6 +162,10 @@ func (c *Catalog) renew() {
 	for id, d := range c.pins {
 		pins[id] = d
 	}
+	active := make(map[string]bool, len(c.active))
+	for key, running := range c.active {
+		active[key] = running
+	}
 	c.mu.Unlock()
 	now := time.Now()
 	_ = c.options.Store.update(c.ctx, func(st *storeState) error {
@@ -171,10 +175,12 @@ func (c *Catalog) renew() {
 				st.Pins[id] = pin
 			}
 		}
-		for _, p := range st.Proposals {
+		for id, p := range st.Proposals {
 			if p.Owner == c.owner && p.State.Status == Reviewing {
 				if p.Lease.After(now) {
-					p.Lease = now.Add(60 * time.Second)
+					if active["proposal:"+string(id)] {
+						p.Lease = now.Add(60 * time.Second)
+					}
 				} else {
 					p.State.Status = Interrupted
 					p.State.FailureCode = "worker_lease_expired"
@@ -182,10 +188,12 @@ func (c *Catalog) renew() {
 				}
 			}
 		}
-		for _, r := range st.Runs {
+		for id, r := range st.Runs {
 			if r.Owner == c.owner && r.Outcome.Status == RunRunning {
 				if r.Lease.After(now) {
-					r.Lease = now.Add(60 * time.Second)
+					if active["run:"+string(id)] {
+						r.Lease = now.Add(60 * time.Second)
+					}
 				} else {
 					r.Outcome.Status = RunInterrupted
 					r.Outcome.FailureCode = "worker_lease_expired"
