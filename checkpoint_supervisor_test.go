@@ -24,6 +24,12 @@ func supervisorFacts(t *testing.T, h *Collaboration) []checkpointSupervisorRecor
 	}
 	return out
 }
+func supervisorReleased(t *testing.T, snapshot checkpointJournalSnapshot) {
+	t.Helper()
+	for _, r := range snapshot.Reservations {
+		journalFailIf(t, r.Kind == "supervisor" && r.Normal.Entries+r.Terminal.Entries+r.TerminalValidation != 0, "supervisor reservation retained", r)
+	}
+}
 func TestCheckpointSupervisorRepairAndOriginalNative(t *testing.T) {
 	f := supervisorJournalFixture(t, SupervisorOptions{}, nil)
 	source := f.start(t, "repair")
@@ -97,11 +103,7 @@ func TestCheckpointSupervisorRepairAndOriginalNative(t *testing.T) {
 		}
 	}
 	journalFailIf(t, natives != 2, "repair created wrong native ownership", natives)
-	for _, r := range snapshot.Reservations {
-		if r.Kind == "supervisor" {
-			journalFailIf(t, r.Normal.Entries+r.Terminal.Entries != 0, "supervisor reservation retained", r)
-		}
-	}
+	supervisorReleased(t, snapshot)
 	_, err := checkpointDecodeDocument(documentJSON(t, nativeDocument(t, f.h)), checkpointReadLimits{})
 	journalError(t, err, nil)
 	raw, _ := json.Marshal(snapshot)
@@ -268,11 +270,9 @@ func TestCheckpointSupervisorHeldHostDecision(t *testing.T) {
 	journalError(t, err, nil)
 }
 
-func TestCheckpointSupervisorAdmissionHistoryBound(t *testing.T) {
-	testCheckpointSupervisorAdmissionRejected(t, SupervisorOptions{MaxRepairs: 42}, 0)
-}
-func TestCheckpointSupervisorAdmissionEscapedTerminalBound(t *testing.T) {
-	testCheckpointSupervisorAdmissionRejected(t, SupervisorOptions{}, 2704)
+func TestCheckpointSupervisorAdmissionBounds(t *testing.T) {
+	t.Run("history", func(t *testing.T) { testCheckpointSupervisorAdmissionRejected(t, SupervisorOptions{MaxRepairs: 42}, 0) })
+	t.Run("escaped-terminal", func(t *testing.T) { testCheckpointSupervisorAdmissionRejected(t, SupervisorOptions{}, 2704) })
 }
 
 func testCheckpointSupervisorAdmissionRejected(t *testing.T, options SupervisorOptions, recordBytes uint64) {
@@ -346,11 +346,7 @@ func TestCheckpointSupervisorProtectedTerminalAfterExhaustion(t *testing.T) {
 	last := facts[len(facts)-1]
 	journalFailIf(t, !last.SchedulingDone || last.StatusPending || last.RequestID != result.RequestID, "exhaustion lost supervisor terminal", last, result)
 	snapshot, _ = journalRead(t, f.h.journal)
-	for _, r := range snapshot.Reservations {
-		if r.Kind == "supervisor" {
-			journalFailIf(t, r.Normal.Entries+r.Terminal.Entries != 0, "exhaustion retained supervisor capacity", r)
-		}
-	}
+	supervisorReleased(t, snapshot)
 	var returned bool
 	for _, r := range snapshot.Records {
 		if n := r.Native; n != nil && n.SupervisorRequestID == result.RequestID && n.Phase == "waited" {
@@ -375,15 +371,11 @@ func TestCheckpointSupervisorStrictDecisionHistory(t *testing.T) {
 	result := collabReceive(t, f.h.SupervisorResults())
 	journalFailIf(t, result.Decision == nil || result.Decision.Applied || !errors.Is(result.Decision.Err, ErrCoordinatorGrant), "fixture did not deny", result)
 	snapshot, _ := journalRead(t, f.h.journal)
-	var deniedPhysical bool
-	for _, r := range snapshot.Records {
+	var deniedPhysical, deniedDecision bool
+	for i, r := range snapshot.Records {
 		if c := r.Coordinator; c != nil && c.DecisionID == reply.Decision.ID && c.Phase == "returned" && c.Physical != nil && c.Physical.Error.Category != "none" {
 			deniedPhysical = true
 		}
-	}
-	journalFailIf(t, !deniedPhysical, "original denied validator missing")
-	var deniedDecision bool
-	for i, r := range snapshot.Records {
 		journalError(t, checkpointValidateSupervisor(r, snapshot.Records[:i], 128), nil)
 		if s := r.Supervisor; s != nil && (s.Phase == "decision" || s.Phase == "finished") {
 			modes := []string{"commit", "intent"}
@@ -407,15 +399,11 @@ func TestCheckpointSupervisorStrictDecisionHistory(t *testing.T) {
 			}
 		}
 	}
-	journalFailIf(t, !deniedDecision, "original denied decision missing")
+	journalFailIf(t, !deniedPhysical || !deniedDecision, "original denied validator or decision missing", deniedPhysical, deniedDecision)
 	facts := supervisorFacts(t, f.h)
 	last := facts[len(facts)-1]
 	journalFailIf(t, last.DecisionID != reply.Decision.ID || !last.SchedulingDone || last.StatusPending || last.Incomplete, "escaped decision lost terminal", last)
-	for _, r := range snapshot.Reservations {
-		if r.Kind == "supervisor" {
-			journalFailIf(t, r.Normal.Entries+r.Terminal.Entries != 0, "escaped decision retained capacity", r)
-		}
-	}
+	supervisorReleased(t, snapshot)
 }
 func TestCheckpointSupervisorStatusReceiptWorkAndParticipant(t *testing.T) {
 	f := supervisorJournalFixture(t, SupervisorOptions{AllowStatusSuggestions: true}, func(o *CollaborationOptions) {
@@ -470,8 +458,8 @@ func TestCheckpointSupervisorStatusReceiptWorkAndParticipant(t *testing.T) {
 		})
 	}
 }
-func TestCheckpointSupervisorProtectedTerminalAfterNormalAppendFailure(t *testing.T) {
-	for _, mode := range []string{"allowance", "long-id", "nul-id"} {
+func TestCheckpointSupervisorProtectedTerminalAfterFailure(t *testing.T) {
+	for _, mode := range []string{"allowance", "long-id", "nul-id", "repair-prompt"} {
 		t.Run(mode, func(t *testing.T) {
 			f := supervisorJournalFixture(t, SupervisorOptions{}, nil)
 			source := f.start(t, "poison")
@@ -482,7 +470,10 @@ func TestCheckpointSupervisorProtectedTerminalAfterNormalAppendFailure(t *testin
 			f.h.mu.Lock()
 			o := f.h.supervisor.byRequest[call.request.Request.ID].checkpoint
 			j := f.h.journal
-			if mode == "allowance" {
+			incomplete := mode != "repair-prompt"
+			if !incomplete {
+				f.h.supervisor.options.MaxPromptBytes = len(call.native.Prompt)
+			} else if mode == "allowance" {
 				j.mu.Lock()
 				// Fault the ordinary allowance after actual native invocation, preserving its
 				// original physical owner and every already-reserved terminal allowance.
@@ -497,18 +488,18 @@ func TestCheckpointSupervisorProtectedTerminalAfterNormalAppendFailure(t *testin
 				reply.Decision.ID = "invalid\x00id"
 			}
 			f.h.mu.Unlock()
-			supervisorSend(call, reply)
+			if incomplete {
+				supervisorSend(call, reply)
+			} else {
+				call.reply <- supervisorTestReply{response: Response{Structured: []byte(`{"private malformed"`), Accounting: testAccounting()}}
+			}
 			result := collabReceive(t, f.h.SupervisorResults())
 			journalFailIf(t, result.Err == nil || len(result.Turns) != 1, "missing original failure", result)
 			facts := supervisorFacts(t, f.h)
 			last := facts[len(facts)-1]
-			journalFailIf(t, last.Phase != "finished" || !last.Incomplete || !last.SchedulingDone || last.StatusPending, "protected supervisor terminal stranded", last)
+			journalFailIf(t, last.Phase != "finished" || last.Incomplete != incomplete || last.Attempt != 0 || !last.SchedulingDone || last.StatusPending, "protected supervisor terminal stranded", last)
 			snapshot, _ := journalRead(t, j)
-			for _, r := range snapshot.Reservations {
-				if r.ID == o.reservation {
-					journalFailIf(t, r.Normal.Entries+r.Terminal.Entries+r.TerminalValidation != 0, "terminal allowance stranded", r)
-				}
-			}
+			supervisorReleased(t, snapshot)
 			var waited int
 			for _, r := range snapshot.Records {
 				if n := r.Native; n != nil && n.SupervisorRequestID == result.RequestID && n.Phase == "waited" {
@@ -517,8 +508,13 @@ func TestCheckpointSupervisorProtectedTerminalAfterNormalAppendFailure(t *testin
 				}
 			}
 			journalFailIf(t, waited != 1, "duplicate native return", waited)
+			want := error(ErrCheckpointInvalid)
+			if !incomplete {
+				journalFailIf(t, len(facts) != 5 || facts[3].Phase != "repair" || f.h.Err() != nil || !errors.Is(result.Err, ErrCollaborationOverflow), "repair preflight lost normal failure", facts, result, f.h.Err())
+				want = nil
+			}
 			_, err := checkpointDecodeDocument(documentJSON(t, nativeDocument(t, f.h)), checkpointReadLimits{})
-			journalError(t, err, ErrCheckpointInvalid)
+			journalError(t, err, want)
 			_, err = f.h.CaptureCheckpoint(context.Background())
 			journalError(t, err, ErrCheckpointUnsupported)
 		})

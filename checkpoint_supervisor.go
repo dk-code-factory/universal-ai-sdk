@@ -100,7 +100,11 @@ func (h *Collaboration) checkpointSupervisorLocked(r *supervisorRequest, phase s
 	v := o.row
 	v.Phase, v.State, v.SchedulingDone = phase, r.record.State, r.finished
 	v.StatusPending = r.record.Status != nil && r.record.Status.State == "pending" && r.record.StatusResult == nil
-	v.Attempt, v.NativeIntentID = uint64(r.request.Repair), o.nativeID
+	if phase == "turn" {
+		v.Attempt, v.NativeIntentID = uint64(r.request.Repair), ""
+	} else if phase == "returned" || o.row.Phase == "turn" {
+		v.NativeIntentID = o.nativeID
+	}
 	v.Error = checkpointClassifyError(cause)
 	if !o.incomplete && r.record.Response != nil {
 		v.DecisionID, v.DecisionKind = r.decisionID, r.record.Response.Decision.Kind
