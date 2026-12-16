@@ -171,55 +171,6 @@ func checkpointPipelineNative(v *checkpointNativeRecord, previous []checkpointJo
 	if v.PipelineClaim == nil {
 		return true
 	}
-	if v.Phase == "intent" {
-		var owner *checkpointAssignmentRecord
-		for _, r := range previous {
-			for _, c := range r.Changes {
-				if c.After != nil && c.After.Assignment != nil {
-					a := c.After.Assignment
-					if a.WorkID == v.Physical.WorkID && a.AssignmentID == v.Physical.AssignmentID && a.Epoch == v.Physical.Epoch {
-						owner = a
-					}
-				}
-			}
-		}
-		// The native submission boundary must still own every frozen source
-		// generation and operation grant. Later physical facts stay historical.
-		var profile *checkpointProfileRecord
-		for _, r := range previous {
-			for _, c := range r.Changes {
-				if c.After != nil && c.After.Kind == v.PipelineClaim.Kind && c.After.ID == v.PipelineClaim.ID && c.After.Version == v.PipelineClaim.Version {
-					profile = c.After.Profile
-				}
-			}
-		}
-		if profile == nil {
-			return false
-		}
-		for _, slot := range profile.Scope {
-			var assignment *checkpointAssignmentRecord
-			var grant *checkpointGrantRecord
-			for _, r := range previous {
-				for _, c := range r.Changes {
-					if c.After == nil {
-						continue
-					}
-					if a := c.After.Assignment; a != nil && a.WorkID == profile.WorkID && a.AssignmentID == slot.Recipient.AssignmentID && a.Epoch == slot.Recipient.Epoch {
-						assignment = a
-					}
-					if g := c.After.Grant; g != nil && g.Kind == "operation" && g.AgentID == slot.Recipient.AgentID {
-						grant = g
-					}
-				}
-			}
-			if assignment == nil || assignment.Retired || assignment.ContinuationBlocked || grant == nil || grant.State != "active" || !slices.Contains(grant.Operations, "work") || grant.LeaseRevision != slot.LeaseRevision || grant.GrantRevision != slot.GrantRevision {
-				return false
-			}
-		}
-		if owner == nil || owner.Retired || owner.Unowned || owner.ContinuationBlocked || owner.Participant != v.Physical.Participant || owner.AgentID != v.Physical.AgentID {
-			return false
-		}
-	}
 	ref := *v.PipelineClaim
 	if !checkpointRecordReferenceValid(ref) || ref.Kind != "profile" {
 		return false
@@ -234,6 +185,44 @@ func checkpointPipelineNative(v *checkpointNativeRecord, previous []checkpointJo
 	}
 	if claim == nil || claim.Kind != "pipeline_input" || claim.Phase != "committed" || claim.OriginalRevision == 0 || claim.WorkID != v.Physical.WorkID || claim.AssignmentID != v.Physical.AssignmentID || claim.Epoch != v.Physical.Epoch {
 		return false
+	}
+	if v.Phase == "intent" {
+		var owner *checkpointAssignmentRecord
+		for _, r := range previous {
+			for _, c := range r.Changes {
+				if c.After != nil && c.After.Assignment != nil {
+					a := c.After.Assignment
+					if a.WorkID == v.Physical.WorkID && a.AssignmentID == v.Physical.AssignmentID && a.Epoch == v.Physical.Epoch {
+						owner = a
+					}
+				}
+			}
+		}
+		// The native submission boundary must still own every frozen source
+		// generation and operation grant. Later physical facts stay historical.
+		for _, slot := range claim.Scope {
+			var assignment *checkpointAssignmentRecord
+			var grant *checkpointGrantRecord
+			for _, r := range previous {
+				for _, c := range r.Changes {
+					if c.After == nil {
+						continue
+					}
+					if a := c.After.Assignment; a != nil && a.WorkID == claim.WorkID && a.AssignmentID == slot.Recipient.AssignmentID && a.Epoch == slot.Recipient.Epoch {
+						assignment = a
+					}
+					if g := c.After.Grant; g != nil && g.Kind == "operation" && g.AgentID == slot.Recipient.AgentID {
+						grant = g
+					}
+				}
+			}
+			if assignment == nil || assignment.Retired || assignment.ContinuationBlocked || grant == nil || grant.State != "active" || !slices.Contains(grant.Operations, "work") || grant.LeaseRevision != slot.LeaseRevision || grant.GrantRevision != slot.GrantRevision {
+				return false
+			}
+		}
+		if owner == nil || owner.Retired || owner.Unowned || owner.ContinuationBlocked || owner.Participant != v.Physical.Participant || owner.AgentID != v.Physical.AgentID {
+			return false
+		}
 	}
 	for _, slot := range claim.Scope {
 		if slot.Recipient.AssignmentID == claim.AssignmentID && slot.Recipient.Epoch == claim.Epoch {
@@ -263,6 +252,11 @@ func checkpointPipelineProfileValid(v *checkpointProfileRecord, max uint64) bool
 	return v.Kind != "pipeline_input" || v.Phase == "rejected" || own
 }
 func checkpointPipelineProfileGraph(v *checkpointProfileRecord, x *checkpointIdentityIndex) bool {
+	inScope := func(assignment string, epoch uint64) bool {
+		return slices.ContainsFunc(v.Scope, func(s checkpointPipelineSlot) bool {
+			return s.Recipient.AssignmentID == assignment && s.Recipient.Epoch == epoch
+		})
+	}
 	var recipe *checkpointPipelineRecipe
 	if v.OriginalRevision != 0 {
 		policy := x.records[[2]string{"policy", "owner-configuration"}]
@@ -282,7 +276,7 @@ func checkpointPipelineProfileGraph(v *checkpointProfileRecord, x *checkpointIde
 		}
 		for _, ref := range v.SourceIDs {
 			read, ok := x.versioned(ref)
-			if !ok || read.Profile == nil || read.Profile.WorkID != v.WorkID || read.Profile.OriginalRevision == 0 || read.Profile.OriginalRevision >= v.OriginalRevision {
+			if !ok || read.Profile == nil || read.Profile.WorkID != v.WorkID || read.Profile.OriginalRevision == 0 || read.Profile.OriginalRevision >= v.OriginalRevision || !inScope(read.Profile.AssignmentID, read.Profile.Epoch) {
 				return false
 			}
 		}
@@ -300,7 +294,7 @@ func checkpointPipelineProfileGraph(v *checkpointProfileRecord, x *checkpointIde
 			for _, row := range x.history {
 				match(row)
 			}
-			if !bound || !ok || p.LeaseRevision != slot.LeaseRevision || !x.recipient(v.WorkID, slot.Recipient) {
+			if !bound || !x.historical && (!ok || p.LeaseRevision != slot.LeaseRevision) || !x.recipient(v.WorkID, slot.Recipient) {
 				return false
 			}
 		}
@@ -327,12 +321,21 @@ func checkpointPipelineProfileGraph(v *checkpointProfileRecord, x *checkpointIde
 			return false
 		}
 		if recipe != nil {
-			if checkpointOneOf(v.Kind, "pipeline_input", "pipeline_join") && !slices.ContainsFunc(v.Scope, func(s checkpointPipelineSlot) bool {
-				return s.Recipient.AssignmentID == dep.AssignmentID && s.Recipient.Epoch == dep.Epoch
-			}) {
+			if checkpointOneOf(v.Kind, "pipeline_input", "pipeline_join") && !inScope(dep.AssignmentID, dep.Epoch) {
 				return false
 			}
-			if dep.GraphRevision != v.GraphRevision || e.Profile.OriginalRevision != dep.EvidenceRevision || dep.EvidenceRevision > v.OriginalRevision || dep.OutputRevision > v.OriginalRevision {
+			if dep.GraphRevision != v.GraphRevision || e.Profile.OriginalRevision != dep.EvidenceRevision || dep.EvidenceRevision > v.OriginalRevision || dep.OutputRevision > v.OriginalRevision || dep.EvidenceRevision == v.OriginalRevision && !checkpointOneOf(v.Kind, "pipeline_acceptance", "pipeline_skipped", "pipeline_terminal") {
+				return false
+			}
+			// Decision facts come from the cited certificate; physical settlement
+			// can advance later without changing that immutable decision.
+			consistent := slices.ContainsFunc(e.Profile.Dependencies, func(d checkpointPipelineDependency) bool {
+				return d.EvidenceID == dep.EvidenceID && d.State == dep.State && d.HostAccepted == dep.HostAccepted
+			})
+			if e.Profile.Kind == "pipeline_branch" {
+				consistent = dep.EdgeID != "" && !slices.Contains(e.Profile.Selected, dep.EdgeID) && dep.State == "skipped" && !dep.HostAccepted && dep.PhysicallySettled && dep.OutputID == ""
+			}
+			if !consistent {
 				return false
 			}
 			if dep.EdgeID != "" {

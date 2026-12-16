@@ -237,7 +237,7 @@ func checkpointTerminalCompatible(before, after checkpointStateRecord) bool {
 	}
 	if before.Profile != nil && before.Profile.OriginalRevision != 0 {
 		a, b := before.Profile, after.Profile
-		if b == nil || a.Kind != b.Kind || a.WorkID != b.WorkID || a.StageID != b.StageID || a.AssignmentID != b.AssignmentID || a.Epoch != b.Epoch || a.OriginalRevision != b.OriginalRevision || a.GraphRevision != b.GraphRevision || !reflect.DeepEqual(a.Scope, b.Scope) || !reflect.DeepEqual(a.SourceIDs, b.SourceIDs) {
+		if b == nil || a.Kind != b.Kind || a.WorkID != b.WorkID || a.StageID != b.StageID || a.AssignmentID != b.AssignmentID || a.Epoch != b.Epoch || a.OriginalRevision != b.OriginalRevision || a.GraphRevision != b.GraphRevision || !reflect.DeepEqual(a.Scope, b.Scope) || !reflect.DeepEqual(a.SourceIDs, b.SourceIDs) || !reflect.DeepEqual(a.Dependencies, b.Dependencies) {
 			return false
 		}
 	}
