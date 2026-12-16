@@ -94,28 +94,47 @@ func (i *Instance[K, T]) Refresh(ctx context.Context, o RefreshOptions) (*Run, e
 	if len(requested) > 0 || len(inputs) == 0 {
 		return nil, ErrInvalidConfig
 	}
+	requestHash := digest([]any{o.Sources, o.InputIDs, o.Force})
+	var retained RunID
 	var previous SourceManifest
 	var base SnapshotID
 	var override uint64
+	var overlay string
 	var lastSuccessful time.Time
 	var generation uint64
 	e := c.options.Store.update(ctx, func(st *storeState) error {
 		instance := ensureInstance(st, i.address, i.pipeline.spec.Contract.ID())
+		if o.RequestKey != "" {
+			if old := st.Requests[addressKey(i.address)+":refresh:"+o.RequestKey]; old != "" {
+				var receipt struct {
+					ID   RunID
+					Hash string
+				}
+				if json.Unmarshal([]byte(old), &receipt) != nil || receipt.Hash != requestHash {
+					return ErrConflict
+				}
+				retained = receipt.ID
+				return nil
+			}
+		}
 		head := instance.Heads[selectionKey(o.Sources)]
 		if head == "" {
 			head = instance.Head
 		}
 		previous = copyJSON(st.Snapshots[head].Info.Manifest)
 		base = head
+		overlay = hostState(st.Snapshots[head])
 		override = instance.Override
 		lastSuccessful = instance.LastSuccess
 		instance.Generation++
 		generation = instance.Generation
-		instance.Desired[selectionKey(o.Sources)] = generation
 		return nil
 	})
 	if e != nil {
 		return nil, e
+	}
+	if retained != "" {
+		return &Run{c, i.address, retained}, nil
 	}
 	pins := []func(){}
 	defer func() {
@@ -236,17 +255,24 @@ func (i *Instance[K, T]) Refresh(ctx context.Context, o RefreshOptions) (*Run, e
 			manifest.Bindings = append(manifest.Bindings, binding)
 		}
 	}
-	inputVersions := []string{}
+	inputVersions := [][2]string{}
 	inputIDs := []string{}
 	for _, input := range inputs {
-		inputVersions = append(inputVersions, input.ID+":"+input.Revision)
+		inputVersions = append(inputVersions, [2]string{input.ID, input.Revision})
 		inputIDs = append(inputIDs, input.ID)
 	}
-	buildKey := digest([]any{i.address, manifest, i.pipeline.spec.Revision, inputVersions, i.pipeline.spec.Key.ID(), i.pipeline.spec.Contract.ID(), override})
+	nonce := ""
 	if o.Force {
-		buildKey = digest([]string{buildKey, newID()})
+		nonce = newID()
 	}
-	requestHash := digest([]any{o.Sources, o.InputIDs, o.Force})
+	buildIdentity := func(override uint64) string {
+		key := digest([]any{i.address, manifest, i.pipeline.spec.Revision, inputVersions, i.pipeline.spec.Key.ID(), i.pipeline.spec.Contract.ID(), override, overlay})
+		if nonce != "" {
+			key = digest([]string{key, nonce})
+		}
+		return key
+	}
+	buildKey := buildIdentity(override)
 	var id RunID
 	newRun := false
 	order, e := i.pipeline.budgetOrder(ctx)
@@ -254,6 +280,19 @@ func (i *Instance[K, T]) Refresh(ctx context.Context, o RefreshOptions) (*Run, e
 		return nil, e
 	}
 	e = c.options.Store.update(ctx, func(st *storeState) error {
+		instance := st.Instances[addressKey(i.address)]
+		head := instance.Heads[selectionKey(o.Sources)]
+		if head == "" {
+			head = instance.Head
+		}
+		if currentOverlay := hostState(st.Snapshots[head]); instance.Override != override || currentOverlay != overlay {
+			overlay = currentOverlay
+			base = head
+			buildKey = buildIdentity(instance.Override)
+		}
+		if generation > instance.Desired[selectionKey(o.Sources)] {
+			instance.Desired[selectionKey(o.Sources)] = generation
+		}
 		request := addressKey(i.address) + ":refresh:" + o.RequestKey
 		if o.RequestKey != "" {
 			if old := st.Requests[request]; old != "" {
@@ -265,17 +304,27 @@ func (i *Instance[K, T]) Refresh(ctx context.Context, o RefreshOptions) (*Run, e
 					return ErrConflict
 				}
 				id = stored.ID
+				if run := st.Runs[id]; run != nil && (run.Outcome.Status == RunQueued || run.Outcome.Status == RunRunning) {
+					if generation > run.Targets[selectionKey(o.Sources)] {
+						run.Targets[selectionKey(o.Sources)] = generation
+					}
+					if run.Selector == selectionKey(o.Sources) && generation > run.Generation {
+						run.Generation = generation
+					}
+				}
 				return nil
 			}
 		}
 		if existing := st.Builds[buildKey]; existing != "" {
 			if run := st.Runs[existing]; run != nil && (run.Outcome.Status == RunQueued || run.Outcome.Status == RunRunning || run.Outcome.Status == RunSucceeded && st.Snapshots[run.Outcome.Snapshot] != nil) {
 				id = existing
-				run.Targets[selectionKey(o.Sources)] = generation
-				if run.Selector == selectionKey(o.Sources) {
+				if generation > run.Targets[selectionKey(o.Sources)] {
+					run.Targets[selectionKey(o.Sources)] = generation
+				}
+				if run.Selector == selectionKey(o.Sources) && generation > run.Generation {
 					run.Generation = generation
 				}
-				if run.Outcome.Status == RunSucceeded {
+				if run.Outcome.Snapshot != "" && st.Snapshots[run.Outcome.Snapshot] != nil {
 					instance := st.Instances[addressKey(i.address)]
 					if instance.Desired[selectionKey(o.Sources)] == generation {
 						instance.Head = run.Outcome.Snapshot
@@ -375,28 +424,7 @@ func (i *Instance[K, T]) ingest(id RunID, inputs []capturedInput[K, T], previous
 			status = RunInterrupted
 			code = "run_interrupted"
 		}
-		applied := false
-		_ = c.options.Store.update(context.Background(), func(st *storeState) error {
-			r := st.Runs[id]
-			if r == nil || r.Owner != c.owner || r.Fence != run.Fence || r.Outcome.Status != RunRunning {
-				return nil
-			}
-			r.Outcome.Status = status
-			r.Outcome.Snapshot = published
-			r.Outcome.FailureCode = code
-			r.UpdatedAt = time.Now()
-			applied = true
-			if status == RunSucceeded {
-				instance := st.Instances[addressKey(i.address)]
-				for selector, generation := range r.Targets {
-					if instance.Desired[selector] == generation {
-						instance.Heads[selector] = published
-						instance.Head = published
-					}
-				}
-			}
-			return nil
-		})
+		applied := i.finishRun(id, run.Fence, status, published, code)
 		if applied {
 			c.emit(Event{Kind: "run." + string(status), Address: i.address, RunID: id, SnapshotID: published, FailureCode: code})
 		}
@@ -412,6 +440,7 @@ func (i *Instance[K, T]) ingest(id RunID, inputs []capturedInput[K, T], previous
 		if e != nil {
 			return
 		}
+		defer current.Close()
 		proposals := []Proposal[T]{}
 		for _, input := range inputs {
 			p, e := input.input.Ingest.Ingest(ctx, IngestRequest[K, T]{key, copyJSON(input.sources), current, copyJSON(previous), repair})
@@ -614,4 +643,51 @@ func upstreamContains(st *storeState, id SnapshotID, address Address, seen map[S
 		}
 	}
 	return false
+}
+
+// Finalization records the outcome; accepted heads are changed only by publication.
+func (i *Instance[K, T]) finishRun(id RunID, fence uint64, status RunStatus, snapshot SnapshotID, code string) bool {
+	c := i.pipeline.catalog
+	applied := false
+	_ = c.options.Store.update(context.Background(), func(st *storeState) error {
+		r := st.Runs[id]
+		if r == nil || r.Owner != c.owner || r.Fence != fence || r.Outcome.Status != RunRunning {
+			return nil
+		}
+		r.Outcome.Status = status
+		r.Outcome.Snapshot = snapshot
+		r.Outcome.FailureCode = code
+		r.UpdatedAt = time.Now()
+		applied = true
+		return nil
+	})
+	return applied
+}
+
+// Host-owned content is part of the applicable override state. Independent
+// selectors may have different accepted edits even at the same override counter.
+func hostState(snapshot *storedSnapshot) string {
+	records := map[string]Record[json.RawMessage]{}
+	if snapshot == nil {
+		return digest(records)
+	}
+	for key, record := range snapshot.Records {
+		owners := snapshot.Contributions[key]
+		host := map[string]contribution{}
+		for name, support := range owners {
+			if support.Host {
+				host[name] = support
+			}
+		}
+		if len(owners) > 0 && len(host) == 0 {
+			continue
+		}
+		record.ID = ""
+		record.Revision = 0
+		if len(owners) > 0 {
+			record.Sources = contributionSources(host)
+		}
+		records[key] = record
+	}
+	return digest(records)
 }

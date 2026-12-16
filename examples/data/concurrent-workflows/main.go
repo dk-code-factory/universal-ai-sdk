@@ -21,6 +21,12 @@ func open(ctx context.Context, dir string) (*data.Store, *data.Catalog, *data.In
 	demo.Check(e)
 	spec, e := demo.Spec()
 	demo.Check(e)
+	spec.Inputs = []data.Input[string, demo.Value]{{ID: "shared-build", Revision: "1",
+		Sources: func(context.Context, string, data.SourceSelection) ([]data.SourceBinding, error) { return nil, nil },
+		Ingest: data.IngestorFunc[string, demo.Value](func(context.Context, data.IngestRequest[string, demo.Value]) (data.Proposal[demo.Value], error) {
+			return data.Proposal[demo.Value]{Changes: []data.Change[demo.Value]{demo.Put("shared-build", "built once across processes", 0)}}, nil
+		}),
+	}}
 	pipeline, e := data.Define(catalog, spec)
 	demo.Check(e)
 	demo.Check(catalog.Start(ctx))
@@ -35,7 +41,28 @@ func main() {
 		store, catalog, instance := open(ctx, os.Args[2])
 		defer store.Close()
 		defer catalog.Close()
-		_, e := demo.Publish(ctx, instance, os.Args[3], demo.Put(os.Args[3], "from process", 0))
+		run, e := instance.Refresh(ctx, data.RefreshOptions{})
+		demo.Check(e)
+		outcome, e := run.Wait(ctx)
+		demo.Check(e)
+		if outcome.Status != data.RunSucceeded {
+			panic("shared build failed")
+		}
+		demo.Check(os.WriteFile(filepath.Join(os.Args[2], "receipt-"+os.Args[3]), []byte(run.ID()), 0600))
+		// Both processes capture before either makes an external write that changes the build identity.
+		for {
+			_, first := os.Stat(filepath.Join(os.Args[2], "receipt-a"))
+			_, second := os.Stat(filepath.Join(os.Args[2], "receipt-b"))
+			if first == nil && second == nil {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				panic(ctx.Err())
+			case <-time.After(5 * time.Millisecond):
+			}
+		}
+		_, e = demo.Publish(ctx, instance, os.Args[3], demo.Put(os.Args[3], "from process", 0))
 		demo.Check(e)
 		return
 	}
@@ -60,6 +87,13 @@ func main() {
 	close(failures)
 	for e := range failures {
 		demo.Check(e)
+	}
+	first, e := os.ReadFile(filepath.Join(directory, "receipt-a"))
+	demo.Check(e)
+	second, e := os.ReadFile(filepath.Join(directory, "receipt-b"))
+	demo.Check(e)
+	if string(first) == "" || string(first) != string(second) {
+		panic("duplicate refresh did not share a build")
 	}
 	store, catalog, instance := open(ctx, directory)
 	defer store.Close()
@@ -94,5 +128,5 @@ func main() {
 			panic("read mode changed unexpectedly")
 		}
 	}
-	fmt.Println("concurrent-workflows processes=2 records=2 modes=3 stale=rejected pin=protected")
+	fmt.Println("concurrent-workflows processes=2 records=3 shared_build=true modes=3 stale=rejected pin=protected")
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"sort"
 	"time"
 )
 
@@ -89,6 +90,20 @@ func (i *Instance[K, T]) submit(ctx context.Context, proposal Proposal[T], origi
 		now := time.Now().UTC()
 		receipt = Submission{ID: ProposalID(newID()), Revision: 1, RunID: origin.RunID}
 		p := &storedProposal{DefinitionRevision: i.pipeline.spec.Revision, State: ProposalState[json.RawMessage]{Submission: receipt, Proposal: raw, Status: Queued, CreatedAt: now, UpdatedAt: now}, Address: i.address, Origin: origin, Authority: copyJSON(authority), Digest: hash, Receipts: map[string]storedReceipt{raw.RequestKey: {Digest: hash, Submission: receipt, Base: raw.Base}}}
+		if authority != nil {
+			p.TargetSelector = authority.Selector
+		} else if raw.Base != instance.Head {
+			selectors := []string{}
+			for selector, head := range instance.Heads {
+				if head == raw.Base {
+					selectors = append(selectors, selector)
+				}
+			}
+			sort.Strings(selectors)
+			if len(selectors) > 0 {
+				p.TargetSelector = selectors[0]
+			}
+		}
 		if build != nil {
 			if e := validateRunFence(st, build); e != nil {
 				return e
@@ -257,7 +272,7 @@ func (i *Instance[K, T]) revise(ctx context.Context, id ProposalID, expectedRevi
 		if prior, ok := p.Receipts[raw.RequestKey]; ok && (raw.Base == "" || binding != "") {
 			raw.Base = prior.Base
 		} else if raw.Base == "" {
-			raw.Base = st.Instances[addressKey(i.address)].Head
+			raw.Base = proposalHead(st.Instances[addressKey(i.address)], p)
 		}
 		hash := digest([]any{raw, p.Origin, p.Authority})
 		if prior, ok := p.Receipts[raw.RequestKey]; ok {
@@ -275,7 +290,7 @@ func (i *Instance[K, T]) revise(ctx context.Context, id ProposalID, expectedRevi
 			return ErrConflict
 		}
 		if raw.Base == "" {
-			raw.Base = st.Instances[addressKey(i.address)].Head
+			raw.Base = proposalHead(st.Instances[addressKey(i.address)], p)
 		}
 		base := st.Snapshots[raw.Base]
 		if base == nil || base.Info.Address != i.address {
@@ -484,6 +499,7 @@ func (i *Instance[K, T]) review(id ProposalID) {
 			i.finishProposal(id, p.Fence, Failed, ReviewDecision{}, "base_unavailable")
 			return
 		}
+		defer view.Close()
 		var current storedSnapshot
 		e = c.options.Store.read(ctx, func(st *storeState) error {
 			snapshot := st.Snapshots[base]
@@ -626,14 +642,38 @@ func (i *Instance[K, T]) review(id ProposalID) {
 			if st.Definitions[definitionKey(i.address.Namespace, i.address.PipelineID)].Revision != i.pipeline.spec.Revision {
 				return ErrInterrupted
 			}
-			targetHead := instance.Head
+			targetHead := proposalHead(instance, live)
 			historical := false
 			if live.BuildKey != "" {
-				targetHead = instance.Heads[live.Selector]
-				if targetHead == "" {
-					targetHead = live.State.Proposal.Base
+				run := st.Runs[live.Origin.RunID]
+				selectors := []string{}
+				for selector, generation := range run.Targets {
+					if instance.Desired[selector] == generation {
+						selectors = append(selectors, selector)
+					}
 				}
-				historical = instance.Desired[live.Selector] != live.Generation
+				sort.Strings(selectors)
+				historical = len(selectors) == 0
+				var overlay string
+				for index, selector := range selectors {
+					head := instance.Heads[selector]
+					if head == "" {
+						head = instance.Head
+					}
+					state := hostState(st.Snapshots[head])
+					if index > 0 && state != overlay {
+						return ErrConflict
+					}
+					overlay = state
+					if index == 0 || selector == live.Selector {
+						targetHead = head
+					}
+				}
+				if !historical && instance.Desired[live.Selector] != run.Targets[live.Selector] && overlay == hostState(&current) {
+					// An alias may still request this exact source version after the
+					// original selector has moved to a newer source generation.
+					targetHead = base
+				}
 			}
 			if targetHead != base && !historical {
 				next = targetHead
@@ -663,23 +703,48 @@ func (i *Instance[K, T]) review(id ProposalID) {
 					return ErrLimit
 				}
 			}
-			st.Snapshots[published] = &storedSnapshot{Info: info, ContractID: i.pipeline.spec.Contract.ID(), Records: records, LastAccess: now, Contributions: supports}
-			if live.BuildKey == "" || instance.Desired[live.Selector] == live.Generation {
+			decisions := map[RecordID]ProposalID{}
+			for key, record := range records {
+				decision := id
+				if previous, ok := current.Records[key]; ok && previous.ID == record.ID && previous.Revision == record.Revision {
+					if prior := current.Decisions[record.ID]; prior != "" {
+						decision = prior
+					}
+				}
+				decisions[record.ID] = decision
+			}
+			st.Snapshots[published] = &storedSnapshot{Decisions: decisions, Info: info, ContractID: i.pipeline.spec.Contract.ID(), Records: records, LastAccess: now, Contributions: supports}
+			if live.BuildKey == "" || !historical {
 				instance.Head = published
 				if live.BuildKey != "" {
-					instance.Heads[live.Selector] = published
+					for selector, generation := range st.Runs[live.Origin.RunID].Targets {
+						if instance.Desired[selector] == generation {
+							instance.Heads[selector] = published
+						}
+					}
 				}
 			}
 			if live.BuildKey == "" {
 				instance.Override++
 				for selector, head := range instance.Heads {
-					if head == base {
+					if head == base && (live.TargetSelector == "" || selector == live.TargetSelector) {
 						instance.Heads[selector] = published
 					}
 				}
 			}
-			if live.BuildKey != "" && len(p.Grants) > 0 {
-				instance.Override++
+			if live.BuildKey != "" {
+				st.Runs[live.Origin.RunID].Outcome.Snapshot = published
+				if len(p.Grants) > 0 {
+					instance.Override++
+				}
+			}
+			if live.Authority != nil {
+				for id, pin := range st.Pins {
+					if pin.Name == "read-your-writes:"+live.Authority.Binding && pin.Expires.After(now) {
+						pin.Snapshot = published
+						st.Pins[id] = pin
+					}
+				}
 			}
 			instance.LastSuccess = now
 			live.State.Proposal = p.State.Proposal
@@ -777,4 +842,13 @@ func validateRunFence(st *storeState, build *buildPublication) error {
 		return ErrInterrupted
 	}
 	return nil
+}
+
+func proposalHead(instance *storedInstance, proposal *storedProposal) SnapshotID {
+	if proposal.TargetSelector != "" {
+		if head := instance.Heads[proposal.TargetSelector]; head != "" {
+			return head
+		}
+	}
+	return instance.Head
 }

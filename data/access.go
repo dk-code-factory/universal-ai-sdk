@@ -32,6 +32,7 @@ type Access[K, T any] struct {
 	cursors     map[string]accessCursor[T]
 	own         map[ProposalID]bool
 	ownFloor    uint64
+	ownPin      string
 	maintenance *Maintenance
 }
 
@@ -73,6 +74,13 @@ func (i *Instance[K, T]) OpenAccess(ctx context.Context, o AccessOptions) (*Acce
 	a.view, e = a.open(ctx, id)
 	if e != nil {
 		return nil, e
+	}
+	if o.Consistency == ReadYourWrites {
+		a.ownPin, e = i.pipeline.catalog.addPin(ctx, id, i.pipeline.policy.Pins.LeaseDuration, "read-your-writes:"+a.binding)
+		if e != nil {
+			_ = a.Close()
+			return nil, e
+		}
 	}
 	if e = a.buildTools(); e != nil {
 		_ = a.Close()
@@ -146,12 +154,10 @@ func (a *Access[K, T]) updateView(ctx context.Context) error {
 	}
 	if a.options.Consistency == ReadYourWrites {
 		e := a.instance.pipeline.catalog.options.Store.read(ctx, func(st *storeState) error {
-			for proposalID := range a.own {
-				if p := st.Proposals[proposalID]; p != nil && p.State.Status == Published {
-					if s := st.Snapshots[p.State.PublishedSnapshot]; s != nil && s.Info.Revision > a.ownFloor && s.Info.Revision >= highest {
-						highest = s.Info.Revision
-						id = s.Info.ID
-					}
+			if pin, ok := st.Pins[a.ownPin]; ok {
+				if snapshot := st.Snapshots[pin.Snapshot]; snapshot != nil && snapshot.Info.Revision > a.ownFloor {
+					highest = snapshot.Info.Revision
+					id = snapshot.Info.ID
 				}
 			}
 			return nil
@@ -255,6 +261,9 @@ func (a *Access[K, T]) Close() error {
 	maintenance := a.maintenance
 	cursors := a.cursors
 	a.mu.Unlock()
+	if a.ownPin != "" {
+		_ = a.instance.pipeline.catalog.dropPin(a.ownPin)
+	}
 	if maintenance != nil {
 		_ = maintenance.Close()
 	}
@@ -402,11 +411,13 @@ func (a *Access[K, T]) execute(ctx context.Context, op Operation, schema *jsonsc
 			if id := st.Requests[addressKey(a.instance.address)+":proposal:"+p.RequestKey]; id != "" {
 				if old := st.Proposals[ProposalID(id)]; old != nil && old.Authority != nil && old.Authority.Binding == a.binding {
 					p.Base = old.Receipts[p.RequestKey].Base
+				} else if decision, ok := st.Decisions[ProposalID(id)]; ok && a.own[ProposalID(id)] {
+					p.Base = decision.Receipts[p.RequestKey].Base
 				}
 			}
 			return nil
 		})
-		receipt, e := a.instance.submit(ctx, p, Origin{Principal: a.options.Principal, Role: a.options.Role}, &storedAuthority{a.binding, a.scope, a.policy.Writes}, nil)
+		receipt, e := a.instance.submit(ctx, p, Origin{Principal: a.options.Principal, Role: a.options.Role}, &storedAuthority{Binding: a.binding, Scope: a.scope, Writes: a.policy.Writes, Selector: selectionKey(a.options.Sources)}, nil)
 		if e == nil {
 			a.own[receipt.ID] = true
 		}

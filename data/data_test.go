@@ -454,7 +454,7 @@ func TestCancellationAndClosingAccessDoNotLoseAdmittedWork(t *testing.T) {
 		t.Fatal(e)
 	}
 	receipt := value.(Submission)
-	<-entered
+	waitSignal(t, entered)
 	_ = a.Close()
 	close(release)
 	state, e := i.WaitProposal(ctx, receipt.ID)
@@ -490,6 +490,7 @@ func TestDefinitionMismatchAndNamespaceSeparation(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
+	defer a.Close()
 	publish(t, first, "first", put("a", "first", 0))
 	_ = a.Close()
 	if _, _, e = define("one", true); !errors.Is(e, ErrContractMismatch) {
@@ -740,7 +741,7 @@ func TestPendingLimitCancellationAndSearchExport(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	<-entered
+	waitSignal(t, entered)
 	if _, e = i.Submit(ctx, Proposal[testValue]{RequestKey: "busy", Changes: []Change[testValue]{put("b", "blocked", 0)}}); !errors.Is(e, ErrBusy) {
 		t.Fatal(e)
 	}

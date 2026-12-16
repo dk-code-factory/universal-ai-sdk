@@ -35,6 +35,7 @@ type storedInstance struct {
 	Override    uint64
 }
 type storedSnapshot struct {
+	Decisions     map[RecordID]ProposalID
 	Contributions contributions
 	Info          SnapshotInfo
 	ContractID    string
@@ -42,6 +43,7 @@ type storedSnapshot struct {
 	LastAccess    time.Time
 }
 type storedProposal struct {
+	TargetSelector     string
 	Contributions      contributions
 	RunFence           uint64
 	RunOwner           string
@@ -80,9 +82,10 @@ type storedReceipt struct {
 	Base             SnapshotID
 }
 type storedAuthority struct {
-	Binding string
-	Scope   Scope
-	Writes  WritePolicy
+	Selector string
+	Binding  string
+	Scope    Scope
+	Writes   WritePolicy
 }
 type storedRun struct {
 	Base               SnapshotID

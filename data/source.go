@@ -49,7 +49,7 @@ func (s fileSource) Capture(ctx context.Context, r CaptureRequest) (SourceRevisi
 	}
 	uri := (&url.URL{Scheme: "file", Path: s.options.Path}).String()
 	revision := SourceRevision{Identity: uri, URI: uri, MediaType: s.options.MediaType}
-	f, e := os.Open(s.options.Path)
+	f, e := openSourceFile(s.options.Path)
 	if os.IsNotExist(e) {
 		revision.Absent = true
 		return completeCapture(revision), nil

@@ -171,7 +171,7 @@ func (i *Instance[K, T]) Maintain(ctx context.Context, selection SourceSelection
 					continue
 				}
 				if failure != nil {
-					_ = i.trigger(life, selection, TriggerEvent{ID: newID(), Kind: SourceChange}, func(input Input[K, T]) bool { return input.Triggers.WatchFiles })
+					_ = i.watchFailure(life, selection, failure)
 				}
 			case now := <-ticker.C:
 				for _, input := range i.pipeline.spec.Inputs {
@@ -202,8 +202,10 @@ func (i *Instance[K, T]) Maintain(ctx context.Context, selection SourceSelection
 						return nil
 					}
 					heads := []SnapshotID{}
+					captured := []SnapshotID{}
 					for _, binding := range snapshot.Info.Manifest.Bindings {
 						if source := st.Sources[binding.Revision]; source.Upstream != nil {
+							captured = append(captured, source.Upstream.ID)
 							if upstream := st.Instances[addressKey(source.Upstream.Address)]; upstream != nil {
 								heads = append(heads, upstream.Head)
 							}
@@ -211,6 +213,9 @@ func (i *Instance[K, T]) Maintain(ctx context.Context, selection SourceSelection
 					}
 					if len(heads) > 0 {
 						signature = digest(heads)
+						if lastUpstream["heads"] == "" {
+							lastUpstream["heads"] = digest(captured)
+						}
 					}
 					return nil
 				})
@@ -253,4 +258,11 @@ func (i *Instance[K, T]) trigger(ctx context.Context, selection SourceSelection,
 	}
 	_, e := i.Refresh(ctx, RefreshOptions{Sources: selection, InputIDs: ids, RequestKey: "trigger:" + event.ID, event: &event})
 	return e
+}
+
+func (i *Instance[K, T]) watchFailure(ctx context.Context, selection SourceSelection, failure error) error {
+	if failure == nil {
+		return nil
+	}
+	return i.trigger(ctx, selection, TriggerEvent{ID: newID(), Kind: SourceChange}, func(input Input[K, T]) bool { return input.Triggers.WatchFiles })
 }

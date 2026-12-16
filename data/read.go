@@ -127,6 +127,7 @@ func (v *ReadView[T]) List(ctx context.Context, q Query) (Page[RecordSummary], e
 		return out, e
 	}
 	offset := 0
+	var expires time.Time
 	if q.Cursor != "" {
 		parts := strings.Split(q.Cursor, ".")
 		if len(parts) != 3 || parts[0] != v.pin {
@@ -153,6 +154,7 @@ func (v *ReadView[T]) List(ctx context.Context, q Query) (Page[RecordSummary], e
 			return out, ErrForbidden
 		}
 		offset = cursor.Offset
+		expires = cursor.Expires
 	}
 	keys := sortedRecordKeys(v.records)
 	matches := []string{}
@@ -173,7 +175,11 @@ func (v *ReadView[T]) List(ctx context.Context, q Query) (Page[RecordSummary], e
 		out.Items = append(out.Items, RecordSummary{r.ID, r.Revision, r.Key, r.Title, copyJSON(r.Scope)})
 	}
 	if end < len(matches) {
-		payload, _ := json.Marshal(pageCursor{query, end, v.cursorExpiry})
+		if q.Cursor == "" {
+			expires = time.Now().Add(5 * time.Minute)
+			v.cursorExpiry = expires
+		}
+		payload, _ := json.Marshal(pageCursor{query, end, expires})
 		mac := hmac.New(sha256.New, []byte(v.cursorKey))
 		mac.Write(payload)
 		out.NextCursor = v.pin + "." + base64.RawURLEncoding.EncodeToString(payload) + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))

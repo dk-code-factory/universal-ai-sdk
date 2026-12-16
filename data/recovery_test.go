@@ -44,7 +44,7 @@ func TestLateBuildNeverMovesDesiredHeadBackward(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer close(release)
-	<-entered
+	waitSignal(t, entered)
 	_ = os.WriteFile(file, []byte("new"), 0600)
 	newer, e := i.Refresh(ctx, RefreshOptions{})
 	if e != nil {
@@ -52,7 +52,11 @@ func TestLateBuildNeverMovesDesiredHeadBackward(t *testing.T) {
 	}
 	waitRun(t, newer)
 	// Release explicitly, keeping cleanup safe if a failure occurs above.
-	release <- struct{}{}
+	select {
+	case release <- struct{}{}:
+	case <-time.After(5 * time.Second):
+		t.Fatal("worker did not receive release")
+	}
 	oldOutcome := waitRun(t, old)
 	if get(t, i, "rule").Value.Text != "new" {
 		t.Fatal("older generation became current")
@@ -86,7 +90,7 @@ func TestFencedReviewCannotPublishOrReplay(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	<-entered
+	waitSignal(t, entered)
 	_ = c.options.Store.update(context.Background(), func(st *storeState) error {
 		p := st.Proposals[receipt.ID]
 		p.Fence++
@@ -99,17 +103,18 @@ func TestFencedReviewCannotPublishOrReplay(t *testing.T) {
 	if e != nil || state.Status != Interrupted {
 		t.Fatal(state, e)
 	}
+	waitWorkerIdle(t, c, "proposal:"+string(receipt.ID))
 	c.dispatch()
 	if calls.Load() != 1 {
 		t.Fatal("uncertain work replayed")
 	}
-	view, e := i.Acquire(context.Background(), AcquireOptions{})
-	if e != nil {
+	if e := c.options.Store.read(context.Background(), func(st *storeState) error {
+		if _, exists := st.Snapshots[st.Instances[addressKey(i.address)].Head].Records["a"]; exists {
+			t.Error("stale worker published")
+		}
+		return nil
+	}); e != nil {
 		t.Fatal(e)
-	}
-	defer view.Close()
-	if _, e = view.Get(context.Background(), "a"); !errors.Is(e, ErrNotFound) {
-		t.Fatal("stale worker published", e)
 	}
 }
 func TestRecoveryMarksExpiredWorkersInterrupted(t *testing.T) {
@@ -157,6 +162,8 @@ func TestFileStoreLostReceiptAndImmutableObjects(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
+	initialStore := store
+	t.Cleanup(func() { _ = initialStore.Close() })
 	contract := testContract(t)
 	open := func(store *Store) (*Catalog, *Instance[string, testValue]) {
 		t.Helper()
@@ -175,6 +182,8 @@ func TestFileStoreLostReceiptAndImmutableObjects(t *testing.T) {
 		return c, i
 	}
 	c, i := open(store)
+	initialCatalog := c
+	t.Cleanup(func() { _ = initialCatalog.Close() })
 	state := publish(t, i, "request", put("a", "one", 0))
 	_ = c.Close()
 	_ = store.Close()

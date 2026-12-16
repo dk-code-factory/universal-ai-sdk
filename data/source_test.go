@@ -162,10 +162,14 @@ func TestWatchPollingAndHostConditions(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "rules")
 	_ = os.WriteFile(file, []byte("first"), 0600)
 	var conditions atomic.Int32
+	var hostConditions atomic.Int32
 	_, i := fixture(t, func(spec *PipelineSpec[string, testValue]) {
 		input := fileInput(file, nil)
 		input.Triggers = TriggerPolicy[string]{WatchFiles: true, PollEvery: 30 * time.Millisecond, Every: 40 * time.Millisecond, Condition: func(_ context.Context, c TriggerContext[string]) (bool, error) {
 			conditions.Add(1)
+			if c.Event.Kind == HostSignal {
+				hostConditions.Add(1)
+			}
 			return c.Event.Kind != HostSignal || string(c.Event.Payload) == `"allow"`, nil
 		}}
 		spec.Inputs = []Input[string, testValue]{input}
@@ -198,10 +202,12 @@ func TestWatchPollingAndHostConditions(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+	_ = maintenance.Close()
+	_ = os.WriteFile(file, []byte("denied"), 0600)
 	if e = i.Notify(ctx, TriggerEvent{ID: "host", Kind: HostSignal, Payload: json.RawMessage(`"deny"`)}); e != nil {
 		t.Fatal(e)
 	}
-	if conditions.Load() == 0 {
+	if hostConditions.Load() != 1 || get(t, i, "rule").Value.Text != "second" {
 		t.Fatal("condition was not called")
 	}
 	_ = maintenance.Close()
@@ -285,6 +291,19 @@ func TestPipelineCompositionProvenanceAndCycle(t *testing.T) {
 	r, e := view.Get(context.Background(), "mapped")
 	if e != nil || r.Value.Text != "upstream" || len(view.Snapshot().Manifest.Bindings) != 1 {
 		t.Fatal(r, e)
+	}
+	maintenance, e := downstream.Maintain(context.Background(), nil)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer maintenance.Close()
+	publish(t, upstream, "changed", put("a", "updated upstream", 1))
+	deadline := time.Now().Add(5 * time.Second)
+	for get(t, downstream, "mapped").Value.Text != "updated upstream" {
+		if time.Now().After(deadline) {
+			t.Fatal("upstream publication did not trigger downstream refresh")
+		}
+		time.Sleep(time.Millisecond)
 	}
 	// Cycle detection follows context across nested source capture.
 	cycleCatalog, e := New(Options{Store: c.options.Store, Namespace: "cycles"})

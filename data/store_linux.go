@@ -42,11 +42,10 @@ func openFileLock(directory string) (fileLocker, error) {
 	if syscall.Statfs(directory, &fs) != nil {
 		return nil, ErrInvalidConfig
 	}
-	switch uint64(fs.Type) {
-	case 0xef53, 0x58465342, 0x9123683e, 0x794c7630:
-	default:
+	if !supportedFilesystem(uint32(fs.Type)) {
 		return nil, ErrInvalidConfig
 	}
+
 	if e = os.MkdirAll(filepath.Join(directory, "objects"), 0700); e != nil {
 		return nil, e
 	}
@@ -111,3 +110,11 @@ func (l *linuxLock) acquire(ctx context.Context, write bool) error {
 }
 func (l *linuxLock) release() error { return syscall.Flock(int(l.file.Fd()), syscall.LOCK_UN) }
 func (l *linuxLock) close() error   { return l.file.Close() }
+
+func supportedFilesystem(kind uint32) bool {
+	switch kind {
+	case 0xef53, 0x58465342, 0x9123683e, 0x794c7630:
+		return true
+	}
+	return false
+}

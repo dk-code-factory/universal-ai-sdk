@@ -58,49 +58,78 @@ func protectedSnapshots(st *storeState, now time.Time) map[SnapshotID]bool {
 	for _, r := range st.Runs {
 		if r.Outcome.Status == RunQueued || r.Outcome.Status == RunRunning {
 			protected[r.Base] = true
-			for _, binding := range r.Manifest.Bindings {
-				if source := st.Sources[binding.Revision]; source.Upstream != nil {
-					protected[source.Upstream.ID] = true
-				}
-			}
 		}
 	}
-	// Every retained downstream snapshot protects exact upstream evidence, even
-	// when that downstream snapshot itself is optional history.
-	for _, snapshot := range st.Snapshots {
-		for _, binding := range snapshot.Info.Manifest.Bindings {
-			if source := st.Sources[binding.Revision]; source.Upstream != nil {
-				protected[source.Upstream.ID] = true
-			}
+	// Retained records and pending work protect exact upstream evidence, including
+	// source support recorded outside a build manifest.
+	for id := range referencedSources(st) {
+		if source := st.Sources[id]; source.Upstream != nil {
+			protected[source.Upstream.ID] = true
 		}
 	}
 	return protected
 }
+
+func addContributionSources(referenced map[SourceRevisionID]bool, records contributions) {
+	for _, owners := range records {
+		for _, support := range owners {
+			for _, revision := range support.Revisions {
+				referenced[revision] = true
+			}
+		}
+	}
+}
+
+func snapshotSources(st *storeState, snapshot *storedSnapshot) map[SourceRevisionID]bool {
+	referenced := map[SourceRevisionID]bool{}
+	for _, binding := range snapshot.Info.Manifest.Bindings {
+		referenced[binding.Revision] = true
+	}
+	addContributionSources(referenced, snapshot.Contributions)
+	for _, record := range snapshot.Records {
+		for _, ref := range record.Sources {
+			id := SourceRevisionID(ref.Revision)
+			if st.Sources[id].ID != "" {
+				referenced[id] = true
+			}
+		}
+	}
+	return referenced
+}
+
+func proposalSources(st *storeState, proposal *storedProposal) map[SourceRevisionID]bool {
+	referenced := map[SourceRevisionID]bool{}
+	if proposal.Manifest != nil {
+		for _, binding := range proposal.Manifest.Bindings {
+			referenced[binding.Revision] = true
+		}
+	}
+	addContributionSources(referenced, proposal.Contributions)
+	for _, change := range proposal.State.Proposal.Changes {
+		if change.SourceRevision != "" {
+			referenced[change.SourceRevision] = true
+		}
+		if change.Record != nil && len(change.Record.Sources) > 0 {
+			// Preserve already captured evidence while its claims await review.
+			for _, id := range hostContribution(st, change.Record.Sources).Revisions {
+				referenced[id] = true
+			}
+		}
+	}
+	return referenced
+}
+
 func referencedSources(st *storeState) map[SourceRevisionID]bool {
 	referenced := map[SourceRevisionID]bool{}
 	for _, snapshot := range st.Snapshots {
-		for _, binding := range snapshot.Info.Manifest.Bindings {
-			referenced[binding.Revision] = true
-		}
-		for _, r := range snapshot.Records {
-			for _, ref := range r.Sources {
-				if st.Sources[SourceRevisionID(ref.Revision)].ID != "" {
-					referenced[SourceRevisionID(ref.Revision)] = true
-				}
-			}
+		for id := range snapshotSources(st, snapshot) {
+			referenced[id] = true
 		}
 	}
 	for _, p := range st.Proposals {
 		if p.State.Status == Queued || p.State.Status == Reviewing || p.State.Status == ChangesRequested || p.State.Status == Conflicted {
-			if p.Manifest != nil {
-				for _, binding := range p.Manifest.Bindings {
-					referenced[binding.Revision] = true
-				}
-			}
-			for _, change := range p.State.Proposal.Changes {
-				if change.SourceRevision != "" {
-					referenced[change.SourceRevision] = true
-				}
+			for id := range proposalSources(st, p) {
+				referenced[id] = true
 			}
 		}
 	}
@@ -120,8 +149,8 @@ func pipelineBytes(st *storeState, a Address) int64 {
 		if snapshot.Info.Address.Namespace == a.Namespace && snapshot.Info.Address.PipelineID == a.PipelineID {
 			b, _ := json.Marshal(snapshot)
 			total += int64(len(b))
-			for _, binding := range snapshot.Info.Manifest.Bindings {
-				sources[binding.Revision] = true
+			for id := range snapshotSources(st, snapshot) {
+				sources[id] = true
 			}
 		}
 	}
@@ -129,10 +158,8 @@ func pipelineBytes(st *storeState, a Address) int64 {
 		if proposal.Address.Namespace == a.Namespace && proposal.Address.PipelineID == a.PipelineID {
 			b, _ := json.Marshal(proposal)
 			total += int64(len(b))
-			if proposal.Manifest != nil {
-				for _, binding := range proposal.Manifest.Bindings {
-					sources[binding.Revision] = true
-				}
+			for id := range proposalSources(st, proposal) {
+				sources[id] = true
 			}
 		}
 	}
@@ -160,8 +187,10 @@ func pipelineBytes(st *storeState, a Address) int64 {
 		}
 	}
 	for id := range sources {
-		b, _ := json.Marshal(st.Sources[id])
-		total += int64(len(b))
+		if source, ok := st.Sources[id]; ok {
+			b, _ := json.Marshal(source)
+			total += int64(len(b))
+		}
 	}
 	return total
 }
@@ -211,18 +240,7 @@ func pipelineBudget(st *storeState, a Address, max int64, orders ...[]SnapshotID
 				delete(st.Builds, key)
 			}
 		}
-		for key, id := range st.Requests {
-			if st.Proposals[ProposalID(id)] == nil && st.Decisions[ProposalID(id)].Submission.ID == "" {
-				var run struct {
-					ID   RunID
-					Hash string
-				}
-				if json.Unmarshal([]byte(id), &run) == nil && st.Runs[run.ID] != nil {
-					continue
-				}
-				delete(st.Requests, key)
-			}
-		}
+		pruneRequests(st)
 		referenced := referencedSources(st)
 		ownerKey := definitionKey(a.Namespace, a.PipelineID)
 		for sourceID, owners := range st.SourceOwners {
@@ -266,6 +284,22 @@ func removeSnapshot(st *storeState, id SnapshotID) {
 		}
 	}
 }
+
+func pruneRequests(st *storeState) {
+	for key, id := range st.Requests {
+		if st.Proposals[ProposalID(id)] == nil && st.Decisions[ProposalID(id)].Submission.ID == "" {
+			var run struct {
+				ID   RunID
+				Hash string
+			}
+			if json.Unmarshal([]byte(id), &run) == nil && st.Runs[run.ID] != nil {
+				continue
+			}
+			delete(st.Requests, key)
+		}
+	}
+}
+
 func (c *Catalog) Collect(ctx context.Context) (RetentionReport, error) {
 	var report RetentionReport
 	if e := c.check(); e != nil {
@@ -324,13 +358,20 @@ func (c *Catalog) Collect(ctx context.Context) (RetentionReport, error) {
 			}
 		}
 		protected := protectedSnapshots(st, now)
-		// Counts apply per keyed instance, excluding its current heads.
+		// Protected current heads do not consume the per-instance history
+		// allowance. Unreferenced cache heads remain eligible for collection.
 		counts := map[string]int{}
 		for _, s := range st.Snapshots {
 			instance := st.Instances[addressKey(s.Info.Address)]
 			if instance != nil {
-				definition := st.Definitions[definitionKey(s.Info.Address.Namespace, s.Info.Address.PipelineID)]
-				if s.Info.ID != instance.Head || definition.Mode != Durable {
+				current := s.Info.ID == instance.Head
+				for _, head := range instance.Heads {
+					if s.Info.ID == head {
+						current = true
+						break
+					}
+				}
+				if !current || !protected[s.Info.ID] {
 					counts[addressKey(s.Info.Address)]++
 				}
 			}
@@ -392,17 +433,15 @@ func (c *Catalog) Collect(ctx context.Context) (RetentionReport, error) {
 		for _, snapshot := range st.Snapshots {
 			policy, known := policies[snapshot.Info.Address.PipelineID]
 			if snapshot.Info.Address.Namespace != c.options.Namespace || !known || policy.Sources.EvidenceMode != ReferenceMetadata {
-				for _, b := range snapshot.Info.Manifest.Bindings {
-					contentNeeded[b.Revision] = true
+				for id := range snapshotSources(st, snapshot) {
+					contentNeeded[id] = true
 				}
 			}
 		}
 		for _, p := range st.Proposals {
 			if p.State.Status == Queued || p.State.Status == Reviewing || p.State.Status == ChangesRequested || p.State.Status == Conflicted {
-				if p.Manifest != nil {
-					for _, b := range p.Manifest.Bindings {
-						contentNeeded[b.Revision] = true
-					}
+				for id := range proposalSources(st, p) {
+					contentNeeded[id] = true
 				}
 			}
 		}
@@ -448,27 +487,22 @@ func (c *Catalog) Collect(ctx context.Context) (RetentionReport, error) {
 				report.Sources++
 			}
 		}
+		referencedDecisions := map[ProposalID]bool{}
+		for _, snapshot := range st.Snapshots {
+			for _, id := range snapshot.Decisions {
+				referencedDecisions[id] = true
+			}
+		}
 		for id, decision := range st.Decisions {
 			policy, ok := policies[decision.Address.PipelineID]
-			if !ok || decision.Address.Namespace != c.options.Namespace || st.Proposals[id] != nil || st.Snapshots[decision.Snapshot] != nil {
+			if !ok || decision.Address.Namespace != c.options.Namespace || st.Proposals[id] != nil || st.Snapshots[decision.Snapshot] != nil || referencedDecisions[id] {
 				continue
 			}
 			if ttl := policy.History.DecisionTTL; ttl > 0 && now.Sub(decision.UpdatedAt) > ttl {
 				delete(st.Decisions, id)
 			}
 		}
-		for key, id := range st.Requests {
-			if st.Proposals[ProposalID(id)] == nil && st.Decisions[ProposalID(id)].Submission.ID == "" {
-				var stored struct {
-					ID   RunID
-					Hash string
-				}
-				if json.Unmarshal([]byte(id), &stored) == nil && st.Runs[stored.ID] != nil {
-					continue
-				}
-				delete(st.Requests, key)
-			}
-		}
+		pruneRequests(st)
 		for key, id := range st.Builds {
 			if st.Runs[id] == nil {
 				delete(st.Builds, key)

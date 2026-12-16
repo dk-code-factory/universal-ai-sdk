@@ -16,7 +16,7 @@ expected={
  'repository-rules':['branches=2 shared=true','removed=0'],
  'external-contributor':['tools=3 repaired=true approved=published revalidated=2'],
  'composition':['value="RUN TESTS" upstream-evidence=1'],
- 'concurrent-workflows':['processes=2 records=2 modes=3 stale=rejected pin=protected'],
+ 'concurrent-workflows':['processes=2 records=3 shared_build=true modes=3 stale=rejected pin=protected'],
  'retention':['durable=protected named-pin=protected history=collected budget=rejected'],
 }
 with tempfile.TemporaryDirectory(prefix='data-examples-') as directory:

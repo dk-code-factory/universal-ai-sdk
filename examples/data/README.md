@@ -11,7 +11,7 @@ storage. Temporary repositories and stores are removed on exit.
 | `go run ./examples/data/repository-rules` | Git sources, managed ingestion/guard profiles, two branches, shared builds, poll/watch interest, source rule removal |
 | `go run ./examples/data/external-contributor` | Write-only tools, missing-source repair, semantic conflict, exact host approval, concurrent-update revalidation |
 | `go run ./examples/data/composition` | Deterministic typed mapping, captured upstream contract/snapshot, retained provenance |
-| `go run ./examples/data/concurrent-workflows` | Two processes, all three read modes, stale writer rejection, named snapshot pin |
+| `go run ./examples/data/concurrent-workflows` | Two processes, duplicate refresh suppression, all three read modes, stale writer rejection, named snapshot pin |
 | `go run ./examples/data/retention` | Durable decisions versus cached rules, history collection, named pins, budget exhaustion |
 
 `./scripts/check-data-examples.sh` compiles and runs every example with bounded
