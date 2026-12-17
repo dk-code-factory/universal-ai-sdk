@@ -24,6 +24,7 @@ type pipelineEvidence struct {
 	deadlineContext context.Context
 	deadline        time.Time
 	scope           pipelineClaimScope
+	checkpointDone  bool
 	checkpoint      *checkpointStateOwner
 	dependencies    []PipelineDependencyInput
 }

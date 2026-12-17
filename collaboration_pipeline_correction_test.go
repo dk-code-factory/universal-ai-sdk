@@ -37,7 +37,7 @@ func TestPipelineRuntimeTransitiveSkippedInput(t *testing.T) {
 			}
 			g.Stages = append(g.Stages, last)
 			g.Edges = append(g.Edges, PipelineEdge{ID: "skipped-last", From: "target", To: "last", Kind: PipelineText, Condition: PipelineEdgeSettled})
-			f, input := pipelineFixture(t, g, true, pipelinePolicy, nil)
+			f, input := pipelineFixture(t, g, true, pipelinePolicy, checkpointPipelineOptions)
 			pipelineSubmit(t, f, input, "transitive-skip")
 			close(input)
 			source := collabReceive(t, f.sessions)
@@ -78,6 +78,7 @@ func TestPipelineRuntimeTransitiveSkippedInput(t *testing.T) {
 			if out.Work.Status != WorkCompleted || len(f.team.Ledger().Entries()) != 2 {
 				t.Fatal(out)
 			}
+			checkpointPipelineDocument(t, f.h)
 			for _, a := range out.Work.Assignments {
 				if a.PipelineStageID == "target" && (a.TaskID != "" || a.Outcome != nil) {
 					t.Fatal("skipped stage invented native work", a)

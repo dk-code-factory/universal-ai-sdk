@@ -198,6 +198,20 @@ func (h *Collaboration) checkpointLifetimeFits(row checkpointStateRecord, additi
 		v.State, v.Publication, v.TerminalID = "completed", "not_ready", newID()
 		v.Error = checkpointSafeError{Category: strings.Repeat("x", 256), Cancellation: "cancelled", Infrastructure: "collaboration_limit"}
 		row.Work = &v
+	} else if row.Profile != nil {
+		v := *row.Profile
+		v.Phase, v.Value = "committed", checkpointOmission("reports", true, true, false)
+		v.Error = checkpointClassifyError(checkpointFailure(errCheckpointLimit, "pipeline_return", nil))
+		v.Consumed, v.Selected = nil, nil
+		for _, edge := range h.pipeline.Graph.graph.Edges {
+			if edge.To == v.StageID {
+				v.Consumed = append(v.Consumed, edge.ID)
+			}
+			if edge.From == v.StageID {
+				v.Selected = append(v.Selected, edge.ID)
+			}
+		}
+		row.Profile = &v
 	} else {
 		v := *row.Participant
 		v.MembershipRevision, v.GrantRevision, v.Current, v.Retired = ^uint64(0), ^uint64(0), false, false
@@ -207,6 +221,9 @@ func (h *Collaboration) checkpointLifetimeFits(row checkpointStateRecord, additi
 	position := checkpointPosition{^uint64(0), ^uint64(0), ^uint64(0)}
 	id := newID()
 	r := checkpointJournalRecord{ID: id, TransactionID: id, ReservationID: "reservation-18446744073709551615", Owner: "collaboration", Kind: "membership", Mutation: "logical", Disposition: "applied", Before: position, After: position, Sequence: ^uint64(0), Changes: []checkpointJournalChange{{Before: &row, After: &row}}, Error: checkpointSafeError{Category: "none"}}
+	if row.Profile != nil {
+		r.Kind, r.CapabilityDecisionID = "pipeline", newID()
+	}
 	for _, other := range additional {
 		other.Version = ^uint64(0)
 		v := *other.Grant

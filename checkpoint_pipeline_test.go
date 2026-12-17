@@ -5,7 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -19,17 +22,38 @@ func checkpointPipelineRows(t *testing.T, h *Collaboration) (checkpointJournalSn
 	s, rows, _ := runtimeJournalState(t, h)
 	l, _ := (checkpointReadLimits{MaxBytes: 64 << 20}).normalized()
 	for i, r := range s.Records {
-		if err := checkpointValidateNative(r, s.Records[:i], s.Options.Content, l, s.Options.MaxRecordHistory); err != nil {
-			t.Fatalf("record %d native=%+v err=%v", i, r.Native, err)
-		}
+		journalError(t, checkpointValidateNative(r, s.Records[:i], s.Options.Content, l, s.Options.MaxRecordHistory), nil)
 	}
 	return s, rows
+}
+func checkpointPipelinePending(t *testing.T, h *Collaboration) (checkpointJournalSnapshot, checkpointStateRecord) {
+	s, rows := checkpointPipelineRows(t, h)
+	i := slices.IndexFunc(rows, func(r checkpointStateRecord) bool {
+		return r.Profile != nil && r.Profile.Kind == "pipeline_input" && r.Profile.Phase == "pending"
+	})
+	journalFailIf(t, i < 0, "missing admitted callback")
+	return s, rows[i]
 }
 func checkpointPipelineSingleStage() PipelineGraph {
 	g := pipelineLinearFixture(false)
 	g.Edges, g.Stages = nil, g.Stages[:1]
 	g.Stages[0].Branch = PipelineBranchPolicy{Mode: PipelineBranchTerminal}
 	return g
+}
+func checkpointPipelineHold(input *PipelineInputTransform, all bool, apply func(PipelineTransformInput) (PipelineValue, error)) (chan struct{}, func()) {
+	entered, wait := make(chan struct{}, 2), make(chan struct{})
+	var first atomic.Bool
+	var once sync.Once
+	input.Mode = PipelineTransform
+	input.Apply = func(_ context.Context, in PipelineTransformInput) (PipelineValue, error) {
+		if all || first.CompareAndSwap(false, true) {
+			entered <- struct{}{}
+			<-wait
+			return apply(in)
+		}
+		return pipelineIdentityValue(in)
+	}
+	return entered, func() { once.Do(func() { close(wait) }) }
 }
 func checkpointPipelineReject(t *testing.T, h *Collaboration, row checkpointStateRecord, mutate func(*checkpointProfileRecord)) {
 	t.Helper()
@@ -42,9 +66,7 @@ func checkpointPipelineReject(t *testing.T, h *Collaboration, row checkpointStat
 	copy, err := checkpointCopyData(row, 1<<20)
 	journalError(t, err, nil)
 	mutate(copy.Profile)
-	if checkpointValidateStateRecord(copy, s.Options.Content, checkpointReadLimits{MaxRecords: 10000}) == nil && checkpointValidateRecordGraph(copy, x) == nil {
-		t.Fatal("accepted corrupt graph", copy.Profile)
-	}
+	journalFailIf(t, checkpointValidateStateRecord(copy, s.Options.Content, checkpointReadLimits{MaxRecords: 10000}) == nil && checkpointValidateRecordGraph(copy, x) == nil, "accepted corrupt graph", copy.Profile)
 }
 func TestCheckpointPipelineDependenciesAndRevisionDomains(t *testing.T) {
 	f, input := pipelineFixture(t, pipelineLinearFixture(false), true, pipelinePolicy, checkpointPipelineOptions)
@@ -113,9 +135,8 @@ func TestCheckpointPipelineDependenciesAndRevisionDomains(t *testing.T) {
 		if len(row.Profile.Scope) > 0 {
 			copy, _ := checkpointCopyData(row, 1<<20)
 			copy.ID += "-duplicate"
-			if _, err := checkpointBuildIdentityIndex(append(rows, copy), s.Options.Content, checkpointReadLimits{MaxBytes: 64 << 20}); err == nil {
-				t.Fatal("accepted duplicate original creation revision")
-			}
+			_, err := checkpointBuildIdentityIndex(append(rows, copy), s.Options.Content, checkpointReadLimits{MaxBytes: 64 << 20})
+			journalFailIf(t, err == nil, "accepted duplicate original creation revision")
 			break
 		}
 	}
@@ -136,6 +157,10 @@ func TestCheckpointPipelineDependenciesAndRevisionDomains(t *testing.T) {
 		func(v *checkpointProfileRecord) { v.Dependencies[0].State = "failed" },
 		func(v *checkpointProfileRecord) { v.Dependencies[0].HostAccepted = !v.Dependencies[0].HostAccepted },
 		func(v *checkpointProfileRecord) { v.Dependencies[0].EvidenceRevision++ },
+		func(v *checkpointProfileRecord) {
+			d := &v.Dependencies[0]
+			d.AgentID, d.TaskID, d.OutputID, d.OutputRevision, d.OutputVersion = "", "", "", 0, 0
+		},
 		func(v *checkpointProfileRecord) { v.Dependencies[0].EvidenceVersion++ },
 		func(v *checkpointProfileRecord) { v.Dependencies[0].Epoch++ },
 		func(v *checkpointProfileRecord) { v.Dependencies[0].EdgeID = "impossible" },
@@ -175,31 +200,13 @@ func TestCheckpointPipelineDependenciesAndRevisionDomains(t *testing.T) {
 }
 func TestCheckpointPipelinePendingRetiredClaim(t *testing.T) {
 	g := checkpointPipelineSingleStage()
-	g.Stages[0].Input.Mode = PipelineTransform
-	entered, release := make(chan struct{}), make(chan struct{})
-	var once sync.Once
-	defer once.Do(func() { close(release) })
-	calls := 0
-	g.Stages[0].Input.Apply = func(_ context.Context, in PipelineTransformInput) (PipelineValue, error) {
-		calls++
-		if calls == 1 {
-			close(entered)
-			<-release
-			return PipelineValue{}, context.Canceled
-		}
-		return *in.Root, nil
-	}
+	entered, release := checkpointPipelineHold(&g.Stages[0].Input, false, func(PipelineTransformInput) (PipelineValue, error) { return PipelineValue{}, context.Canceled })
+	defer release()
 	f, input := pipelineFixture(t, g, true, pipelinePolicy, checkpointPipelineOptions)
 	pipelineSubmit(t, f, input, "retired-claim")
 	close(input)
 	collabDone(t, entered)
-	s, rows := checkpointPipelineRows(t, f.h)
-	var pending checkpointStateRecord
-	for _, r := range rows {
-		if r.Profile != nil && r.Profile.Phase == "pending" {
-			pending = r
-		}
-	}
+	s, pending := checkpointPipelinePending(t, f.h)
 	journalFailIf(t, pending.Profile == nil || pending.Version != 1 || len(pending.Profile.Scope) != 1, "pending claim absent", pending)
 	changed, _ := checkpointCopyData(pending, 1<<20)
 	changed.Version++
@@ -208,19 +215,16 @@ func TestCheckpointPipelinePendingRetiredClaim(t *testing.T) {
 	w := findOwnershipWork(t, f.h, "retired-claim")
 	applyOwnership(t, f.h, "retire", ownershipChange(w, "reassign", "b"))
 	fresh := collabReceive(t, f.sessions)
-	_, rows = checkpointPipelineRows(t, f.h)
+	_, rows := checkpointPipelineRows(t, f.h)
 	retired, current := false, false
 	for _, r := range rows {
 		if r.Assignment != nil && r.Assignment.WorkID == w.WorkID {
-			if r.Assignment.Epoch == pending.Profile.Epoch {
-				retired = r.Assignment.Retired
-			} else {
-				current = !r.Assignment.Retired
-			}
+			retired = retired || r.Assignment.Epoch == pending.Profile.Epoch && r.Assignment.Retired
+			current = current || r.Assignment.Epoch != pending.Profile.Epoch && !r.Assignment.Retired
 		}
 	}
 	journalFailIf(t, !retired || !current, "epoch ownership conflated", retired, current)
-	once.Do(func() { close(release) })
+	release()
 	collabEventually(t, func() bool { f.h.mu.Lock(); defer f.h.mu.Unlock(); return f.h.callbackActive == 0 })
 	_, rows = checkpointPipelineRows(t, f.h)
 	for _, r := range rows {
@@ -302,9 +306,8 @@ func TestCheckpointPipelineHeldRetiredNative(t *testing.T) {
 	journalFailIf(t, !waited[old.request.TaskID] || !waited[fresh.request.TaskID], "lost physical obligation", waited)
 	journalError(t, f.h.Err(), nil)
 	checkpointPipelineDocument(t, f.h)
-	if artifact, err := f.h.CaptureCheckpoint(context.Background()); artifact != nil || !errors.Is(err, ErrCheckpointUnsupported) {
-		t.Fatal("capture guard", err)
-	}
+	artifact, err := f.h.CaptureCheckpoint(context.Background())
+	journalFailIf(t, artifact != nil || !errors.Is(err, ErrCheckpointUnsupported), "capture guard", err)
 }
 
 func checkpointPipelineDocument(t *testing.T, h *Collaboration) {
@@ -361,50 +364,73 @@ func TestCheckpointPipelineCoordinatorEpochCut(t *testing.T) {
 }
 
 func TestCheckpointPipelineBoundedClaimReturn(t *testing.T) {
-	t.Run("capacity", func(t *testing.T) { checkpointPipelineBoundedClaimReturn(t, false) })
-	t.Run("failed-owner", func(t *testing.T) { checkpointPipelineBoundedClaimReturn(t, true) })
-}
-func checkpointPipelineBoundedClaimReturn(t *testing.T, fail bool) {
-	g := checkpointPipelineSingleStage()
-	g.Stages[0].Input.Mode = PipelineTransform
-	entered, release := make(chan struct{}), make(chan struct{})
-	var once sync.Once
-	defer once.Do(func() { close(release) })
-	g.Stages[0].Input.Apply = func(_ context.Context, in PipelineTransformInput) (PipelineValue, error) {
-		close(entered)
-		<-release
-		return *in.Root, nil
+	for _, mode := range []string{"capacity", "failed-owner", "category", "record"} {
+		t.Run(mode, func(t *testing.T) { checkpointPipelineBoundedClaimReturn(t, mode) })
 	}
-	f, input := pipelineFixture(t, g, true, pipelinePolicy, checkpointPipelineOptions)
+}
+func checkpointPipelineBoundedClaimReturn(t *testing.T, mode string) {
+	g := checkpointPipelineSingleStage()
+	g.Stages[0].Input.Output.MaxBytes = 128 << 10
+	entered, release := checkpointPipelineHold(&g.Stages[0].Input, true, func(PipelineTransformInput) (PipelineValue, error) {
+		return PipelineValue{Kind: PipelineText, Text: strings.Repeat("x", 128<<10)}, nil
+	})
+	defer release()
+	f, input := pipelineFixture(t, g, true, pipelinePolicy, func(o *collaborationOptions) {
+		checkpointPipelineOptions(o)
+		o.Journal.Content.Policy.Categories = []string{"reports"}
+		o.Journal.Content.Reports.MaxBytes = 256 << 10
+		if mode == "category" {
+			o.Journal.Content.Reports.MaxBytes = 1
+		}
+		if mode == "capacity" || mode == "failed-owner" {
+			o.Journal.Content.Policy.Categories = nil
+		}
+	})
 	pipelineSubmit(t, f, input, "bounded")
+	collabReceive(t, entered)
+	pipelineSubmit(t, f, input, "sibling")
+	collabReceive(t, entered)
 	close(input)
-	collabDone(t, entered)
+	_, admitted := checkpointPipelineRows(t, f.h)
 	f.h.journal.mu.Lock()
 	before := f.h.journal.snapshot
 	f.h.journal.snapshot.Options.MaxEntries = before.Used.Entries + before.Reserved.Entries
 	f.h.journal.mu.Unlock()
-	// Existing terminal capacity remains usable; another action cannot borrow it.
 	_, reserveErr := f.h.journal.reserve("extra", checkpointJournalBudget{Entries: 1, Bytes: 1}, checkpointJournalBudget{Entries: 1, Bytes: 1})
 	journalFailIf(t, !errors.Is(reserveErr, errCheckpointLimit), reserveErr)
-	if fail {
+	if mode == "failed-owner" {
 		f.h.mu.Lock()
 		f.h.checkpointFailLocked(reserveErr)
 		f.h.mu.Unlock()
 		collabEventually(t, func() bool { f.h.mu.Lock(); defer f.h.mu.Unlock(); return f.h.stopping })
 	}
-	once.Do(func() { close(release) })
+	release()
 	collabEventually(t, func() bool { f.h.mu.Lock(); defer f.h.mu.Unlock(); return f.h.callbackActive == 0 })
+	collabDone(t, f.h.Done())
 	_, rows := checkpointPipelineRows(t, f.h)
-	found := false
+	found, poisoned, committed := 0, 0, false
 	for _, r := range rows {
 		if r.Profile != nil && r.Profile.Kind == "pipeline_input" {
-			found = r.Version == 2 && r.Profile.Phase == map[bool]string{false: "committed", true: "rejected"}[fail]
+			found++
+			for _, pending := range admitted {
+				journalFailIf(t, pending.ID == r.ID && !checkpointTerminalCompatible(pending, r), "return changed original prefix", r)
+			}
+			committed = committed || r.Profile.Phase == "committed"
+			journalFailIf(t, r.Version != 2 || r.Profile.Phase == "pending" || len(r.Profile.Scope) != 1 || r.Profile.WorkID != "bounded" && r.Profile.WorkID != "sibling", "protected return lost", r)
+			if mode == "failed-owner" {
+				journalFailIf(t, r.Profile.Phase != "rejected", r)
+			}
+			if r.Profile.Error.Infrastructure == "bounds" {
+				poisoned++
+				journalFailIf(t, r.Profile.Value.State != "omitted" || r.Profile.Phase != "committed", r)
+			}
 		}
 	}
-	journalFailIf(t, !found, "protected claim return lost")
+	journalFailIf(t, found != 2 || mode != "failed-owner" && !committed || (mode == "category" || mode == "record") && poisoned == 0, found, poisoned)
+	journalFailIf(t, len(f.team.Ledger().Entries()) != 0, "unreserved native accounting")
 	select {
 	case <-f.sessions:
-		t.Fatal("unreserved native intent ran")
+		t.Fatal("unreserved native intent ran after settlement")
 	default:
 	}
 }
@@ -416,34 +442,20 @@ func TestCheckpointPipelineCallbackDependencies(t *testing.T) {
 	g.Stages[1].Join.MinimumSuccessful = 1
 	g.Stages[1].Join.Unused = PipelineUnusedSettle
 	g.Stages[1].Join.Select = func(context.Context, PipelineJoinInput) ([]string, error) { return []string{"data"}, nil }
-	entered, release := make(chan struct{}), make(chan struct{})
-	var once sync.Once
-	defer once.Do(func() { close(release) })
-	g.Stages[1].Input.Mode = PipelineTransform
-	g.Stages[1].Input.Apply = func(_ context.Context, in PipelineTransformInput) (PipelineValue, error) {
-		close(entered)
-		<-release
-		return pipelineIdentityValue(in)
-	}
+	entered, release := checkpointPipelineHold(&g.Stages[1].Input, false, pipelineIdentityValue)
+	defer release()
 	f, input := pipelineFixture(t, g, true, pipelinePolicy, checkpointPipelineOptions)
 	pipelineSubmit(t, f, input, "callbacks")
 	close(input)
 	first := collabReceive(t, f.sessions)
 	close(first.finish)
 	collabDone(t, entered)
-	// Exercise a repeated owner cut while the dependent callback still holds its
-	// exact frozen input. Its admitted payload must not consume a second normal slot.
+	// Repeated cuts preserve the held callback without spending another normal slot.
 	f.h.mu.Lock()
 	f.h.advancePipelineLocked()
 	f.h.mu.Unlock()
 	journalError(t, f.h.Err(), nil)
-	_, admitted := checkpointPipelineRows(t, f.h)
-	var pending checkpointStateRecord
-	for _, r := range admitted {
-		if r.Profile != nil && r.Profile.Kind == "pipeline_input" && r.Profile.Phase == "pending" {
-			pending = r
-		}
-	}
+	_, pending := checkpointPipelinePending(t, f.h)
 	journalFailIf(t, pending.Profile == nil || len(pending.Profile.Dependencies) == 0, "missing frozen callback dependencies")
 	for _, mutate := range []func(*checkpointProfileRecord){
 		func(v *checkpointProfileRecord) { v.Dependencies = nil },
@@ -456,7 +468,7 @@ func TestCheckpointPipelineCallbackDependencies(t *testing.T) {
 		mutate(changed.Profile)
 		journalFailIf(t, checkpointTerminalCompatible(pending, changed), "callback dependencies changed across return")
 	}
-	once.Do(func() { close(release) })
+	release()
 	second := collabReceive(t, f.sessions)
 	close(second.finish)
 	collabReceive(t, f.h.AssignedOutcomes())
