@@ -444,6 +444,9 @@ func (h *Collaboration) replacementDecisionLocked(r *replacementRecord, d Coordi
 		return
 	}
 	err := h.replacementCheckLocked(r)
+	if err == nil && h.journal != nil && !checkpointRecordLabel(d.ID) {
+		err = ErrReplacement
+	}
 	if err == nil && (!peerName(d.ID) || !utf8.ValidString(d.Reason) || r.row.State != "pending" || d.ProposalID != r.row.Preparation.Request.ID || d.WorkID != "" || d.Revision != r.row.Preparation.Request.Revision || !coordinatorNoEffects(d.Effects) || len(d.Recipients) > 0 || d.Content != "" || d.Guidance != "" || (d.Kind != "replace" && d.Kind != "reject")) {
 		err = ErrReplacement
 	}

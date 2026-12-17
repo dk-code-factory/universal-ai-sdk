@@ -109,7 +109,9 @@ func (h *Collaboration) checkpointReplacementClaimLocked(r *replacementRecord, p
 	if phase == "admitted" {
 		result := v.Request
 		result.State, result.Error = "cancelled", future.Error
-		result.DecisionID, result.CandidateAgentID = strings.Repeat("x", 256), strings.Repeat("x", 256)
+		// Future host IDs can require six JSON bytes per valid input byte.
+		result.DecisionID = strings.Repeat("\x01", 256)
+		result.CandidateAgentID = strings.Repeat("x", 256)
 		result.FactoryError = future.Error
 		future.Result = &result
 		future.DecisionID, future.CandidateAgentID = result.DecisionID, result.CandidateAgentID

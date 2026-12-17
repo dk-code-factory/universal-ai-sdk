@@ -61,7 +61,7 @@ func checkpointReplacementFacts(t *testing.T, h *Collaboration) (checkpointJourn
 	return s, out
 }
 func TestCheckpointReplacementHandoffAndOriginalIdentity(t *testing.T) {
-	for _, mode := range []string{"off", "approved", "reject", "factory_error", "validator_error", "content_limit", "factory_locked", "validator_locked"} {
+	for _, mode := range []string{"off", "approved", "reject", "reject_escaped", "reject_nul", "factory_error", "validator_error", "content_limit", "factory_locked", "validator_locked"} {
 		t.Run(mode, func(t *testing.T) {
 			bound := uint64(0)
 			if mode == "content_limit" {
@@ -107,18 +107,55 @@ func TestCheckpointReplacementHandoffAndOriginalIdentity(t *testing.T) {
 				t.Fatal("replacement bounds absent")
 			}
 			req := replacementRequest(t, f.h, "request")
+			if mode == "reject_escaped" {
+				f.h.journal.mu.Lock()
+				f.h.journal.snapshot.Options.MaxRecordBytes = 4096
+				f.h.journal.mu.Unlock()
+				before, rows, _ := runtimeJournalState(t, f.h)
+				_, err := f.h.RequestReplacement(context.Background(), req)
+				var ce *CheckpointError
+				after, next, _ := runtimeJournalState(t, f.h)
+				if !errors.As(err, &ce) || ce.Operation() != "replacement_terminal_bytes" || !reflect.DeepEqual(before, after) || !reflect.DeepEqual(rows, next) || len(f.h.ReplacementSnapshot()) != 0 {
+					t.Fatal("escaped terminal admitted without capacity", err)
+				}
+				f.h.journal.mu.Lock()
+				f.h.journal.snapshot.Options.MaxRecordBytes = 8192
+				f.h.journal.mu.Unlock()
+			}
 			rec, err := f.h.RequestReplacement(context.Background(), req)
 			journalError(t, err, nil)
-			if mode == "reject" {
+			if strings.HasPrefix(mode, "reject") {
 				q := collabReceive(t, f.h.CoordinatorRequests())
-				f.h.coordinatorDecision(CoordinatorDecision{ID: "reject", RequestID: q.ID, ProposalID: req.ID, Kind: "reject", Revision: q.Revision})
+				d := CoordinatorDecision{ID: "reject", RequestID: q.ID, ProposalID: req.ID, Kind: "reject", Revision: q.Revision}
+				if mode == "reject_nul" {
+					before, rows, _ := runtimeJournalState(t, f.h)
+					owner := f.h.ReplacementSnapshot()
+					d.ID = "a\x00b"
+					f.h.coordinatorDecision(d)
+					result := coordinatorResultFor(t, f.h, d.ID)
+					after, next, _ := runtimeJournalState(t, f.h)
+					if result.Applied || !errors.Is(result.Err, ErrReplacement) || !reflect.DeepEqual(before, after) || !reflect.DeepEqual(rows, next) || !reflect.DeepEqual(owner, f.h.ReplacementSnapshot()) || f.h.Err() != nil {
+						t.Fatal("invalid decision changed its owner or journal", result)
+					}
+					d.ID = "reject"
+				}
+				if mode == "reject_escaped" {
+					d.ID = strings.Repeat("\x01", 256)
+					j := f.h.journal
+					j.mu.Lock()
+					limit := j.snapshot.Options.MaxEntries
+					j.snapshot.Options.MaxEntries = j.snapshot.Used.Entries + j.snapshot.Reserved.Entries
+					j.mu.Unlock()
+					defer func() { j.mu.Lock(); j.snapshot.Options.MaxEntries = limit; j.mu.Unlock() }()
+				}
+				f.h.coordinatorDecision(d)
 			} else {
 				replacementApprove(t, f.h, rec)
 			}
 			done := replacementAwait(t, f.h, req.ID, func(r ReplacementRecord) bool { return r.State == "committed" || r.State == "rejected" })
 			collabEventually(t, func() bool { f.h.mu.Lock(); defer f.h.mu.Unlock(); return f.h.coordinator.workers == 0 })
 			approved := mode == "off" || mode == "approved"
-			if done.Applied != approved || mode == "reject" && calls.Load() != 0 {
+			if done.Applied != approved || strings.HasPrefix(mode, "reject") && calls.Load() != 0 {
 				t.Fatal(done, calls.Load())
 			}
 			if (mode == "factory_locked" || mode == "validator_locked") && !errors.Is(done.Err, context.DeadlineExceeded) {
@@ -132,6 +169,9 @@ func TestCheckpointReplacementHandoffAndOriginalIdentity(t *testing.T) {
 			}
 			s, facts := checkpointReplacementFacts(t, f.h)
 			last := facts[len(facts)-1]
+			if mode == "reject_escaped" && (last.DecisionID != strings.Repeat("\x01", 256) || last.Result.DecisionID != last.DecisionID || f.h.Err() != nil) {
+				t.Fatal("escaped decision lost terminal", last, f.h.Err())
+			}
 			if last.Phase != "outcome" || last.Result == nil || last.Result.Applied != approved || last.Request.RequestID != rec.Preparation.RequestID || last.Request.OriginalRequestID != req.ID || last.Request.SourceAgentID != req.AgentID || last.Request.Revision != checkpointProjectRevision(req.Revision) || last.Result.DecisionID == "" {
 				t.Fatal(last)
 			}
