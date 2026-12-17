@@ -434,9 +434,7 @@ func checkpointValidateRecordCutHistory(rows []checkpointStateRecord, content ch
 	x.history = history
 	// Historical task bindings are needed only by the new ownership evidence.
 	// Charge each map entry before retaining it; baseline cuts keep their limits.
-	if slices.ContainsFunc(rows, func(row checkpointStateRecord) bool {
-		return row.Effect != nil && row.Effect.OwnershipRevision != 0 || row.Fence != nil && row.Fence.OwnershipRevision != 0
-	}) {
+	if slices.ContainsFunc(rows, checkpointOwnsTaskHistory) {
 		limits, _ = limits.normalized() // The same limits already passed index admission.
 		addTask := func(task string, binding checkpointTaskBinding) error {
 			old, known := x.tasks[task]
@@ -521,4 +519,11 @@ func checkpointValidateRecordCutHistory(rows []checkpointStateRecord, content ch
 func checkpointGraphRecordBytes(r checkpointStateRecord) (uint64, error) {
 	b, err := json.Marshal(r)
 	return uint64(len(b)), err
+}
+
+func checkpointOwnsTaskHistory(row checkpointStateRecord) bool {
+	return row.Effect != nil && row.Effect.OwnershipRevision != 0 || row.Fence != nil && row.Fence.OwnershipRevision != 0
+}
+func checkpointNeedsPrefix(r checkpointJournalRecord, rows []checkpointStateRecord) bool {
+	return r.Native != nil || r.Callback != nil || r.Coordinator != nil || r.StatusPolicy != nil || r.PeerDecision != nil || r.DeliveryEvent != nil || r.Supervisor != nil || r.Kind == "wrapped_effect" || r.Kind == "ownership_fence" || slices.ContainsFunc(rows, checkpointOwnsTaskHistory)
 }

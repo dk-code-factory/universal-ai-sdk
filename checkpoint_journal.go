@@ -284,6 +284,10 @@ func (j *checkpointJournal) stage(id string, record checkpointJournalRecord) (*c
 	reservation, exists := j.reservations[id]
 	before, options, rows, terminalHistory, history := j.snapshot.Position, j.snapshot.Options, j.rows, j.terminalHistory, j.history
 	previous, historyBytes := j.snapshot.Records, j.snapshot.Used.Bytes
+	validationAvailable := options.MaxValidationBytes - j.snapshot.ValidationUsed - j.snapshot.ValidationReserved - j.transientValidation
+	if record.Terminal {
+		validationAvailable += reservation.TerminalValidation
+	}
 	j.mu.Unlock()
 	if !exists || reservation.Normal.Entries+reservation.Terminal.Entries == 0 || record.Before != before {
 		return nil, checkpointFailure(errCheckpointConflict, "journal_stage", nil)
@@ -358,6 +362,10 @@ func (j *checkpointJournal) stage(id string, record checkpointJournalRecord) (*c
 	if !checkpointJournalHistoryFits(result, terminalHistory, options.MaxRecordHistory) {
 		return nil, checkpointFailure(errCheckpointLimit, "journal_terminal_history", nil)
 	}
+	prefix := checkpointNeedsPrefix(record, rows)
+	if prefix && historyBytes > validationAvailable {
+		return nil, checkpointFailure(errCheckpointLimit, "journal_validation_bytes", nil)
+	}
 	if err := checkpointValidateRecordCutHistory(result, options.Content, l, history, previous...); err != nil {
 		return nil, err
 	}
@@ -407,7 +415,7 @@ func (j *checkpointJournal) stage(id string, record checkpointJournalRecord) (*c
 		cost.Physical++
 	}
 	validation := cost.Bytes + x.validationBytes
-	if record.Native != nil || record.Callback != nil || record.Coordinator != nil || record.StatusPolicy != nil || record.PeerDecision != nil || record.DeliveryEvent != nil || record.Supervisor != nil || record.Kind == "wrapped_effect" || record.Kind == "ownership_fence" {
+	if prefix {
 		validation += historyBytes
 	}
 	for _, row := range result {

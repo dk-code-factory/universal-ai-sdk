@@ -405,7 +405,10 @@ func (o *checkpointNativeObserver) accounting(cost Spending, invoked bool, ledge
 	return o.observe("accounted", cost.TaskID, invoked, &money, nil)
 }
 
-func checkpointTerminalValidation(kind string, options checkpointJournalOptions) uint64 {
+func checkpointTerminalValidation(_ string, options checkpointJournalOptions) uint64 {
+	return 3*options.MaxBytes + options.MaxRecordBytes
+}
+func checkpointLegacyTerminalValidation(kind string, options checkpointJournalOptions) uint64 {
 	if kind == "delivery" || kind == "supervisor" || kind == "status_policy" || kind == "native" || kind == "callback" || kind == "coordinator_request" || kind == "coordinator_validator" || kind == "wrapped_effect" || kind == "ownership_fence" {
 		return 3*options.MaxBytes + options.MaxRecordBytes
 	}
