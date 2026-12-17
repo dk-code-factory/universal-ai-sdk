@@ -28,6 +28,7 @@ type pipelineClaimScope struct {
 }
 
 func (h *Collaboration) pipelineCaptureScopeLocked(r *pipelineEvidence, deps []PipelineDependencyInput) error {
+	r.dependencies = append([]PipelineDependencyInput(nil), deps...)
 	s := &r.scope
 	s.graph = h.pipeline.Graph
 	s.root = r.work.pipeline

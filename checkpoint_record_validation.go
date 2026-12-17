@@ -289,12 +289,13 @@ func checkpointValidateStateRecord(r checkpointStateRecord, c checkpointContentC
 		valid = valid && (v.Kind == "owner_configuration" && v.Configuration != nil && checkpointValidateConfiguration(*v.Configuration) || v.Kind != "owner_configuration" && v.Configuration == nil)
 	case "profile":
 		v := r.Profile
-		valid = checkpointOneOf(v.Kind, "room", "connection", "review_revise", "pipeline_input", "pipeline_output", "pipeline_acceptance", "pipeline_branch", "pipeline_join", "pipeline_seal", "pipeline_skipped", "pipeline_dispatch") && checkpointOptionalLabel(v.WorkID) && checkpointOptionalLabel(v.StageID) && checkpointOptionalLabel(v.AssignmentID) && checkpointOneOf(v.Phase, "declared", "pending", "committed", "rejected", "sealed", "complete", "cancelled", "failed") && checkpointLabelsAnyOrder(v.Consumed, l.MaxRecords) && checkpointLabelsAnyOrder(v.Selected, l.MaxRecords) && uint64(len(v.SourceIDs)) <= l.MaxRecords && uint64(len(v.Dependencies)) <= l.MaxRecords && v.Value.Category == "reports" && v.Error.valid()
+		valid = checkpointOneOf(v.Kind, "room", "connection", "review_revise", "pipeline_input", "pipeline_output", "pipeline_acceptance", "pipeline_branch", "pipeline_join", "pipeline_seal", "pipeline_skipped", "pipeline_dispatch", "pipeline_terminal") && checkpointOptionalLabel(v.WorkID) && checkpointOptionalLabel(v.StageID) && checkpointOptionalLabel(v.AssignmentID) && checkpointOneOf(v.Phase, "declared", "pending", "committed", "rejected", "sealed", "complete", "cancelled", "failed") && checkpointLabelsAnyOrder(v.Consumed, l.MaxRecords) && checkpointLabelsAnyOrder(v.Selected, l.MaxRecords) && uint64(len(v.SourceIDs)) <= l.MaxRecords && uint64(len(v.Dependencies)) <= l.MaxRecords && v.Value.Category == "reports" && v.Error.valid()
+		valid = valid && checkpointPipelineProfileValid(v, l.MaxRecords)
 		for _, ref := range v.SourceIDs {
 			valid = valid && checkpointRecordReferenceValid(ref)
 		}
 		for _, d := range v.Dependencies {
-			valid = valid && checkpointPipelineDependencyValid(d)
+			valid = valid && checkpointPipelineDependencyValid(d) && (v.OriginalRevision != 0 && d.EvidenceVersion > 0 && (d.OutputID == "" && d.OutputVersion == 0 || d.OutputID != "" && d.OutputVersion > 0) || v.OriginalRevision == 0 && d.EdgeID != "" && d.EvidenceVersion == 0 && d.OutputVersion == 0)
 		}
 	}
 	if !valid {
@@ -308,7 +309,7 @@ func checkpointValidateStateRecord(r checkpointStateRecord, c checkpointContentC
 	return nil
 }
 func checkpointPipelineDependencyValid(v checkpointPipelineDependency) bool {
-	return checkpointRecordLabel(v.WorkID) && checkpointRecordLabel(v.StageID) && checkpointRecordLabel(v.EdgeID) && checkpointRecordLabel(v.AssignmentID) && checkpointOptionalLabel(v.AgentID) && checkpointOptionalLabel(v.TaskID) && checkpointOptionalLabel(v.OutputID) && checkpointRecordLabel(v.EvidenceID) && v.Epoch > 0 && v.GraphRevision > 0 && v.EvidenceRevision > 0 && checkpointOneOf(v.State, "succeeded", "failed", "cancelled", "skipped") && (v.OutputID == "" && v.OutputRevision == 0 || v.OutputID != "" && v.OutputRevision > 0) && (!v.HostAccepted || v.State != "skipped")
+	return checkpointRecordLabel(v.WorkID) && checkpointRecordLabel(v.StageID) && checkpointOptionalLabel(v.EdgeID) && checkpointRecordLabel(v.AssignmentID) && checkpointOptionalLabel(v.AgentID) && checkpointOptionalLabel(v.TaskID) && checkpointOptionalLabel(v.OutputID) && checkpointRecordLabel(v.EvidenceID) && v.Epoch > 0 && v.GraphRevision > 0 && v.EvidenceRevision > 0 && checkpointOneOf(v.State, "succeeded", "failed", "cancelled", "skipped") && (v.OutputID == "" && v.OutputRevision == 0 || v.OutputID != "" && v.OutputRevision > 0) && (!v.HostAccepted || v.State != "skipped")
 }
 func checkpointAmountValid(v *float64) bool {
 	return v == nil || !math.IsNaN(*v) && !math.IsInf(*v, 0) && *v >= 0

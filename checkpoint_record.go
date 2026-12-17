@@ -351,21 +351,31 @@ type checkpointPolicyRecord struct {
 	Self          bool                          `json:"self"`
 	Participants  bool                          `json:"participants"`
 }
+type checkpointPipelineSlot struct {
+	Recipient     checkpointRecipient `json:"recipient"`
+	LeaseRevision uint64              `json:"leaseRevision"`
+	GrantRevision uint64              `json:"grantRevision"`
+}
 type checkpointProfileRecord struct {
-	Kind         string                         `json:"kind"`
-	WorkID       string                         `json:"workId"`
-	StageID      string                         `json:"stageId"`
-	AssignmentID string                         `json:"assignmentId"`
-	Epoch        uint64                         `json:"epoch"`
-	Phase        string                         `json:"phase"`
-	SourceIDs    []checkpointReference          `json:"sourceIds"`
-	Consumed     []string                       `json:"consumed"`
-	Selected     []string                       `json:"selected"`
-	Dependencies []checkpointPipelineDependency `json:"dependencies"`
-	Value        checkpointContentValue         `json:"value"`
-	Error        checkpointSafeError            `json:"error"`
+	OriginalRevision uint64                         `json:"originalRevision,omitempty"`
+	GraphRevision    uint64                         `json:"graphRevision,omitempty"`
+	Scope            []checkpointPipelineSlot       `json:"scope,omitempty"`
+	Kind             string                         `json:"kind"`
+	WorkID           string                         `json:"workId"`
+	StageID          string                         `json:"stageId"`
+	AssignmentID     string                         `json:"assignmentId"`
+	Epoch            uint64                         `json:"epoch"`
+	Phase            string                         `json:"phase"`
+	SourceIDs        []checkpointReference          `json:"sourceIds"`
+	Consumed         []string                       `json:"consumed"`
+	Selected         []string                       `json:"selected"`
+	Dependencies     []checkpointPipelineDependency `json:"dependencies"`
+	Value            checkpointContentValue         `json:"value"`
+	Error            checkpointSafeError            `json:"error"`
 }
 type checkpointPipelineDependency struct {
+	EvidenceVersion   uint64 `json:"evidenceVersion,omitempty"`
+	OutputVersion     uint64 `json:"outputVersion,omitempty"`
 	WorkID            string `json:"workId"`
 	StageID           string `json:"stageId"`
 	EdgeID            string `json:"edgeId"`

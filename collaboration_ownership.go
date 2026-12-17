@@ -1144,6 +1144,9 @@ func (h *Collaboration) ApplyWorkTransaction(ctx context.Context, input WorkTran
 				}
 			}
 		}
+		if err == nil && h.pipeline != nil {
+			err = h.checkpointCapabilityBatchLocked(func(s *Collaboration) error { return s.checkpointPipelineEpochsLocked(plan) })
+		}
 		if err == nil {
 			h.applyWorkEffectsLocked(plan)
 		}

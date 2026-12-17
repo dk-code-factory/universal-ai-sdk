@@ -306,6 +306,9 @@ func (h *Collaboration) pipelineTransformLocked(w *collaborationWork, a *assigne
 	for _, d := range dependencies {
 		claim.row.Consumed = append(claim.row.Consumed, d.EdgeID)
 	}
+	if !h.checkpointPipelineStartLocked(claim) {
+		return
+	}
 	go func() {
 		var value PipelineValue
 		var err error
@@ -319,6 +322,7 @@ func (h *Collaboration) pipelineTransformLocked(w *collaborationWork, a *assigne
 		}
 		h.mu.Lock()
 		defer h.mu.Unlock()
+		defer h.checkpointPipelineObserveLocked()
 		unlock, err := h.pipelineClaimResultLocked(claim, err)
 		defer unlock()
 		if err != nil {
@@ -364,6 +368,9 @@ func (h *Collaboration) pipelineJoinLocked(w *collaborationWork, a *assignedAssi
 	for i, d := range dependencies {
 		copied[i] = copyPipelineDependency(d)
 	}
+	if !h.checkpointPipelineStartLocked(claim) {
+		return
+	}
 	go func() {
 		selected, err := s.Join.Select(claim.deadlineContext, PipelineJoinInput{Dependencies: copied})
 		selected = append([]string(nil), selected...)
@@ -381,6 +388,7 @@ func (h *Collaboration) pipelineJoinLocked(w *collaborationWork, a *assignedAssi
 		}
 		h.mu.Lock()
 		defer h.mu.Unlock()
+		defer h.checkpointPipelineObserveLocked()
 		unlock, err := h.pipelineClaimResultLocked(claim, err)
 		defer unlock()
 		if err != nil {
@@ -472,6 +480,9 @@ func (h *Collaboration) pipelineBranchLocked(w *collaborationWork, a *assignedAs
 		return
 	}
 	input := PipelineBranchInput{Source: copyPipelineDependency(d), Outgoing: append([]PipelineEdge(nil), outgoing...)}
+	if !h.checkpointPipelineStartLocked(claim) {
+		return
+	}
 	go func() {
 		selected, err := s.Branch.Select(claim.deadlineContext, input)
 		selected = append([]string(nil), selected...)
@@ -495,6 +506,7 @@ func (h *Collaboration) pipelineBranchLocked(w *collaborationWork, a *assignedAs
 		}
 		h.mu.Lock()
 		defer h.mu.Unlock()
+		defer h.checkpointPipelineObserveLocked()
 		unlock, err := h.pipelineClaimResultLocked(claim, err)
 		defer unlock()
 		if err != nil {
@@ -588,6 +600,7 @@ func (h *Collaboration) pipelineStageDecisionPreparedLocked(w *collaborationWork
 	return nil
 }
 func (h *Collaboration) advancePipelineLocked() {
+	defer h.checkpointPipelineObserveLocked()
 	if h.pipeline == nil || h.coordinator == nil {
 		return
 	}
@@ -712,6 +725,7 @@ func (h *Collaboration) pipelineSealSkippedLocked(w *collaborationWork, a *assig
 // An unstarted stage has a causal cancellation descriptor and no fabricated task
 // or accounting. Accepted actual tasks remain physical obligations until return.
 func (h *Collaboration) pipelineTerminalLocked(w *collaborationWork) {
+	defer h.checkpointPipelineObserveLocked()
 	if w.pipeline == nil || !w.assigned.row.Status.terminal() {
 		return
 	}

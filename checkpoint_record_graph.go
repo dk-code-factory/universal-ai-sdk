@@ -112,6 +112,10 @@ func checkpointBuildIdentityIndex(rows []checkpointStateRecord, content checkpoi
 				return nil, checkpointFailure(errCheckpointInvalid, "graph_request_identity", nil)
 			}
 			x.requests[v.RequestID] = request
+		case "profile":
+			if v := r.Profile; v.OriginalRevision != 0 {
+				natural.a, natural.epoch = v.WorkID, v.OriginalRevision
+			}
 		case "metadata":
 			natural.a = r.Metadata.Participant
 		case "group":
@@ -387,15 +391,8 @@ func checkpointValidateRecordGraph(r checkpointStateRecord, x *checkpointIdentit
 		for _, ref := range v.SourceIDs {
 			valid = valid && x.reference(ref)
 		}
-		for _, dep := range v.Dependencies {
-			a, ok := x.assignments[checkpointAssignmentKey{dep.WorkID, dep.AssignmentID, dep.Epoch}]
-			e, found := x.versioned(checkpointReference{"profile", dep.EvidenceID, dep.EvidenceRevision})
-			valid = valid && dep.WorkID == v.WorkID && ok && x.stage(dep.WorkID, dep.AssignmentID, dep.Epoch, dep.StageID) && (dep.AgentID == "" || a.AgentID == dep.AgentID) && (dep.TaskID == "" || x.task(dep.WorkID, checkpointRecipient{a.Participant, a.AgentID, a.AssignmentID, a.Epoch}, dep.TaskID)) && found && e.Version == dep.EvidenceRevision && e.Profile.WorkID == dep.WorkID && e.Profile.StageID == dep.StageID && e.Profile.AssignmentID == dep.AssignmentID && e.Profile.Epoch == dep.Epoch && e.Profile.Phase == "committed" && checkpointOneOf(e.Profile.Kind, "pipeline_acceptance", "pipeline_branch", "pipeline_seal", "pipeline_skipped")
-			if dep.OutputID != "" {
-				output, exists := x.versioned(checkpointReference{"profile", dep.OutputID, dep.OutputRevision})
-				valid = valid && exists && output.Version == dep.OutputRevision && x.pipelineOutput(dep.WorkID, dep.OutputID, dep.AssignmentID, dep.Epoch)
-			}
-		}
+		valid = valid && checkpointPipelineProfileGraph(v, x)
+
 	case "genesis":
 		for _, ref := range r.Genesis.RequiredPolicies {
 			valid = valid && x.reference(ref)

@@ -24,6 +24,9 @@ func checkpointPrepareRequest(s *Collaboration, r *coordinatorRecord, state stri
 	return nil
 }
 func (h *Collaboration) checkpointRetireRoutingLocked(s *Collaboration, plan *workEffectsPlan, installs *[]func()) error {
+	if err := s.checkpointPipelineEpochsLocked(plan); err != nil {
+		return err
+	}
 	retired := map[*assignedAssignment]bool{}
 	for _, change := range plan.changes {
 		if change.input.Kind != "continue" {

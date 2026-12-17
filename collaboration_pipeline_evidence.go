@@ -24,6 +24,9 @@ type pipelineEvidence struct {
 	deadlineContext context.Context
 	deadline        time.Time
 	scope           pipelineClaimScope
+	checkpointDone  bool
+	checkpoint      *checkpointStateOwner
+	dependencies    []PipelineDependencyInput
 }
 
 func (h *Collaboration) pipelineRecordLocked(w *collaborationWork, a *assignedAssignment, kind string) *pipelineEvidence {
