@@ -225,11 +225,11 @@ func TestCheckpointReplacementCommitBoundedRollback(t *testing.T) {
 			journalError(t, e, nil)
 			replacementApprove(t, f.h, rec)
 			collabDone(t, entered)
+			j := f.h.journal
 			var options checkpointJournalOptions
 			func() {
 				f.h.mu.Lock()
 				defer f.h.mu.Unlock()
-				j := f.h.journal
 				j.mu.Lock()
 				options = j.snapshot.Options
 				switch bound {
