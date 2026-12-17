@@ -212,6 +212,9 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 		validation += n
 		return nil
 	}
+	if err := checkpointReplacementHistory(d.Journal.Records); err != nil {
+		return err
+	}
 	for recordIndex, r := range d.Journal.Records {
 		if !checkpointOptionalLabel(r.CapabilityDecisionID) || !checkpointRecordLabel(r.ID) || !checkpointRecordLabel(r.TransactionID) || !checkpointRecordLabel(r.ReservationID) || !checkpointRecordLabel(r.Owner) || !checkpointRecordLabel(r.Kind) || !checkpointOptionalLabel(r.RequestID) || !checkpointOptionalLabel(r.RootID) || !checkpointOptionalLabel(r.ParentID) || !r.Error.valid() || !checkpointOneOf(r.Disposition, "applied", "rejected", "stale", "conflict", "observed") || ids[r.ID] || transactions[r.TransactionID] || finished[r.ReservationID] || r.Mutation == "audit" && len(r.Changes) != 0 {
 			return checkpointFailure(errCheckpointInvalid, "document_journal_record", nil)
@@ -308,6 +311,9 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 			}
 			if !checkpointReplacementPreparationGraph(r.ReplacementPreparation, x) {
 				return checkpointFailure(errCheckpointInvalid, "replacement_identity", nil)
+			}
+			if !checkpointReplacementCommitGraph(r.ReplacementPreparation, x, history) {
+				return checkpointFailure(errCheckpointInvalid, "replacement_commit_identity", nil)
 			}
 		}
 		if r.Supervisor != nil {

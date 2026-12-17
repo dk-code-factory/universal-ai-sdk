@@ -335,7 +335,7 @@ func (h *Collaboration) SetPeerGroup(name string, members ...string) error {
 
 // h.mu precedes all controller locks. Including the complete grant epochs means
 // direct C1 SetToolGrants cannot accidentally leave old routing permits valid.
-func (h *Collaboration) peerRevisionLocked() PeerRevision {
+func (h *Collaboration) peerRevisionLocked(held ...*controller) PeerRevision {
 	p := h.peers
 	revision := PeerRevision{Membership: h.membershipRevision}
 	if p != nil {
@@ -350,9 +350,17 @@ func (h *Collaboration) peerRevisionLocked() PeerRevision {
 	for _, alias := range aliases {
 		lease := h.leases[alias]
 		c := lease.agent.c
-		c.mu.Lock()
+		locked := false
+		for _, owner := range held {
+			locked = locked || owner == c
+		}
+		if !locked {
+			c.mu.Lock()
+		}
 		grant := c.collaborationTools.grantRevision
-		c.mu.Unlock()
+		if !locked {
+			c.mu.Unlock()
+		}
 		fmt.Fprintf(hash, "%d:%s:%s:%d:%d;", len(alias), alias, c.id, lease.revision, grant)
 	}
 	revision.Grants = hex.EncodeToString(hash.Sum(nil))

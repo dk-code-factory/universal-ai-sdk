@@ -238,26 +238,6 @@ func checkpointOwnershipCompatible(before, after checkpointStateRecord) bool {
 	return true
 }
 
-// H1's candidate/member transaction remains a separate guarded owner. Its
-// canonical old fences are still admitted before that irreversible write set.
-func (h *Collaboration) checkpointReplacementFencesLocked(fences []*ownershipFence) error {
-	if h.journal == nil || len(fences) == 0 {
-		return nil
-	}
-	p := &workEffectsPlan{}
-	for _, f := range fences {
-		p.changes = append(p.changes, plannedOwnership{fence: f})
-	}
-	var installs []func()
-	err := h.checkpointCapabilityBatchLocked(func(s *Collaboration) error { return h.checkpointOwnershipPlanLocked(s, p, &installs) })
-	if err == nil {
-		for _, install := range installs {
-			install()
-		}
-	}
-	return err
-}
-
 // New ownership rows must cite prior accepted native evidence, even when a
 // simultaneously projected assignment contains that task ID. A row cannot
 // certify its own unknown task or rebind an old task to a current alias.

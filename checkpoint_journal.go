@@ -14,6 +14,7 @@ import (
 // acquires a journal transaction under its original owner locks before mutation.
 // Commit performs no callbacks; stale stages fail before owner mutation.
 type checkpointJournal struct {
+	replacementBatch    *checkpointReplacementBatch                   // Only detached replacement staging.
 	transientValidation uint64                                        // Detached batch containers, excluded from persisted usage.
 	producerMu          sync.Mutex                                    // Serializes native producer staging; never encloses host callbacks.
 	history             map[checkpointReference]checkpointStateRecord // Immutable payloads bounded by cumulative Used.History.
@@ -293,6 +294,11 @@ func (j *checkpointJournal) stage(id string, record checkpointJournalRecord) (*c
 		return nil, checkpointFailure(errCheckpointConflict, "journal_stage", nil)
 	}
 	record.ReservationID = id
+	if record.ReplacementBatch != nil && !reflect.DeepEqual(record.ReplacementBatch, j.replacementBatch) {
+		return nil, checkpointFailure(errCheckpointInvalid, "replacement_batch_owner", nil)
+	}
+	// The journal owns interval metadata, including direct observer writers.
+	record.ReplacementBatch = j.replacementBatch
 	copy, err := checkpointCopyData(record, options.MaxRecordBytes)
 	if err != nil {
 		return nil, err
@@ -336,6 +342,9 @@ func (j *checkpointJournal) stage(id string, record checkpointJournalRecord) (*c
 	}
 	if !checkpointReplacementPreparationGraph(record.ReplacementPreparation, x) {
 		return nil, checkpointFailure(errCheckpointInvalid, "replacement_identity", nil)
+	}
+	if !checkpointReplacementCommitGraph(record.ReplacementPreparation, x, history) {
+		return nil, checkpointFailure(errCheckpointInvalid, "replacement_commit_identity", nil)
 	}
 	if !checkpointOwnershipGraph(record, previous) {
 		return nil, checkpointFailure(errCheckpointInvalid, "ownership_native_identity", nil)

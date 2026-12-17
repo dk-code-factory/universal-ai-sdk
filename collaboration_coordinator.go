@@ -261,8 +261,8 @@ func (h *Collaboration) CoordinatorResults() <-chan CoordinatorResult {
 	}
 	return h.coordinator.results
 }
-func (h *Collaboration) coordinatorRevisionLocked() CoordinatorRevision {
-	return CoordinatorRevision{Peer: h.peerRevisionLocked(), State: h.coordinator.revision, Work: h.workReadSetLocked()}
+func (h *Collaboration) coordinatorRevisionLocked(held ...*controller) CoordinatorRevision {
+	return CoordinatorRevision{Peer: h.peerRevisionLocked(held...), State: h.coordinator.revision, Work: h.workReadSetLocked()}
 }
 func copyCoordinatorEffects(e CoordinatorEffects) CoordinatorEffects {
 	e.Dependencies = append([]WorkDependency(nil), e.Dependencies...)
