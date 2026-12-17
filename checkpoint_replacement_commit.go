@@ -174,7 +174,7 @@ func checkpointReplacementHistory(records []checkpointJournalRecord) error {
 	for i := 0; i < len(records); i++ {
 		g := records[i].ReplacementBatch
 		if g == nil {
-			if v := records[i].ReplacementPreparation; v != nil && v.Commit != nil {
+			if v := records[i].ReplacementPreparation; v != nil && (v.Commit != nil || v.Result != nil && v.Result.Applied) {
 				return checkpointFailure(errCheckpointInvalid, "replacement_interval", nil)
 			}
 			continue
@@ -203,7 +203,7 @@ func checkpointReplacementHistory(records []checkpointJournalRecord) error {
 
 func checkpointReplacementCommitGraph(v *checkpointReplacementObservation, x *checkpointIdentityIndex, history map[checkpointReference]checkpointStateRecord) bool {
 	if v == nil || v.Commit == nil {
-		return true
+		return v == nil || v.Result == nil || !v.Result.Applied
 	}
 	c, q := v.Commit, v.Request
 	lookup := func(ref checkpointReference) checkpointStateRecord {

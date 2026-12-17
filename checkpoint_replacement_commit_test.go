@@ -100,6 +100,25 @@ func TestCheckpointReplacementCommitOriginalPhysicalOwners(t *testing.T) {
 				}
 			}
 			journalError(t, checkpointReplacementHistory(copy.Records), ErrCheckpointInvalid)
+			t.Run("missing_certificate", func(t *testing.T) {
+				stripped, err := checkpointCopyData(s, 64<<20)
+				journalError(t, err, nil)
+				for i := range stripped.Records {
+					stripped.Records[i].ReplacementBatch = nil
+					if v := stripped.Records[i].ReplacementPreparation; v != nil {
+						v.Commit = nil
+					}
+				}
+				journalError(t, checkpointReplacementHistory(stripped.Records), ErrCheckpointInvalid)
+				for i, record := range stripped.Records {
+					if v := record.ReplacementPreparation; v != nil && v.Result != nil && v.Result.Applied {
+						journalError(t, checkpointValidateReplacementPreparation(record, stripped.Records[:i], s.Options.Content, checkpointReadLimits{MaxRecords: 65536}, 128), ErrCheckpointInvalid)
+						if checkpointReplacementCommitGraph(v, x, history) {
+							t.Fatal("accepted applied outcome without ownership certificate")
+						}
+					}
+				}
+			})
 			_, fence, effectRow := checkpointEffectRows(t, f.h)
 			if fence.PhysicalSettled || fence.AgentID != old.request.AgentID || fence.Epoch != 1 || effect && (effectRow.Settled || effectRow.AgentID != old.request.AgentID) {
 				t.Fatal("replacement settled/rebranded old physical work", fence, effectRow)
@@ -206,39 +225,43 @@ func TestCheckpointReplacementCommitBoundedRollback(t *testing.T) {
 			journalError(t, e, nil)
 			replacementApprove(t, f.h, rec)
 			collabDone(t, entered)
-			f.h.mu.Lock()
-			j := f.h.journal
-			j.mu.Lock()
-			options := j.snapshot.Options
-			switch bound {
-			case "entries":
-				j.snapshot.Options.MaxEntries = j.snapshot.Used.Entries + j.snapshot.Reserved.Entries
-			case "history":
-				j.snapshot.Options.MaxHistory = j.snapshot.Used.History + j.snapshot.Reserved.History
-			case "reservations":
-				j.snapshot.Options.MaxReservations = uint64(len(j.reservations))
-			}
-			j.mu.Unlock()
-			if bound == "bytes" || bound == "validation" {
-				// The actual validator return frees its protected unused budget.
-				// Calculate that exact prefix on detached state, then leave no new
-				// admission headroom at the following replacement cut.
-				b, err := j.beginBatch()
-				journalError(t, err, nil)
-				o := *f.h.coordinator.replacements[req.ID].checkpoint.validator
-				o.h = &Collaboration{journal: b.draft}
-				journalError(t, o.observeLocked("validator_returned", "", nil), nil)
-				bytes, validation := b.draft.snapshot.Used.Bytes+b.draft.snapshot.Reserved.Bytes, b.draft.snapshot.ValidationUsed+b.draft.snapshot.ValidationReserved
-				b.abort()
+			var options checkpointJournalOptions
+			func() {
+				f.h.mu.Lock()
+				defer f.h.mu.Unlock()
+				j := f.h.journal
 				j.mu.Lock()
-				if bound == "bytes" {
-					j.snapshot.Options.MaxBytes = bytes
-				} else {
-					j.snapshot.Options.MaxValidationBytes = validation
+				options = j.snapshot.Options
+				switch bound {
+				case "entries":
+					j.snapshot.Options.MaxEntries = j.snapshot.Used.Entries + j.snapshot.Reserved.Entries
+				case "history":
+					j.snapshot.Options.MaxHistory = j.snapshot.Used.History + j.snapshot.Reserved.History
+				case "reservations":
+					j.snapshot.Options.MaxReservations = uint64(len(j.reservations))
 				}
 				j.mu.Unlock()
-			}
-			f.h.mu.Unlock()
+				if bound == "bytes" || bound == "validation" {
+					// The actual validator return frees its protected unused budget.
+					// Calculate that exact prefix on detached state, then leave no new
+					// admission headroom at the following replacement cut.
+					b, err := j.beginBatch()
+					journalError(t, err, nil)
+					defer b.abort()
+					o := *f.h.coordinator.replacements[req.ID].checkpoint.validator
+					o.h = &Collaboration{journal: b.draft}
+					journalError(t, o.observeLocked("validator_returned", "", nil), nil)
+					bytes, validation := b.draft.snapshot.Used.Bytes+b.draft.snapshot.Reserved.Bytes, b.draft.snapshot.ValidationUsed+b.draft.snapshot.ValidationReserved
+					b.abort()
+					j.mu.Lock()
+					if bound == "bytes" {
+						j.snapshot.Options.MaxBytes = bytes
+					} else {
+						j.snapshot.Options.MaxValidationBytes = validation
+					}
+					j.mu.Unlock()
+				}
+			}()
 			once.Do(func() { close(release) })
 			got := replacementAwait(t, f.h, req.ID, func(r ReplacementRecord) bool { return r.Applied || r.Err != nil })
 			if got.Applied || !errors.Is(got.Err, ErrCheckpointLimit) {
