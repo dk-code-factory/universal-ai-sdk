@@ -152,8 +152,8 @@ func (r *nativeRouter) bindTurn(s *nativeTurnScope, turn string) error {
 	return nil
 }
 
-// synchronize drains the finite notification prefix already queued before an RPC
-// reply. ACP's prompt reply otherwise can overtake its earlier session updates.
+// synchronize drains the finite queued notification prefix before processing an
+// RPC reply or callback that depends on earlier session or ownership updates.
 func (r *nativeRouter) synchronize(ctx context.Context) error {
 	ack := make(chan struct{})
 	select {

@@ -52,7 +52,11 @@ func TestOfficialNativeInitializers(t *testing.T) {
 				n.config.OutputSchema = countOutputSchema()
 				n.config.StreamOutput = true
 			}
-			n.conn, err = openConnection(path, n.arguments(env), env, root, p != Claude, 0, n.callback)
+			if p == Codex {
+				n.conn, err = r.openCodexConnection(ctx, path, env, root, n.callback)
+			} else {
+				n.conn, err = openConnection(path, n.arguments(env), env, root, p != Claude, 0, n.callback)
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -61,8 +65,14 @@ func TestOfficialNativeInitializers(t *testing.T) {
 			defer stop()
 			switch p {
 			case Codex:
-				if err := n.conn.call(ctx, "initialize", map[string]any{"clientInfo": map[string]any{"name": "universal-contract", "version": "1"}, "capabilities": map[string]any{"experimentalApi": true}}, nil); err != nil {
+				var initialized struct {
+					UserAgent string `json:"userAgent"`
+				}
+				if err := n.conn.call(ctx, "initialize", map[string]any{"clientInfo": map[string]any{"name": "universal-contract", "version": "1"}, "capabilities": map[string]any{"experimentalApi": true}}, &initialized); err != nil {
 					t.Fatal(err)
+				}
+				if !pinnedCodexUserAgent(initialized.UserAgent) {
+					t.Fatal("unexpected official server build version")
 				}
 				if err := n.conn.notify("initialized", map[string]any{}); err != nil {
 					t.Fatal(err)

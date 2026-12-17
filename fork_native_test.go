@@ -147,7 +147,7 @@ func forkNativeFixture(p Provider, args []string) {
 		}
 		switch method {
 		case "initialize":
-			reply(map[string]any{})
+			reply(map[string]any{"userAgent": "codex_cli_rs/" + bindings()[Codex].Version + " test"})
 		case "initialized":
 		case "account/read":
 			reply(map[string]any{"account": map[string]any{"type": "chatgpt"}})

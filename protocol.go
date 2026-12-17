@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"sync"
 	"time"
+
+	"github.com/gorilla/websocket"
 )
 
 type rpcError struct {
@@ -33,6 +35,7 @@ type wireFrame struct {
 // A dedicated reader dispatches replies and callbacks without executing user code.
 // A bounded event backlog fails the connection instead of silently losing usage.
 type connection struct {
+	ws             *websocket.Conn
 	cmd            *exec.Cmd
 	stdin          io.WriteCloser
 	stdout         io.ReadCloser
@@ -55,12 +58,17 @@ type connection struct {
 	callbackParent context.Context
 }
 
-func openConnection(executable string, args, env []string, cwd string, rpc bool, maximum int, handler func(context.Context, wireFrame) (any, error), leases ...*os.File) (*connection, error) {
+func newConnection(rpc bool, maximum int, handler func(context.Context, wireFrame) (any, error)) *connection {
 	ctx, cancel := context.WithCancel(context.Background())
 	c := &connection{rpc: rpc, ctx: ctx, cancel: cancel, pending: make(map[string]chan wireFrame), callbacks: make(map[string]context.CancelFunc), events: make(chan wireFrame, 256), done: make(chan struct{}), exited: make(chan struct{}), closeDone: make(chan struct{}), handler: handler, maximum: maximum}
 	if c.maximum <= 0 {
 		c.maximum = 16 << 20
 	}
+	return c
+}
+
+func openConnection(executable string, args, env []string, cwd string, rpc bool, maximum int, handler func(context.Context, wireFrame) (any, error), leases ...*os.File) (*connection, error) {
+	c := newConnection(rpc, maximum, handler)
 	c.cmd = exec.Command(executable, args...)
 	c.cmd.Env = env
 	c.cmd.Dir = cwd
@@ -75,13 +83,13 @@ func openConnection(executable string, args, env []string, cwd string, rpc bool,
 	var err error
 	c.stdin, err = c.cmd.StdinPipe()
 	if err != nil {
-		cancel()
+		c.cancel()
 		return nil, err
 	}
 	reader, writer, err := os.Pipe()
 	if err != nil {
 		c.stdin.Close()
-		cancel()
+		c.cancel()
 		return nil, err
 	}
 	c.stdout = reader
@@ -90,7 +98,7 @@ func openConnection(executable string, args, env []string, cwd string, rpc bool,
 		reader.Close()
 		writer.Close()
 		c.stdin.Close()
-		cancel()
+		c.cancel()
 		return nil, typed(ErrUnavailable, "start native harness failed; check installed runtime and OS dependencies")
 	}
 	writer.Close()
@@ -125,11 +133,24 @@ func (c *connection) send(value any) error { return c.sendContext(c.ctx, c.ctx, 
 // and captured message scope under the writer lock immediately before starting
 // the irreversible OS write. Parent cancellation can precede child propagation.
 func (c *connection) sendContext(ctx, scope context.Context, value any) error {
+	if c.ws != nil {
+		if frame, ok := value.(map[string]any); ok {
+			copy := make(map[string]any, len(frame))
+			for key, v := range frame {
+				if key != "jsonrpc" {
+					copy[key] = v
+				}
+			}
+			value = copy
+		}
+	}
 	data, err := json.Marshal(value)
 	if err != nil {
 		return typed(ErrProtocolFailure, "cannot encode native protocol frame")
 	}
-	data = append(data, '\n')
+	if c.ws == nil {
+		data = append(data, '\n')
+	}
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
 	if c.ctx.Err() != nil {
@@ -141,7 +162,12 @@ func (c *connection) sendContext(ctx, scope context.Context, value any) error {
 	if scope.Err() != nil {
 		return scope.Err()
 	}
-	_, err = c.stdin.Write(data)
+	if c.ws != nil {
+		_ = c.ws.SetWriteDeadline(time.Now().Add(30 * time.Second))
+		err = c.ws.WriteMessage(websocket.TextMessage, data)
+	} else {
+		_, err = c.stdin.Write(data)
+	}
 	if err != nil {
 		err = typed(ErrProtocolFailure, "native protocol write failed; conversation cannot continue")
 		c.fail(err)
@@ -176,7 +202,7 @@ func (c *connection) callStarted(ctx context.Context, method string, params, res
 		frame = map[string]any{"type": "control_request", "request_id": id, "request": request}
 	}
 	// The reader remains live even if a callback is waiting for this reply.
-	if err := c.send(frame); err != nil {
+	if err := c.sendContext(ctx, ctx, frame); err != nil {
 		return err
 	}
 	if started != nil {
@@ -207,11 +233,33 @@ func (c *connection) notify(method string, params any) error {
 
 func (c *connection) read(reader io.ReadCloser) {
 	defer reader.Close()
-	defer close(c.done)
-	defer close(c.events)
 	scanner := bufio.NewScanner(reader)
 	scanner.Buffer(make([]byte, min(64<<10, c.maximum)), c.maximum)
-	for scanner.Scan() {
+	c.readFrames(func() ([]byte, error) {
+		if scanner.Scan() {
+			return scanner.Bytes(), nil
+		}
+		if scanner.Err() != nil {
+			return nil, typed(ErrProtocolFailure, "native protocol read failed or frame exceeded limit")
+		}
+		return nil, io.EOF
+	})
+}
+
+func (c *connection) readFrames(next func() ([]byte, error)) {
+	defer close(c.done)
+	defer close(c.events)
+	for {
+		data, err := next()
+		if err != nil {
+			if c.ctx.Err() == nil {
+				if err == io.EOF {
+					err = typed(ErrConversationLost, "native protocol ended; conversation cannot continue")
+				}
+				c.fail(err)
+			}
+			return
+		}
 		if c.ctx.Err() != nil {
 			return
 		}
@@ -223,7 +271,7 @@ func (c *connection) read(reader io.ReadCloser) {
 			Error json.RawMessage `json:"error"`
 		}
 		envelope.wireFrame = &f
-		if err := json.Unmarshal(scanner.Bytes(), &envelope); err != nil {
+		if err := json.Unmarshal(data, &envelope); err != nil {
 			c.fail(typed(ErrProtocolFailure, "malformed native JSON frame"))
 			return
 		}
@@ -233,7 +281,7 @@ func (c *connection) read(reader io.ReadCloser) {
 				return
 			}
 		}
-		f.raw = append(json.RawMessage(nil), scanner.Bytes()...)
+		f.raw = append(json.RawMessage(nil), data...)
 		if !c.rpc {
 			if f.Type == "" {
 				c.fail(typed(ErrProtocolFailure, "native frame has no type"))
@@ -314,12 +362,8 @@ func (c *connection) read(reader io.ReadCloser) {
 			return
 		}
 	}
-	if scanner.Err() != nil {
-		c.fail(typed(ErrProtocolFailure, "native protocol read failed or frame exceeded limit"))
-		return
-	}
-	c.fail(typed(ErrConversationLost, "native protocol ended; conversation cannot continue"))
 }
+
 func (c *connection) deliver(id string, f wireFrame) {
 	c.mu.Lock()
 	ch := c.pending[id]
@@ -424,20 +468,29 @@ func (c *connection) callback(id string, f wireFrame) {
 func (c *connection) close() {
 	c.closeOnce.Do(func() {
 		c.cancel()
-		_ = c.stdin.Close()
-		terminateProcess(c.cmd)
-		timer := time.NewTimer(500 * time.Millisecond)
-		select {
-		case <-c.exited:
-			if !timer.Stop() {
-				<-timer.C
-			}
-		case <-timer.C:
+		if c.ws != nil {
+			_ = c.ws.Close()
 		}
-		// Kill the group even if the parent exited, since descendants may retain pipes.
-		killProcess(c.cmd)
-		<-c.exited
-		_ = c.stdout.Close()
+		if c.stdin != nil {
+			_ = c.stdin.Close()
+		}
+		if c.cmd != nil {
+			terminateProcess(c.cmd)
+			timer := time.NewTimer(500 * time.Millisecond)
+			select {
+			case <-c.exited:
+				if !timer.Stop() {
+					<-timer.C
+				}
+			case <-timer.C:
+			}
+			// Kill the group even if the parent exited, since descendants may retain pipes.
+			killProcess(c.cmd)
+			<-c.exited
+		}
+		if c.stdout != nil {
+			_ = c.stdout.Close()
+		}
 		<-c.done
 		close(c.closeDone)
 	})

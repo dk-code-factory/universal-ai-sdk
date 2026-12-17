@@ -205,6 +205,23 @@ func (n *nativeAgent) arguments(env []string) []string {
 func (n *nativeAgent) callback(parent context.Context, f wireFrame) (any, error) {
 	switch n.config.Provider {
 	case Codex:
+		if n.borrowedCodex && strings.HasPrefix(f.Method, "item/") {
+			var target struct {
+				ThreadID string `json:"threadId"`
+			}
+			if json.Unmarshal(f.Params, &target) != nil || n.router == nil {
+				return nil, typed(ErrProtocolFailure, "unowned Codex callback")
+			}
+			if err := n.router.synchronize(parent); err != nil {
+				return nil, err
+			}
+			n.router.mu.Lock()
+			owned := n.router.knownThread(target.ThreadID)
+			n.router.mu.Unlock()
+			if !owned {
+				return nil, typed(ErrOwnershipConflict, "unowned Codex callback")
+			}
+		}
 		switch f.Method {
 		case "item/commandExecution/requestApproval", "item/fileChange/requestApproval":
 			allow, err := n.tools.approval(parent, f.Method, "", f.Params)

@@ -35,6 +35,7 @@ func TestNativeFixture(t *testing.T) {
 		return
 	}
 	defer os.Exit(0)
+	fixtureCodexWebSocket()
 	if os.Getenv("FIXTURE_INTERRUPT") == "1" {
 		nativeInterruptFixture()
 		return
@@ -230,7 +231,7 @@ func TestNativeFixture(t *testing.T) {
 				appendSupported := os.Getenv("FIXTURE_NO_APPEND") != "1"
 				reply(map[string]any{"protocolVersion": 1, "authMethods": []any{map[string]any{"id": "gemini-api-key"}, map[string]any{"id": "agent-platform"}}, "agentInfo": map[string]any{"version": "1.5.28"}, "agentCapabilities": map[string]any{"promptCapabilities": fixturePromptCapabilities(), "mcpCapabilities": map[string]any{"http": true}, "_meta": map[string]any{"antigravity": map[string]any{"systemPrompt": map[string]any{"append": appendSupported}}}}})
 			} else {
-				reply(map[string]any{})
+				reply(map[string]any{"userAgent": "codex_cli_rs/" + bindings()[Codex].Version + " test"})
 			}
 			if p == Codex {
 				fixtureCodexStringStatuses("", send)

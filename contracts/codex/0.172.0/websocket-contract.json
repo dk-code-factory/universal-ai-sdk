@@ -1,0 +1,21 @@
+{
+  "version": "0.172.0",
+  "upstreamSupport": "experimental and unsupported",
+  "documentation": "https://learn.chatgpt.com/docs/app-server#protocol",
+  "source": "Official rust-v0.172.0 binary, release archive sha256:a2342a8f7f68f088be30620ccfe9cb84162c93a6b56177855961cda3ed6be392; existing generated schemas remain at the same version",
+  "implementationEvidence": [
+    "https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/login/src/auth/default_client.rs",
+    "https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/cli/src/main.rs",
+    "https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/app-server-transport/src/transport/websocket.rs",
+    "https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/app-server/src/request_processors/initialize_processor.rs",
+    "https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/app-server-protocol/src/protocol/v1.rs"
+  ],
+  "ownedArguments": ["app-server", "--listen", "ws://127.0.0.1:0", "--ws-auth", "capability-token", "--ws-token-sha256", "<sha256 of fresh private bearer token>"],
+  "readiness": "Pinned stderr banner announces the actual loopback listener; authenticated HTTP Upgrade must complete before initialize. Startup deadline covers all phases.",
+  "framing": "One JSON-RPC object per WebSocket text message, without a jsonrpc field. Binary, malformed, batched and oversized messages fail explicitly.",
+  "versionCheck": "initialize.userAgent first component must contain the server build version /0.172.0 followed by a space; originator is mutable across clients",
+  "borrowedOwnership": "Fresh connection and thread per agent. No process launch, shutdown, credential mutation or prompt replay. Caller provisions the pinned server, credentials, state, TLS and callback/file reachability.",
+  "authentication": "Authorization: Bearer on HTTP Upgrade; independent of native billing credentials. Remote endpoints require verified TLS and an explicit token. Native account type must match requested billing.",
+  "failure": "Disconnect and uncertain submission fail the conversation and preserve received partial output/accounting. No reconnect or prompt replay. Graceful interruption still requires exact turn settlement.",
+  "verification": ["TestCodexBorrowedServerIsolationAndAuthentication", "TestCodexWebSocketFramingAndDisconnect", "TestCodexBorrowedVersionMismatch", "TestCodexEndpointValidation", "TestNativeProtocolsToolsFollowupsAndIsolation", "TestNativeInterrupt*", "TestOfficialNativeInitializers/codex (opt-in no-model)", "TestLiveSmokeCodex (explicit opt-in model calls)"]
+}

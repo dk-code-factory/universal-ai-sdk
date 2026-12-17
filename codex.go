@@ -3,16 +3,31 @@ package agents
 import (
 	"context"
 	"encoding/json"
+	"strings"
 )
 
+// The originator is mutable across clients of a borrowed server; the build
+// version in its first user-agent component is the pinned protocol identity.
+func pinnedCodexUserAgent(value string) bool {
+	first, _, spaced := strings.Cut(value, " ")
+	originator, version, slash := strings.Cut(first, "/")
+	return spaced && slash && originator != "" && version == bindings()[Codex].Version
+}
+
 func (n *nativeAgent) codexAccount(ctx context.Context, env []string, billing BillingMode) error {
-	if err := n.conn.call(ctx, "initialize", map[string]any{"clientInfo": map[string]any{"name": "universal-ai-sdk", "version": "2"}, "capabilities": map[string]any{"experimentalApi": true}}, nil); err != nil {
+	var initialized struct {
+		UserAgent string `json:"userAgent"`
+	}
+	if err := n.conn.call(ctx, "initialize", map[string]any{"clientInfo": map[string]any{"name": "universal-ai-sdk", "version": "2"}, "capabilities": map[string]any{"experimentalApi": true}}, &initialized); err != nil {
 		return err
+	}
+	if n.conn.ws != nil && !pinnedCodexUserAgent(initialized.UserAgent) {
+		return typed(ErrUnsupportedFeature, "Codex server version does not match the pinned protocol; use the reviewed binding version")
 	}
 	if err := n.conn.notify("initialized", map[string]any{}); err != nil {
 		return err
 	}
-	if billing == API {
+	if billing == API && !n.borrowedCodex {
 		key := envValue(env, "CODEX_API_KEY")
 		if key == "" {
 			key = envValue(env, "OPENAI_API_KEY")
@@ -30,7 +45,7 @@ func (n *nativeAgent) codexAccount(ctx context.Context, env []string, billing Bi
 		} `json:"account"`
 		RequiresOpenAIAuth bool `json:"requiresOpenaiAuth"`
 	}
-	if err := n.conn.call(ctx, "account/read", map[string]any{"refreshToken": true}, &status); err != nil {
+	if err := n.conn.call(ctx, "account/read", map[string]any{"refreshToken": !n.borrowedCodex}, &status); err != nil {
 		return err
 	}
 	if status.Account == nil {
@@ -73,7 +88,7 @@ func (n *nativeAgent) initializeCodex(ctx context.Context, env []string, billing
 		}
 		config := nativeObject(params, "config")
 		config["mcp_servers.universal"] = map[string]any{
-			"url": n.tools.url, "http_headers": map[string]any{"Authorization": "Bearer " + n.tools.token},
+			"url": n.codexToolsEndpoint(), "http_headers": map[string]any{"Authorization": "Bearer " + n.tools.token},
 			"enabled_tools": names, "default_tools_approval_mode": "approve",
 		}
 		params["config"] = config
@@ -323,4 +338,11 @@ func codexErrorKind(info json.RawMessage) ErrorKind {
 		return ErrModelUnavailable
 	}
 	return ErrNativeFailure
+}
+
+func (n *nativeAgent) codexToolsEndpoint() string {
+	if n.codexToolsURL != "" {
+		return n.codexToolsURL
+	}
+	return n.tools.url
 }
