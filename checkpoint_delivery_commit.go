@@ -27,6 +27,9 @@ func (h *Collaboration) checkpointRetireRoutingLocked(s *Collaboration, plan *wo
 	if err := s.checkpointPipelineEpochsLocked(plan); err != nil {
 		return err
 	}
+	if err := h.checkpointOwnershipPlanLocked(s, plan, installs); err != nil {
+		return err
+	}
 	retired := map[*assignedAssignment]bool{}
 	for _, change := range plan.changes {
 		if change.input.Kind != "continue" {

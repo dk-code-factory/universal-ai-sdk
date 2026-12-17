@@ -154,6 +154,9 @@ func checkpointTerminalCompatible(before, after checkpointStateRecord) bool {
 	if before.Kind != after.Kind || !checkpointRecordVariantValid(before) || !checkpointRecordVariantValid(after) {
 		return false
 	}
+	if !checkpointOwnershipCompatible(before, after) {
+		return false
+	}
 	// Participant and supervisor lease revisions have independent namespaces.
 	// Only an explicit retired-to-current boundary can establish a new role.
 	if a, b := before.Participant, after.Participant; a != nil && b != nil && a.Role != b.Role && !(a.Retired && b.Current) {
@@ -281,6 +284,10 @@ func (j *checkpointJournal) stage(id string, record checkpointJournalRecord) (*c
 	reservation, exists := j.reservations[id]
 	before, options, rows, terminalHistory, history := j.snapshot.Position, j.snapshot.Options, j.rows, j.terminalHistory, j.history
 	previous, historyBytes := j.snapshot.Records, j.snapshot.Used.Bytes
+	validationAvailable := options.MaxValidationBytes - j.snapshot.ValidationUsed - j.snapshot.ValidationReserved - j.transientValidation
+	if record.Terminal {
+		validationAvailable += reservation.TerminalValidation
+	}
 	j.mu.Unlock()
 	if !exists || reservation.Normal.Entries+reservation.Terminal.Entries == 0 || record.Before != before {
 		return nil, checkpointFailure(errCheckpointConflict, "journal_stage", nil)
@@ -324,6 +331,9 @@ func (j *checkpointJournal) stage(id string, record checkpointJournalRecord) (*c
 	if err != nil {
 		return nil, err
 	}
+	if !checkpointOwnershipGraph(record, previous) {
+		return nil, checkpointFailure(errCheckpointInvalid, "ownership_native_identity", nil)
+	}
 	if !checkpointSupervisorGraph(record.Supervisor, x) {
 		return nil, checkpointFailure(errCheckpointInvalid, "supervisor_identity", nil)
 	}
@@ -352,7 +362,11 @@ func (j *checkpointJournal) stage(id string, record checkpointJournalRecord) (*c
 	if !checkpointJournalHistoryFits(result, terminalHistory, options.MaxRecordHistory) {
 		return nil, checkpointFailure(errCheckpointLimit, "journal_terminal_history", nil)
 	}
-	if err := checkpointValidateRecordCutHistory(result, options.Content, l, history); err != nil {
+	prefix := checkpointNeedsPrefix(record, rows)
+	if prefix && historyBytes > validationAvailable {
+		return nil, checkpointFailure(errCheckpointLimit, "journal_validation_bytes", nil)
+	}
+	if err := checkpointValidateRecordCutHistory(result, options.Content, l, history, previous...); err != nil {
 		return nil, err
 	}
 	raw, err := json.Marshal(record)
@@ -401,7 +415,7 @@ func (j *checkpointJournal) stage(id string, record checkpointJournalRecord) (*c
 		cost.Physical++
 	}
 	validation := cost.Bytes + x.validationBytes
-	if record.Native != nil || record.Callback != nil || record.Coordinator != nil || record.StatusPolicy != nil || record.PeerDecision != nil || record.DeliveryEvent != nil || record.Supervisor != nil {
+	if prefix {
 		validation += historyBytes
 	}
 	for _, row := range result {
@@ -409,7 +423,7 @@ func (j *checkpointJournal) stage(id string, record checkpointJournalRecord) (*c
 		validation += size // Each cut has already passed MaxBytes.
 	}
 	for _, c := range record.Changes {
-		if c.After.Physical != nil {
+		if c.After.Physical != nil || c.After.Effect != nil && c.After.Effect.OwnershipRevision != 0 {
 			cost.Physical++
 		}
 	}

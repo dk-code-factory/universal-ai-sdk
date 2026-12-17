@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"reflect"
+	"slices"
 )
 
 // Storage lineage is descriptive data. Decoding it cannot restore authorities,
@@ -211,7 +212,7 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 		if !checkpointOptionalLabel(r.CapabilityDecisionID) || !checkpointRecordLabel(r.ID) || !checkpointRecordLabel(r.TransactionID) || !checkpointRecordLabel(r.ReservationID) || !checkpointRecordLabel(r.Owner) || !checkpointRecordLabel(r.Kind) || !checkpointOptionalLabel(r.RequestID) || !checkpointOptionalLabel(r.RootID) || !checkpointOptionalLabel(r.ParentID) || !r.Error.valid() || !checkpointOneOf(r.Disposition, "applied", "rejected", "stale", "conflict", "observed") || ids[r.ID] || transactions[r.TransactionID] || finished[r.ReservationID] || r.Mutation == "audit" && len(r.Changes) != 0 {
 			return checkpointFailure(errCheckpointInvalid, "document_journal_record", nil)
 		}
-		if r.Native != nil || r.Callback != nil || r.Coordinator != nil || r.StatusPolicy != nil || r.PeerDecision != nil || r.DeliveryEvent != nil || r.Supervisor != nil {
+		if checkpointNeedsPrefix(r, rows) {
 			if err := charge(historyBytes); err != nil {
 				return err
 			}
@@ -386,6 +387,9 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 		if err != nil {
 			return err
 		}
+		if !checkpointOwnershipGraph(r, d.Journal.Records[:recordIndex]) {
+			return checkpointFailure(errCheckpointInvalid, "ownership_native_identity", nil)
+		}
 		if !checkpointStatusGraph(r.StatusPolicy, result, d.Journal.Records[:recordIndex]) {
 			return checkpointFailure(errCheckpointInvalid, "status_identity", nil)
 		}
@@ -403,7 +407,7 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 		if err := charge(resultBytes); err != nil {
 			return err
 		}
-		if err := checkpointValidateRecordCutHistory(result, content, cutLimits, history); err != nil {
+		if err := checkpointValidateRecordCutHistory(result, content, cutLimits, history, d.Journal.Records[:recordIndex]...); err != nil {
 			return err
 		}
 		for _, c := range r.Changes {
@@ -421,7 +425,7 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 			if !r.Terminal && c.After.Version >= options.MaxRecordHistory {
 				return checkpointFailure(errCheckpointLimit, "document_terminal_history", nil)
 			}
-			if c.After.Physical != nil {
+			if c.After.Physical != nil || c.After.Effect != nil && c.After.Effect.OwnershipRevision != 0 {
 				cost.Physical++
 			}
 		}
@@ -450,6 +454,7 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 	var reserved checkpointJournalBudget
 	var validationReserved, finalHeld uint64
 	seen := map[string]bool{}
+	ownershipHistory := slices.ContainsFunc(d.Records, checkpointOwnsTaskHistory)
 	for i, r := range d.Journal.Reservations {
 		if kind := peerReservations[r.ID]; kind != "" && kind != r.Kind || kind == "" && checkpointOneOf(r.Kind, "peer_decision", "delivery") && r.Consumed.Entries > 0 {
 			return checkpointFailure(errCheckpointInvalid, "document_delivery_reservation", nil)
@@ -474,7 +479,7 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 			if !r.Accepted || normalTerminal != (checkpointJournalBudget{}) || r.TerminalValidation != 0 {
 				return checkpointFailure(errCheckpointInvalid, "document_terminal_reservation", nil)
 			}
-		} else if r.Terminal.Entries == 0 || r.Terminal.Bytes == 0 || r.TerminalValidation != checkpointTerminalValidation(r.Kind, options) {
+		} else if r.Terminal.Entries == 0 || r.Terminal.Bytes == 0 || (r.TerminalValidation != checkpointTerminalValidation(r.Kind, options) && (ownershipHistory || r.TerminalValidation != checkpointLegacyTerminalValidation(r.Kind, options))) {
 			return checkpointFailure(errCheckpointInvalid, "document_protected_terminal", nil)
 		}
 		if r.TerminalValidation > options.MaxValidationBytes-validationReserved {

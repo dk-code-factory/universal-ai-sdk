@@ -28,9 +28,6 @@ func (h *Collaboration) checkpointPipelineAssignment(w *collaborationWork, a *as
 func (h *Collaboration) checkpointPipelineEpochsLocked(plan *workEffectsPlan) error {
 	seen := map[*collaborationWork]bool{}
 	for _, change := range plan.changes {
-		if change.work.pipeline == nil {
-			continue
-		}
 		rows := []checkpointStateRecord{}
 		if !seen[change.work] {
 			owner := h.checkpointOwners.works[change.work]
@@ -67,6 +64,28 @@ func (h *Collaboration) checkpointPipelineEpochsLocked(plan *workEffectsPlan) er
 		if err = h.checkpointCommitLocked(id, "pipeline_epoch", true, true, rows...); err != nil {
 			return err
 		}
+	}
+	for _, change := range plan.reconciliations {
+		w := change.fence.work
+		if seen[w] {
+			continue
+		}
+		seen[w] = true
+		owner := h.checkpointOwners.works[w]
+		if owner.row.Work == nil {
+			continue
+		}
+		work := *owner.row.Work
+		work.OwnerRevision = workOwnershipVersion(w) + 1
+		owner.row.Work = &work
+		id, err := h.checkpointReserve("ownership_revision", 1, 1, 1)
+		if err != nil {
+			return err
+		}
+		if err = h.checkpointCommitLocked(id, "ownership_revision", true, true, owner.row); err != nil {
+			return err
+		}
+		h.checkpointOwners.works[w] = owner
 	}
 	return nil
 }

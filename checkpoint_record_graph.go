@@ -426,12 +426,48 @@ func checkpointValidateRecordCut(rows []checkpointStateRecord, content checkpoin
 }
 
 // History contains only detached rows validated at their prior admission cuts.
-func checkpointValidateRecordCutHistory(rows []checkpointStateRecord, content checkpointContentConfiguration, limits checkpointReadLimits, history map[checkpointReference]checkpointStateRecord) error {
+func checkpointValidateRecordCutHistory(rows []checkpointStateRecord, content checkpointContentConfiguration, limits checkpointReadLimits, history map[checkpointReference]checkpointStateRecord, nativePrefix ...checkpointJournalRecord) error {
 	x, err := checkpointBuildIdentityIndex(rows, content, limits)
 	if err != nil {
 		return err
 	}
 	x.history = history
+	// Historical task bindings are needed only by the new ownership evidence.
+	// Charge each map entry before retaining it; baseline cuts keep their limits.
+	if slices.ContainsFunc(rows, checkpointOwnsTaskHistory) {
+		limits, _ = limits.normalized() // The same limits already passed index admission.
+		addTask := func(task string, binding checkpointTaskBinding) error {
+			old, known := x.tasks[task]
+			if known && old != binding {
+				return checkpointFailure(errCheckpointInvalid, "graph_task_identity", nil)
+			}
+			if !known {
+				cost := uint64(256 + len(task) + len(binding.Work) + len(binding.Participant) + len(binding.AgentID) + len(binding.AssignmentID))
+				if uint64(len(x.tasks)) >= limits.MaxRecords || cost > limits.MaxValidationBytes-x.validationBytes {
+					return checkpointFailure(errCheckpointLimit, "graph_history_tasks", nil)
+				}
+				x.validationBytes += cost
+				x.tasks[task] = binding
+			}
+			return nil
+		}
+		for _, prior := range history {
+			if a := prior.Assignment; a != nil && a.TaskID != "" {
+				if err := addTask(a.TaskID, checkpointTaskBinding{a.WorkID, checkpointRecipient{a.Participant, a.AgentID, a.AssignmentID, a.Epoch}}); err != nil {
+					return err
+				}
+			}
+		}
+		// Only validated native acceptance, never a fence or dispatch permit,
+		// certifies intermediate tasks that have no assignment-row projection.
+		for _, record := range nativePrefix {
+			if n := record.Native; n != nil && n.Phase == "accepted" && n.Physical.Accepted && n.Physical.TaskID != "" {
+				if err := addTask(n.Physical.TaskID, checkpointNativeBinding(n.Physical)); err != nil {
+					return err
+				}
+			}
+		}
+	}
 	for _, r := range x.records {
 		old, known := history[checkpointReference{r.Kind, r.ID, r.Version}]
 		x.historical = known && reflect.DeepEqual(old, r)
@@ -483,4 +519,11 @@ func checkpointValidateRecordCutHistory(rows []checkpointStateRecord, content ch
 func checkpointGraphRecordBytes(r checkpointStateRecord) (uint64, error) {
 	b, err := json.Marshal(r)
 	return uint64(len(b)), err
+}
+
+func checkpointOwnsTaskHistory(row checkpointStateRecord) bool {
+	return row.Effect != nil && row.Effect.OwnershipRevision != 0 || row.Fence != nil && row.Fence.OwnershipRevision != 0
+}
+func checkpointNeedsPrefix(r checkpointJournalRecord, rows []checkpointStateRecord) bool {
+	return r.Native != nil || r.Callback != nil || r.Coordinator != nil || r.StatusPolicy != nil || r.PeerDecision != nil || r.DeliveryEvent != nil || r.Supervisor != nil || r.Kind == "wrapped_effect" || r.Kind == "ownership_fence" || slices.ContainsFunc(rows, checkpointOwnsTaskHistory)
 }
