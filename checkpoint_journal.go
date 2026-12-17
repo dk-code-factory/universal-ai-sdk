@@ -301,6 +301,9 @@ func (j *checkpointJournal) stage(id string, record checkpointJournalRecord) (*c
 	if !checkpointOptionalLabel(record.CapabilityDecisionID) || !checkpointRecordLabel(record.ID) || !checkpointRecordLabel(record.TransactionID) || !checkpointRecordLabel(record.Owner) || !checkpointRecordLabel(record.Kind) || !checkpointOptionalLabel(record.RequestID) || !checkpointOptionalLabel(record.RootID) || !checkpointOptionalLabel(record.ParentID) || !record.Error.valid() || !checkpointOneOf(record.Disposition, "applied", "rejected", "stale", "conflict", "observed") || record.Mutation == "audit" && len(record.Changes) != 0 {
 		return nil, checkpointFailure(errCheckpointInvalid, "journal_record", nil)
 	}
+	if err := checkpointValidateReplacementPreparation(record, previous, options.Content, checkpointReadLimits{MaxRecords: options.MaxHistory}, options.MaxRecordHistory); err != nil {
+		return nil, err
+	}
 	if err := checkpointValidateSupervisor(record, previous, options.MaxRecordHistory); err != nil {
 		return nil, err
 	}
@@ -330,6 +333,9 @@ func (j *checkpointJournal) stage(id string, record checkpointJournalRecord) (*c
 	x, err := checkpointBuildIdentityIndex(rows, options.Content, l)
 	if err != nil {
 		return nil, err
+	}
+	if !checkpointReplacementPreparationGraph(record.ReplacementPreparation, x) {
+		return nil, checkpointFailure(errCheckpointInvalid, "replacement_identity", nil)
 	}
 	if !checkpointOwnershipGraph(record, previous) {
 		return nil, checkpointFailure(errCheckpointInvalid, "ownership_native_identity", nil)
@@ -374,6 +380,15 @@ func (j *checkpointJournal) stage(id string, record checkpointJournalRecord) (*c
 		return nil, checkpointFailure(errCheckpointLimit, "journal_record_bytes", nil)
 	}
 	cost := checkpointJournalBudget{Entries: 1, Bytes: uint64(len(raw)), History: uint64(len(record.Changes))}
+	if (record.ReplacementPreparation != nil) != checkpointOneOf(reservation.Kind, "replacement_request", "replacement_factory", "replacement_validator") || record.ReplacementPreparation != nil && record.Kind != reservation.Kind {
+		return nil, checkpointFailure(errCheckpointInvalid, "replacement_reservation", nil)
+	}
+	if record.ReplacementPreparation != nil {
+		cost.History++
+		if reservation.Kind != "replacement_request" {
+			cost.Physical++
+		}
+	}
 	if (record.Supervisor != nil) != (reservation.Kind == "supervisor") {
 		return nil, checkpointFailure(errCheckpointInvalid, "supervisor_reservation", nil)
 	}

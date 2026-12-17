@@ -139,7 +139,10 @@ func TestReplacementApprovalAndFactoryOwnership(t *testing.T) {
 			}
 			if mode == "reject" {
 				q := collabReceive(t, f.h.CoordinatorRequests())
-				f.h.coordinatorDecision(CoordinatorDecision{ID: "deny", RequestID: q.ID, ProposalID: req.ID, Kind: "reject", Revision: q.Revision})
+				f.h.coordinatorDecision(CoordinatorDecision{ID: "deny\x00", RequestID: q.ID, ProposalID: req.ID, Kind: "reject", Revision: q.Revision})
+				if !coordinatorResultFor(t, f.h, "deny\x00").Applied {
+					t.Fatal("unjournaled decision compatibility changed")
+				}
 			} else {
 				replacementApprove(t, f.h, rec)
 			}

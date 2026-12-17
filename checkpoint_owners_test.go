@@ -393,7 +393,9 @@ func TestCheckpointOwnerRebindRetainsOriginalRecipients(t *testing.T) {
 	h, _, a := ownerJournalFixture(t, CollaborationOptions{Control: control, WorkOwnership: &WorkOwnershipOptions{}, AssignedWork: &AssignedWorkOptions{Work: input, Proposals: proposals, StatusPolicy: acceptWorkPolicy}}, &CheckpointJournalOptions{}, backendFunc(func(context.Context, Request, func(Event)) (Response, error) { return Response{}, nil }))
 	input <- AssignedWork{ID: "original", Goal: "goal", Assignments: []WorkAssignment{{Participant: "p", Responsibility: "worker"}}}
 	journalFailIf(t, !collabReceive(t, h.AssignedAdmissions()).Admitted, "original admission rejected")
-	collabEventually(t, func() bool { return h.Snapshot().AssignedWork[0].Assignments[0].TaskID != "" })
+	// Native return advances the exact proposal revision. Wait for that original
+	// return before testing recipient identity across a later alias rebind.
+	collabEventually(t, func() bool { return h.Snapshot().AssignedWork[0].Assignments[0].Outcome != nil })
 	proposals <- WorkStatusProposal{WorkID: "original", Revision: h.Snapshot().AssignedWork[0].Revision, Key: "complete", Kind: "completion", Content: "done"}
 	collabReceive(t, h.AssignedOutcomes())
 	collabEventually(t, func() bool { return h.Snapshot().AssignedWork[0].Settled })

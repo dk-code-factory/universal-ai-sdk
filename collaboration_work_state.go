@@ -625,6 +625,7 @@ func (h *Collaboration) executeAssignment(w *collaborationWork, a *assignedAssig
 	// before taking collaboration/controller locks, retaining the raw evidence.
 	participantErr := classifyParticipantError(err)
 	h.mu.Lock()
+	h.checkpointAssignmentReturnLocked(w, a)
 	a.row.participantErr = participantErr
 	if result.TaskID != "" {
 		a.row.TaskID = result.TaskID
