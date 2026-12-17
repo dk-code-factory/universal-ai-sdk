@@ -165,7 +165,7 @@ func TestCheckpointOwnershipHeldEffectAndHostDisposition(t *testing.T) {
 					epochs[row.Assignment.Epoch] = row.Assignment.Retired
 				}
 			}
-			if !epochs[1] || epochs[2] {
+			if current, ok := epochs[2]; !epochs[1] || !ok || current {
 				t.Fatal(epochs)
 			}
 			w := findOwnershipWork(t, f.h, "effect")
