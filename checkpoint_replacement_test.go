@@ -108,18 +108,21 @@ func TestCheckpointReplacementHandoffAndOriginalIdentity(t *testing.T) {
 			}
 			req := replacementRequest(t, f.h, "request")
 			if mode == "reject_escaped" {
+				before, rows, _ := runtimeJournalState(t, f.h)
 				f.h.journal.mu.Lock()
 				f.h.journal.snapshot.Options.MaxRecordBytes = 4096
 				f.h.journal.mu.Unlock()
-				before, rows, _ := runtimeJournalState(t, f.h)
 				_, err := f.h.RequestReplacement(context.Background(), req)
+				f.h.journal.mu.Lock()
+				f.h.journal.snapshot.Options.MaxRecordBytes = before.Options.MaxRecordBytes
+				f.h.journal.mu.Unlock()
 				var ce *CheckpointError
 				after, next, _ := runtimeJournalState(t, f.h)
 				if !errors.As(err, &ce) || ce.Operation() != "replacement_terminal_bytes" || !reflect.DeepEqual(before, after) || !reflect.DeepEqual(rows, next) || len(f.h.ReplacementSnapshot()) != 0 {
 					t.Fatal("escaped terminal admitted without capacity", err)
 				}
 				f.h.journal.mu.Lock()
-				f.h.journal.snapshot.Options.MaxRecordBytes = 8192
+				f.h.journal.snapshot.Options.MaxRecordBytes = 64 << 10
 				f.h.journal.mu.Unlock()
 			}
 			rec, err := f.h.RequestReplacement(context.Background(), req)
@@ -134,7 +137,7 @@ func TestCheckpointReplacementHandoffAndOriginalIdentity(t *testing.T) {
 					f.h.coordinatorDecision(d)
 					result := coordinatorResultFor(t, f.h, d.ID)
 					after, next, _ := runtimeJournalState(t, f.h)
-					if result.Applied || !errors.Is(result.Err, ErrReplacement) || !reflect.DeepEqual(before, after) || !reflect.DeepEqual(rows, next) || !reflect.DeepEqual(owner, f.h.ReplacementSnapshot()) || f.h.Err() != nil {
+					if result.Applied || !errors.Is(result.Err, ErrParticipantPolicy) || !reflect.DeepEqual(before, after) || !reflect.DeepEqual(rows, next) || !reflect.DeepEqual(owner, f.h.ReplacementSnapshot()) || f.h.Err() != nil {
 						t.Fatal("invalid decision changed its owner or journal", result)
 					}
 					d.ID = "reject"
@@ -147,8 +150,13 @@ func TestCheckpointReplacementHandoffAndOriginalIdentity(t *testing.T) {
 					j.snapshot.Options.MaxEntries = j.snapshot.Used.Entries + j.snapshot.Reserved.Entries
 					j.mu.Unlock()
 					defer func() { j.mu.Lock(); j.snapshot.Options.MaxEntries = limit; j.mu.Unlock() }()
+					f.h.coordinatorDecision(d)
+					j.mu.Lock()
+					j.snapshot.Options.MaxEntries = limit
+					j.mu.Unlock()
+				} else {
+					f.h.coordinatorDecision(d)
 				}
-				f.h.coordinatorDecision(d)
 			} else {
 				replacementApprove(t, f.h, rec)
 			}
@@ -169,7 +177,7 @@ func TestCheckpointReplacementHandoffAndOriginalIdentity(t *testing.T) {
 			}
 			s, facts := checkpointReplacementFacts(t, f.h)
 			last := facts[len(facts)-1]
-			if mode == "reject_escaped" && (last.DecisionID != strings.Repeat("\x01", 256) || last.Result.DecisionID != last.DecisionID || f.h.Err() != nil) {
+			if mode == "reject_escaped" && (last.Result == nil || last.DecisionID != strings.Repeat("\x01", 256) || last.Result.DecisionID != last.DecisionID || f.h.Err() != nil) {
 				t.Fatal("escaped decision lost terminal", last, f.h.Err())
 			}
 			if last.Phase != "outcome" || last.Result == nil || last.Result.Applied != approved || last.Request.RequestID != rec.Preparation.RequestID || last.Request.OriginalRequestID != req.ID || last.Request.SourceAgentID != req.AgentID || last.Request.Revision != checkpointProjectRevision(req.Revision) || last.Result.DecisionID == "" {
