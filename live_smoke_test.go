@@ -26,10 +26,14 @@ func testLiveSmoke(t *testing.T, p Provider) {
 		t.Skip("requires explicit live provider opt-in and prepared credentials")
 	}
 	directory := os.Getenv("UNIVERSAL_LIVE_DIR")
-	if directory == "" {
+	endpoint := os.Getenv("UNIVERSAL_LIVE_CODEX_ENDPOINT")
+	if directory == "" && (p != Codex || endpoint == "") {
 		t.Fatal("UNIVERSAL_LIVE_DIR is required")
 	}
 	runtime := &SDKRuntime{Directory: directory}
+	if p == Codex {
+		runtime.CodexServer = CodexServer{Endpoint: endpoint, BearerToken: os.Getenv("UNIVERSAL_LIVE_CODEX_TOKEN")}
+	}
 	var calls atomic.Int32
 	sentinel := "probe-" + newID()
 	config := AgentConfig{Provider: p, Directory: t.TempDir(), Billing: Subscription,

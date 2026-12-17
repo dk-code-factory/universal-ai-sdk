@@ -2,9 +2,94 @@
 
 `AgentConfig.StreamOutput` enables `item/agentMessage/delta` and completed agent-message snapshots, preserving item identity behind host-generated message IDs. Item lifecycle metadata and MCP progress become `native.progress`; free-form MCP messages, inputs and outputs are excluded. The reviewed delta/progress schemas are checked in alongside the existing app-server schemas. Completed message snapshots replace streamed blocks, and the completed turn still selects the authoritative final answer.
 
-The Go adapter controls unmodified **codex-cli 0.172.0**, using the app-server's bidirectional JSON-RPC stdio protocol. [Official app-server documentation](https://learn.chatgpt.com/docs/app-server) describes initialization, threads, turns, approvals and authentication. Reviewed generated schemas are under `contracts/codex/0.172.0/`; the manifest pins official Linux release artifacts.
+The Go adapter controls unmodified **codex-cli 0.172.0**, using the app-server's bidirectional JSON-RPC WebSocket protocol. [Official app-server documentation](https://learn.chatgpt.com/docs/app-server) describes initialization, threads, turns, approvals and authentication. Reviewed generated schemas are under `contracts/codex/0.172.0/`; the manifest pins official Linux release artifacts.
 
 Installation includes the matching official `codex-code-mode-host` companion next to `codex`. Both archives are pinned by checksum and promoted together; startup verifies both executables before accepting work. The companion has no version command, so its version is bound through the pinned release artifact and verified receipt.
+
+The transport remains **experimental and unsupported upstream**. Changing the
+connection does not make Codex stable. The binding stays at 0.172.0: its exact
+binary supports `--listen ws://127.0.0.1:0`, capability-token authentication and
+one JSON-RPC object per WebSocket text message. The SDK checks the server's
+`initialize.userAgent` version before account or thread operations. Reviewed
+transport evidence is in [the pinned contract](../contracts/codex/0.172.0/websocket-contract.json).
+
+By default, each agent starts a private server with an OS-selected loopback
+port, a fresh transport token and the runtime's private `CODEX_HOME`. The SDK
+reads only the validated listener address from the startup banner, completes an
+authenticated WebSocket upgrade within the startup deadline, then initializes
+the protocol. Process stdout is discarded. The SDK closes its connection and
+terminates its own process group on close, failed startup or hard cancellation.
+No Codex path falls back to stdio.
+
+To connect to a server you manage:
+
+```go
+runtime := &agents.SDKRuntime{
+    CodexServer: agents.CodexServer{
+        Endpoint: "ws://127.0.0.1:4500",
+        BearerToken: os.Getenv("CODEX_SERVER_TOKEN"),
+    },
+}
+```
+
+Start that server separately with the pinned binary and a private state directory:
+
+```sh
+CODEX_HOME=/path/to/private/codex-state codex app-server \
+  --listen ws://127.0.0.1:4500 \
+  --ws-auth capability-token --ws-token-file /path/to/private/transport-token
+```
+
+The token authenticates the network connection; it is separate from native model
+credentials. For a borrowed server, `SDKRuntime.Directory`, local installation
+and local model credentials are unnecessary. Authenticate it separately and
+select matching `AgentConfig.Billing`: the SDK reads the existing account
+without requesting credential refresh, uploading API keys, logging in or out.
+`Login` only checks a borrowed server's existing subscription account. The caller
+owns server upgrades, state, authentication renewal and shutdown. Closing an
+agent closes that agent's connection; it never sends a server shutdown, archives
+other threads or kills the borrowed process. A disconnect can leave server-side
+work running: inspect it and settle it through the caller's own controls before
+starting replacement work.
+
+Plain `ws` is accepted only for literal loopback IP addresses. Other hosts require
+`wss` and an explicit bearer token, with certificate verification through the
+system trust store. Terminate TLS in a trusted proxy; the pinned server itself
+listens on `ws`. URLs cannot carry user info, query credentials or fragments.
+Do not expose an unauthenticated listener. Neither endpoint URLs, tokens nor
+provider diagnostics are included in SDK connection errors. Proxy environment
+variables are not used for this connection.
+
+For remote servers, native paths (working directory, skills, private state and
+file/image inputs) belong to the server filesystem. Arrange shared paths where
+needed. Go tools still use an authenticated loopback HTTP MCP endpoint on the Go
+host: the native server must be able to reach that endpoint, for example in the
+same host network namespace or through caller-managed forwarding. Set
+`CodexServer.ForwardTools` to create that forwarding before thread initialization.
+The hook receives the local MCP URL and returns its URL as seen by the native
+server, an optional cleanup function, and an error. The SDK retains MCP bearer
+authentication and closes forwarding on failed startup or agent close. Forwarded
+URLs require HTTPS or literal loopback HTTP (for reverse tunnels). The caller
+owns the trusted proxy/tunnel; hook errors are redacted. A WebSocket proxy alone
+does not forward tool HTTP traffic or local files.
+
+A connection failure or uncertain submission fails the conversation explicitly.
+There is no reconnect or prompt replay, including overloaded RPCs. Only the
+initial dial to a newly started SDK-owned listener can retry before protocol
+initialization. Received partial text and accounting retain their existing
+semantics. Graceful interruption still requires the exact turn's terminal
+settlement before reuse; merely closing a borrowed connection proves no server-side
+settlement. Queuing, concurrency, child observation and scoped streaming continue
+through the existing per-agent router.
+
+The deterministic provider fixtures run over real WebSockets. The opt-in
+`TestOfficialNativeInitializers/codex` checks startup and new-thread creation
+without model work. `TestLiveSmokeCodex` remains explicitly gated by
+`UNIVERSAL_LIVE_CODEX=1` and `UNIVERSAL_LIVE_DIR`; it now exercises the owned
+WebSocket path, Go MCP calls, follow-up identity and accounting. Set
+`UNIVERSAL_LIVE_CODEX_ENDPOINT` and `UNIVERSAL_LIVE_CODEX_TOKEN` to exercise a
+caller-managed subscription server instead (the local runtime directory is then
+optional).
 
 Each Go agent owns one app-server connection and one new thread. `Instructions` maps to `developerInstructions`, preserving native system instructions and tools. Go tools use a private authenticated HTTP MCP server configured on the thread. Explicitly registered Go tools are authorized on this private MCP server and restricted to its registered catalog, matching Claude’s allowed-tools behavior. Native shell/file authorization still uses the configured approval policy and `OnApproval`. Native skills/plugins, subagents and compaction remain native. Follow-ups reuse the same thread. Hard cancellation, thread loss and uncertain interruption fail subsequent messages until the workflow explicitly starts another agent. Explicit [graceful interruption](interruption.md) uses the pinned `turn/interrupt` request and exact `turn/completed` evidence; only confirmed settlement plus the original Run return permits reuse.
 
@@ -31,7 +116,7 @@ A question with no options accepts `Text` and can fall back to `OnInput` when it
 
 `thread/tokenUsage/updated.tokenUsage.total` provides the cumulative baseline. Per-message token deltas include every reported model call; `last` is not used. Cached input is disjoint from uncached input, and output already includes reasoning. Unreported model routing or tool costs remain outside the estimate.
 
-Private `CODEX_HOME` retains native credentials; app-server itself performs refresh. Login checks `account/read` with native refresh enabled before work, and `LoginHeadless` delegates `codex login --device-auth`. Explicit API billing uses environment-provided `CODEX_API_KEY`/`OPENAI_API_KEY` through native account login in separate API state. Subscription/API conflicts fail. The app-server has no auto-upgrade operation in this execution path; binaries remain pinned. See [official authentication guidance](https://learn.chatgpt.com/docs/auth).
+For SDK-owned servers, private `CODEX_HOME` retains native credentials; app-server itself performs refresh. Login checks `account/read` with native refresh enabled before work, and `LoginHeadless` delegates `codex login --device-auth`. Explicit API billing uses environment-provided `CODEX_API_KEY`/`OPENAI_API_KEY` through native account login in separate API state. Subscription/API conflicts fail. The app-server has no auto-upgrade operation in this execution path; binaries remain pinned. See [official authentication guidance](https://learn.chatgpt.com/docs/auth).
 
 Subscription support is for users running their own workflow binaries with their own accounts. App-server authentication is not permitted for commercial or hosted services; those need the applicable supported authentication arrangement. Consult [the current auth endpoint conditions](https://learn.chatgpt.com/docs/app-server#auth-endpoints).
 

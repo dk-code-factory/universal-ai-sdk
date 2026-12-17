@@ -5,8 +5,8 @@
       "version": "0.172.0",
       "executable": "codex",
       "versionOutput": "codex-cli 0.172.0",
-      "protocol": "app-server JSON-RPC NDJSON",
-      "provenance": "codex app-server generate-json-schema from official rust-v0.172.0 binary",
+      "protocol": "app-server JSON-RPC WebSocket (experimental, unsupported upstream)",
+      "provenance": "codex app-server generate-json-schema and authenticated WebSocket initialization from official rust-v0.172.0 binary",
       "documentation": "https://learn.chatgpt.com/docs/app-server",
       "releaseMetadata": "https://api.github.com/repos/openai/codex/releases/tags/rust-v0.172.0",
       "capabilities": [

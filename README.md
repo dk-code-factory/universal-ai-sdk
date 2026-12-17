@@ -81,6 +81,15 @@ Login defaults to native subscription sign-in for Codex, Claude and Antigravity,
 
 Set `AgentConfig.Billing` explicitly when choosing API billing and provide credentials through `SDKRuntime.Env` or the inherited environment. Codex, Claude and Antigravity default to subscription access. Conflicting subscription/API settings fail before work; API state is kept separately. The library never silently switches to API billing. Provider applications manage credential storage and renewal; cached authentication can still expire. See [authentication and compatibility](sdks/compatibility.md).
 
+Codex uses the pinned app-server over WebSockets. It starts an authenticated
+private loopback server per agent by default. Set
+`SDKRuntime.CodexServer = agents.CodexServer{Endpoint: "ws://127.0.0.1:4500", BearerToken: token}`
+to connect to a caller-managed server. Its owner controls native authentication,
+private state and shutdown; remote endpoints require TLS and a bearer token.
+There is no stdio fallback or automatic prompt replay. Upstream still labels
+WebSocket transport experimental and unsupported. See [Codex connection and lifecycle](sdks/codex.md).
+
+
 ## Go tools and callbacks
 
 ```go

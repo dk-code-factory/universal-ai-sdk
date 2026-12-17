@@ -22,12 +22,15 @@ type SDKRuntime struct {
 	Directory     string
 	Env           []string
 	MaxEventBytes int
+	CodexServer   CodexServer
 	mu            sync.Mutex
 	agents        map[string]*nativeAgent
 	initializing  map[string]*nativeStartup
 }
 
 type nativeAgent struct {
+	borrowedCodex       bool
+	codexToolsURL       string
 	config              AgentConfig
 	conn                *connection
 	tools               *toolEndpoint
@@ -205,16 +208,26 @@ func (r *SDKRuntime) startAgent(ctx context.Context, request Request, source str
 	if (billing == UnknownBilling || billing == "") && request.Agent.Provider != OpenCode {
 		billing = Subscription
 	}
-	env, err := r.environment(request.Agent.Provider, billing)
-	if err != nil {
-		return err
+	borrowed := request.Agent.Provider == Codex && r.borrowedCodex()
+	var env []string
+	var executable string
+	if request.Agent.Provider == Codex {
+		if err := validateCodexServer(r.CodexServer); err != nil {
+			return err
+		}
 	}
-	if err := billingConflict(request.Agent.Provider, billing, env); err != nil {
-		return err
-	}
-	executable, err := r.executable(ctx, request.Agent.Provider, env)
-	if err != nil {
-		return err
+	if !borrowed {
+		env, err = r.environment(request.Agent.Provider, billing)
+		if err != nil {
+			return err
+		}
+		if err := billingConflict(request.Agent.Provider, billing, env); err != nil {
+			return err
+		}
+		executable, err = r.executable(ctx, request.Agent.Provider, env)
+		if err != nil {
+			return err
+		}
 	}
 	if request.Agent.Provider == Claude || (request.Agent.Provider == Antigravity && billing != API) {
 		if err := nativeAuthStatus(ctx, executable, request.Agent.Provider, env, billing); err != nil {
@@ -225,18 +238,24 @@ func (r *SDKRuntime) startAgent(ctx context.Context, request Request, source str
 	if err != nil {
 		return err
 	}
-	n := &nativeAgent{config: copyConfig(request.Agent), tools: endpoint, model: request.Agent.Model}
+	n := &nativeAgent{config: copyConfig(request.Agent), tools: endpoint, model: request.Agent.Model, borrowedCodex: borrowed}
+	defer func() {
+		if err != nil && n.cleanup != nil {
+			n.cleanup()
+		}
+	}()
+	if request.Agent.Provider == Codex {
+		if err := n.forwardCodexTools(ctx, r.CodexServer); err != nil {
+			endpoint.close()
+			return err
+		}
+	}
 	if request.Agent.Provider == OpenCode {
 		env, n.cleanup, err = prepareOpenCode(env, n.config)
 		if err != nil {
 			endpoint.close()
 			return err
 		}
-		defer func() {
-			if err != nil {
-				n.cleanup()
-			}
-		}()
 	}
 	n.capabilities.snapshot, _ = ReviewedCapabilities(request.Agent.Provider)
 	args := n.arguments(env)
@@ -245,7 +264,11 @@ func (r *SDKRuntime) startAgent(ctx context.Context, request Request, source str
 		n.conversation = id[:8] + "-" + id[8:12] + "-4" + id[13:16] + "-a" + id[17:20] + "-" + id[20:]
 		args = append(args, "--resume", source, "--fork-session", "--session-id", n.conversation)
 	}
-	n.conn, err = openConnection(executable, args, env, request.Agent.Directory, request.Agent.Provider != Claude, r.MaxEventBytes, n.callback, request.Agent.workspaceLease)
+	if request.Agent.Provider == Codex {
+		n.conn, err = r.openCodexConnection(startup, executable, env, request.Agent.Directory, n.callback, request.Agent.workspaceLease)
+	} else {
+		n.conn, err = openConnection(executable, args, env, request.Agent.Directory, request.Agent.Provider != Claude, r.MaxEventBytes, n.callback, request.Agent.workspaceLease)
+	}
 	if err != nil {
 		endpoint.close()
 		return err
@@ -573,6 +596,19 @@ func (r *SDKRuntime) Login(ctx context.Context, p Provider, options LoginOptions
 	if p == OpenCode {
 		billing = UnknownBilling
 	}
+	if p == Codex && r.borrowedCodex() {
+		probe, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		n := &nativeAgent{borrowedCodex: true, config: AgentConfig{Provider: Codex}}
+		n.conn, err = r.openCodexConnection(probe, "", nil, "", nil)
+		if err != nil {
+			return err
+		}
+		defer n.conn.close()
+		stop := context.AfterFunc(probe, n.conn.close)
+		defer stop()
+		return n.codexAccount(probe, nil, Subscription)
+	}
 	env, err := r.environment(p, billing)
 	if err != nil {
 		return err
@@ -592,12 +628,15 @@ func (r *SDKRuntime) Login(ctx context.Context, p Provider, options LoginOptions
 		}
 	} else {
 		n := &nativeAgent{config: AgentConfig{Provider: Codex}}
-		n.conn, err = openConnection(path, []string{"app-server"}, env, "", true, r.MaxEventBytes, nil)
+		probe, cancel := context.WithTimeout(ctx, 15*time.Second)
+		n.conn, err = r.openCodexConnection(probe, path, env, "", nil)
 		if err != nil {
+			cancel()
 			return err
 		}
-		probe, cancel := context.WithTimeout(ctx, 15*time.Second)
+		stop := context.AfterFunc(probe, n.conn.close)
 		err = n.codexAccount(probe, env, Subscription)
+		stop()
 		cancel()
 		n.conn.close()
 		if err == nil {
