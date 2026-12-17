@@ -296,8 +296,15 @@ func TestCheckpointLivenessLegacyCloseAndAdmissionRollback(t *testing.T) {
 func TestCheckpointLivenessProtectedReturnAndHandlerReferences(t *testing.T) {
 	entered, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
+	var f *assignedFixture
+	guarded := make(chan error, 1)
 	f, clock := checkpointTimerFixture(t, true, func(o *collaborationOptions) {
 		o.WorkLiveness.Handler = func(context.Context, WorkEscalation) error {
+			err := checkpointCallbackReenter(f.h, time.Second)
+			guarded <- err
+			if err != nil {
+				return err
+			}
 			close(entered)
 			<-release
 			return errors.New("private handler")
@@ -309,6 +316,7 @@ func TestCheckpointLivenessProtectedReturnAndHandlerReferences(t *testing.T) {
 	livenessTick(f.h, clock, 100*time.Millisecond)
 	ping := collabReceive(t, f.sessions)
 	livenessTick(f.h, clock, 50*time.Millisecond)
+	journalError(t, collabReceive(t, guarded), nil)
 	collabDone(t, entered)
 	first := checkpointTimerRows(t, f.h)[0]
 	if first.EscalationsIssued != 1 || len(first.Handlers) != 1 || first.Handlers[0].Generation != 1 {
