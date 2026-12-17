@@ -30,7 +30,7 @@ func TestCheckpointReplacementCommitOriginalPhysicalOwners(t *testing.T) {
 				close(entered)
 				<-release
 				return "unresolved", errors.New("private effect error")
-			})
+			}, CheckpointJournalOptions{})
 			t.Cleanup(func() { once.Do(func() { close(release) }) })
 			candidate := replacementCandidate(t, f, "a", true)
 			journalError(t, f.h.EnableReplacements(ReplacementOptions{Factory: func(context.Context, ReplacementPreparation) (*Agent, error) { return candidate, nil }, Validate: func(context.Context, ReplacementCandidate) error { return nil }}), nil)
@@ -130,7 +130,7 @@ func TestCheckpointReplacementCommitOriginalPhysicalOwners(t *testing.T) {
 func TestCheckpointReplacementCommitMembershipCASAndExternalDrain(t *testing.T) {
 	for _, action := range []string{"membership", "assignment", "external_close"} {
 		t.Run(action, func(t *testing.T) {
-			f := checkpointEffectFixture(t, func(context.Context) (string, error) { return "", nil })
+			f := checkpointEffectFixture(t, func(context.Context) (string, error) { return "", nil }, CheckpointJournalOptions{})
 			candidate := replacementCandidate(t, f, "a", true)
 			entered, release := make(chan struct{}), make(chan struct{})
 			var once sync.Once
@@ -394,7 +394,7 @@ func TestCheckpointReplacementCommitAllLiveAtomicRows(t *testing.T) {
 }
 
 func TestCheckpointReplacementCommitSynchronousRetirement(t *testing.T) {
-	f := checkpointEffectFixture(t, func(context.Context) (string, error) { return "", nil })
+	f := checkpointEffectFixture(t, func(context.Context) (string, error) { return "", nil }, CheckpointJournalOptions{})
 	candidate := replacementCandidate(t, f, "a", true)
 	journalError(t, f.h.EnableReplacements(ReplacementOptions{Factory: func(context.Context, ReplacementPreparation) (*Agent, error) { return candidate, nil }, Validate: func(context.Context, ReplacementCandidate) error { return nil }}), nil)
 	sessions := f.start(t, "routing", false)

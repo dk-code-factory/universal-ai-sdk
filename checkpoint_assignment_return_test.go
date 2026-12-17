@@ -154,7 +154,7 @@ func TestCheckpointAssignmentReturnProtected(t *testing.T) {
 }
 
 func TestCheckpointAssignmentReturnAdmissionRollback(t *testing.T) {
-	f := checkpointEffectFixture(t, nil)
+	f := checkpointEffectFixture(t, nil, CheckpointJournalOptions{})
 	admitOwnershipWork(t, f, ownershipWork("admission", "a"))
 	session := collabReceive(t, f.sessions)
 	coordinatorFinishOnCleanup(t, session)
