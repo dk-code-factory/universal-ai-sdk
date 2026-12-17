@@ -10,7 +10,28 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
+
+func checkpointReplacementReenter(h *Collaboration, timeout time.Duration) error {
+	deadline := time.NewTimer(timeout)
+	defer deadline.Stop()
+	tick := time.NewTicker(time.Millisecond)
+	defer tick.Stop()
+	// Bound the callback-under-lock regression before the synchronous snapshots.
+	// A concurrent holder can release the mutex while this guard retries.
+	for !h.mu.TryLock() {
+		select {
+		case <-deadline.C:
+			return context.DeadlineExceeded
+		case <-tick.C:
+		}
+	}
+	h.mu.Unlock()
+	_ = h.Snapshot()
+	_ = h.ReplacementSnapshot()
+	return nil
+}
 
 func checkpointReplacementFixture(t *testing.T, content bool, bounds ...uint64) *assignedFixture {
 	t.Helper()
@@ -40,7 +61,7 @@ func checkpointReplacementFacts(t *testing.T, h *Collaboration) (checkpointJourn
 	return s, out
 }
 func TestCheckpointReplacementHandoffAndOriginalIdentity(t *testing.T) {
-	for _, mode := range []string{"off", "approved", "reject", "factory_error", "validator_error", "content_limit"} {
+	for _, mode := range []string{"off", "approved", "reject", "factory_error", "validator_error", "content_limit", "factory_locked", "validator_locked"} {
 		t.Run(mode, func(t *testing.T) {
 			bound := uint64(0)
 			if mode == "content_limit" {
@@ -49,17 +70,28 @@ func TestCheckpointReplacementHandoffAndOriginalIdentity(t *testing.T) {
 			f := checkpointReplacementFixture(t, mode != "off", bound)
 			candidate := replacementCandidate(t, f, "a", true)
 			var calls atomic.Int32
+			reenter := func(locked bool) error {
+				if locked {
+					f.h.mu.Lock()
+					defer f.h.mu.Unlock()
+					return checkpointReplacementReenter(f.h, time.Millisecond)
+				}
+				return checkpointReplacementReenter(f.h, time.Second)
+			}
 			err := f.h.EnableReplacements(ReplacementOptions{Factory: func(_ context.Context, p ReplacementPreparation) (*Agent, error) {
 				calls.Add(1)
-				_ = f.h.Snapshot()
-				_ = f.h.ReplacementSnapshot()
+				if err := reenter(mode == "factory_locked"); err != nil {
+					return candidate, err
+				}
 				p.Request.Material.Summary = "mutated callback copy"
 				if mode == "factory_error" {
 					return candidate, errors.New("private factory error")
 				}
 				return candidate, nil
 			}, Validate: func(_ context.Context, c ReplacementCandidate) error {
-				_ = f.h.Snapshot()
+				if err := reenter(mode == "validator_locked"); err != nil {
+					return err
+				}
 				if c.Agent != candidate {
 					t.Error("wrong candidate")
 				}
@@ -88,6 +120,15 @@ func TestCheckpointReplacementHandoffAndOriginalIdentity(t *testing.T) {
 			approved := mode == "off" || mode == "approved"
 			if done.Applied != approved || mode == "reject" && calls.Load() != 0 {
 				t.Fatal(done, calls.Load())
+			}
+			if (mode == "factory_locked" || mode == "validator_locked") && !errors.Is(done.Err, context.DeadlineExceeded) {
+				t.Fatal("locked callback did not return its guard error", done)
+			}
+			candidate.c.mu.Lock()
+			reserved := candidate.c.forkReserved
+			candidate.c.mu.Unlock()
+			if reserved {
+				t.Fatal("returned callback retained candidate reservation")
 			}
 			s, facts := checkpointReplacementFacts(t, f.h)
 			last := facts[len(facts)-1]
@@ -153,7 +194,9 @@ func TestCheckpointReplacementHeldPhysicalReturn(t *testing.T) {
 			t.Cleanup(func() { once.Do(func() { close(release) }) })
 			var validations atomic.Int32
 			journalError(t, f.h.EnableReplacements(ReplacementOptions{Factory: func(context.Context, ReplacementPreparation) (*Agent, error) {
-				_ = f.h.Snapshot()
+				if err := checkpointReplacementReenter(f.h, time.Second); err != nil {
+					return candidate, err
+				}
 				if held == "factory" {
 					close(entered)
 					<-release
@@ -161,7 +204,9 @@ func TestCheckpointReplacementHeldPhysicalReturn(t *testing.T) {
 				return candidate, nil
 			}, Validate: func(context.Context, ReplacementCandidate) error {
 				validations.Add(1)
-				_ = f.h.ReplacementSnapshot()
+				if err := checkpointReplacementReenter(f.h, time.Second); err != nil {
+					return err
+				}
 				if held == "validator" {
 					close(entered)
 					<-release
