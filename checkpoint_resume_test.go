@@ -76,8 +76,13 @@ func TestCheckpointResumeSupervisorPreparedOutputAndBounds(t *testing.T) {
 			session := f.start(t, "supervised")
 			peerPropose(t, session, "proposal", "b")
 			finishPeerSession(session)
-			collabReceive(t, f.calls) // Original supervisor turn is physically running at the cut.
+			call := collabReceive(t, f.calls) // Original supervisor turn is physically running at the cut.
 			source := capturedCheckpoint(t, f.h)
+			// The old supervisor really finishes and applies a C3 decision after
+			// the retained cut. Recovery deliberately loses that later evidence.
+			supervisorSend(call, supervisorReplyFor(call, "reject"))
+			oldResult := collabReceive(t, f.h.SupervisorResults())
+			journalFailIf(t, oldResult.Decision == nil || !oldResult.Decision.Applied || len(oldResult.Turns) != 1, "post-cut supervisor decision did not occur", oldResult)
 			options := CheckpointCollaborationOptions{CollaborationOptions: CollaborationOptions{Peers: &PeerOptions{}, Coordinator: &CoordinatorOptions{}}}
 			r, request, calls := resumeCandidates(t, source, options, generic)
 			h := r.owner.core
