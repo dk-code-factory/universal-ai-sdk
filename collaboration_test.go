@@ -12,6 +12,10 @@ import (
 	"time"
 )
 
+// Checkpoint validation and native fixtures can share a small race runner.
+// This bounds scheduling waits; timeout behavior uses explicit test deadlines.
+const collabTestWait = 15 * time.Second
+
 func collabReceive[T any](t *testing.T, ch <-chan T) T {
 	t.Helper()
 	select {
@@ -20,7 +24,7 @@ func collabReceive[T any](t *testing.T, ch <-chan T) T {
 			t.Fatal("channel closed early")
 		}
 		return value
-	case <-time.After(3 * time.Second):
+	case <-time.After(collabTestWait):
 		t.Fatal("channel receive timed out")
 	}
 	var zero T
@@ -33,7 +37,7 @@ func collabClose(t *testing.T, h *Collaboration) error {
 	select {
 	case err := <-finished:
 		return err
-	case <-time.After(3 * time.Second):
+	case <-time.After(collabTestWait):
 		t.Fatal("close timed out")
 	}
 	return nil
@@ -42,13 +46,13 @@ func collabDone(t *testing.T, ch <-chan struct{}) {
 	t.Helper()
 	select {
 	case <-ch:
-	case <-time.After(3 * time.Second):
+	case <-time.After(collabTestWait):
 		t.Fatal("completion timed out")
 	}
 }
 func collabEventually(t *testing.T, predicate func() bool) {
 	t.Helper()
-	deadline := time.NewTimer(3 * time.Second)
+	deadline := time.NewTimer(collabTestWait)
 	defer deadline.Stop()
 	tick := time.NewTicker(time.Millisecond)
 	defer tick.Stop()

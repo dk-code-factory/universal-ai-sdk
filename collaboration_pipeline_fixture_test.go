@@ -9,7 +9,7 @@ import (
 
 func newPipelineAssignedFixture(t *testing.T, prebound bool, concurrency int, opts collaborationOptions, adjust func(*collaborationOptions), backend ...Backend) *assignedFixture {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	f := &assignedFixture{observed: make(chan Event, 1024), input: make(chan AssignedWork, 8), proposals: make(chan WorkStatusProposal, 16), control: make(chan CollaborationControl, 8), sessions: make(chan collaborationToolSession, 32), decisions: make(chan CoordinatorDecision, 16), cancel: cancel}
 	t.Cleanup(func() {
 		cancel()
@@ -25,7 +25,7 @@ func newPipelineAssignedFixture(t *testing.T, prebound bool, concurrency int, op
 		}()
 		select {
 		case <-done:
-		case <-time.After(3 * time.Second):
+		case <-time.After(collabTestWait):
 			t.Error("assigned cleanup timed out")
 		}
 		runtime.KeepAlive(f.agents)
@@ -36,7 +36,7 @@ func newPipelineAssignedFixture(t *testing.T, prebound bool, concurrency int, op
 	opts.AssignedWork.Proposals = f.proposals
 	opts.Control = f.control
 	opts.EventCapacity = 1024
-	opts.WorkTimeout = 8 * time.Second
+	opts.WorkTimeout = 60 * time.Second
 	if adjust != nil {
 		adjust(&opts)
 	}

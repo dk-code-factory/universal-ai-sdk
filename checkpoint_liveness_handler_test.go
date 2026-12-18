@@ -126,6 +126,17 @@ func TestCheckpointLivenessRetiredPhysicalReassignment(t *testing.T) {
 				}
 				return false
 			})
+			// Timer settlement wakes the collaboration loop, which then publishes
+			// the ownership fence. Wait for that journal cut before capturing it.
+			collabEventually(t, func() bool {
+				_, rows, _ := runtimeJournalState(t, f.h)
+				for _, row := range rows {
+					if fence := row.Fence; fence != nil && fence.AssignmentID == retired.AssignmentID && fence.Epoch == retired.Epoch {
+						return fence.PhysicalSettled
+					}
+				}
+				return false
+			})
 			capturedCheckpoint(t, f.h)
 		})
 	}

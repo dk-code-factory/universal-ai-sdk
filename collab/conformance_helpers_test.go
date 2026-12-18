@@ -162,7 +162,7 @@ func conformanceNew(t *testing.T, factory conformanceFactory, adjust conformance
 		}()
 		select {
 		case <-finished:
-		case <-time.After(4 * time.Second):
+		case <-time.After(15 * time.Second):
 			t.Error("conformance owner cleanup deadline")
 		}
 		runtime.KeepAlive(f.owners)
