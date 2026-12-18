@@ -304,6 +304,7 @@ func (s *checkpointJSONScanner) stringValue() (string, error) {
 	}
 	start := s.at
 	s.at++
+	escaped := false
 	for s.at < len(s.b) {
 		if s.at-start-1 > s.limits.MaxStringBytes {
 			return "", checkpointFailure(errCheckpointLimit, "json_string", nil)
@@ -311,6 +312,11 @@ func (s *checkpointJSONScanner) stringValue() (string, error) {
 		b := s.b[s.at]
 		s.at++
 		if b == '"' {
+			// The whole input passed UTF-8 validation, and this loop checked
+			// controls and the byte limit. Plain strings need no JSON decoding.
+			if !escaped {
+				return string(s.b[start+1 : s.at-1]), nil
+			}
 			var v string
 			if json.Unmarshal(s.b[start:s.at], &v) != nil || len(v) > s.limits.MaxStringBytes {
 				return "", checkpointFailure(errCheckpointCorrupt, "json_string", nil)
@@ -321,6 +327,7 @@ func (s *checkpointJSONScanner) stringValue() (string, error) {
 			return "", checkpointFailure(errCheckpointCorrupt, "json_control", nil)
 		}
 		if b == '\\' {
+			escaped = true
 			if s.at >= len(s.b) {
 				break
 			}
