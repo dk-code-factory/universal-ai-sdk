@@ -637,7 +637,7 @@ func checkpointLimitExhaustionValid(e *checkpointLimitExhaustion, collaboration,
 	return e.CollaborationID == collaboration && checkpointRecordLabel(e.WorkID) && (work == "" || e.WorkID == work) && checkpointOptionalLabel(e.RootID) && checkpointOptionalLabel(e.Participant) && checkpointOptionalLabel(e.AgentID) && checkpointOptionalLabel(e.TaskID) && checkpointOneOf(string(e.Scope), "work", "collaboration", "repair_root") && checkpointOneOf(string(e.Kind), "native_attempts", "claim_records", "repair_attempts", "work_lifetime") && e.Deadline.valid() && (e.Kind == CollaborationWorkLifetime) == e.Deadline.Present && e.Used <= e.Limit && e.Reserved <= e.Limit-e.Used
 }
 
-func checkpointLifetimeHistory(c checkpointJournalChange) error {
+func checkpointLifetimeHistory(c checkpointJournalChange, recovery ...bool) error {
 	var a, b *checkpointLifetime
 	if c.Before != nil && c.Before.Limit != nil {
 		a = c.Before.Limit.Lifetime
@@ -648,6 +648,17 @@ func checkpointLifetimeHistory(c checkpointJournalChange) error {
 	fail := func() error { return checkpointFailure(errCheckpointInvalid, "lifetime_history", nil) }
 	if a == nil {
 		if b != nil && (!b.Sharded && (c.After.ID != "lifetime" || b.Claims != 0 || b.Exhaustion != nil) || b.Sharded && (len(b.Work) != 1 || len(b.Work[0].Attempts) != 0 || len(b.Work[0].Roots) != 0 || b.Work[0].Retired || b.Work[0].Exhaustion != nil)) {
+			return fail()
+		}
+		return nil
+	}
+	if len(recovery) > 0 && recovery[0] && b != nil {
+		expected, err := checkpointRecoveryLifetimeValue(a, b.Effective)
+		if err != nil || a.Sharded && a.Revision >= b.Revision {
+			return fail()
+		}
+		expected.Revision = b.Revision
+		if !reflect.DeepEqual(expected, b) {
 			return fail()
 		}
 		return nil

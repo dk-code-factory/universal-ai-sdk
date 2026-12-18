@@ -15,6 +15,7 @@ type pipelineCapacity struct {
 }
 
 type pipelineEvidence struct {
+	historical      bool
 	work            *collaborationWork
 	assignment      *assignedAssignment
 	row             PipelineRecord
@@ -42,6 +43,9 @@ func (h *Collaboration) pipelineRecordLocked(w *collaborationWork, a *assignedAs
 	return nil
 }
 func (h *Collaboration) pipelineAppendCapacityLocked(w *collaborationWork, a *assignedAssignment, kind string) (*pipelineCapacity, bool) {
+	if w.historical {
+		return nil, false
+	}
 	var capacity *pipelineCapacity
 	for _, r := range h.coordinator.pipelineCapacity {
 		if r.work == w {

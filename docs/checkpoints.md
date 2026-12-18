@@ -161,8 +161,38 @@ not zero, and logical completion does not release original physical ownership.
 
 Reading or confirming does not rerun models, tools, policies or callbacks, add a
 second ledger charge, restore grants, recreate agents or resume a collaboration.
-Automatic resume/replay is outside this feature; explicit recovery is tracked in
-issue #44. Event delivery and in-memory receipts remain separate from durability.
+Automatic resume/replay is outside this feature. Event delivery and in-memory
+receipts remain separate from durability.
+
+## Explicit blocked recovery
+
+Seal current implementations and inputs with `NewCheckpointRecoveryConfiguration`,
+then call `CheckpointPreparation.PrepareRecovery` with the exact source and its
+durability evidence. The returned core is empty and paused. Obtain its tools before
+starting candidates, or bind a generic bridge after starting them. Reserve the
+whole exact cohort with `ReserveCandidates` and wait for all three host validators.
+For H1, `WithReplacements` returns a separate sealed configuration. Create journaled
+source runtimes with `NewCheckpointCollaborationWithReplacements` when callback
+identities must be known from genesis.
+Pure peer proposal history and recovery origins require `explicit_recovery_v1`;
+older readers reject that feature before interpreting the new evidence.
+
+`CheckpointReservation.Resume` also requires a sealed `CheckpointRecoveryAuthority`.
+Its callback must establish real exclusion of every old runtime before returning
+an exclusion context and release function. Hold that exclusion until the recovered
+core finishes; expiry stops the recovered core. Store confirmation, checkpoint age
+and process-local leases do not establish exclusion of another process.
+
+Resume installs the whole cohort and blocked original history in one transaction.
+Fresh work uses ordinary intake. Imported incomplete work cannot run, publish old
+outputs or replay effects. Original attribution, omissions, uncertain physical
+ownership and known usage survive subsequent recoveries. Current limits can narrow
+recorded limits. A source with missing supervisor bounds cannot authorize recovery
+of that adapter. Identical concurrent retries share one receipt; changed payloads
+conflict without another authorization call. Failed attempts release their own
+reservations and leave borrowed agents open. The receipt is in memory and does not
+confirm checkpoint durability. Explicit disposition and continuation remain tracked
+in issues #120 and #121; the complete recovery feature remains tracked in #44.
 
 ## Integrated acceptance evidence
 

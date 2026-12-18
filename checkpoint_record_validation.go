@@ -151,7 +151,7 @@ func checkpointValidateStateRecord(r checkpointStateRecord, c checkpointContentC
 		valid = checkpointValidateReplacement(*r.Replacement, l)
 	case "lifecycle":
 		v := r.Lifecycle
-		valid = checkpointOneOf(v.Intake, "open", "sealed", "closed") && checkpointOneOf(v.Reason, "", "host", "completed", "cancelled", "deadline", "overflow", "limit", "closed", "failed") && v.Error.valid() && (!v.Done || v.Intake != "open")
+		valid = checkpointOptionalLabel(v.Incarnation) && checkpointOneOf(v.Intake, "open", "sealed", "closed") && checkpointOneOf(v.Reason, "", "host", "completed", "cancelled", "deadline", "overflow", "limit", "closed", "failed") && v.Error.valid() && (!v.Done || v.Intake != "open")
 	case "genesis":
 		v := r.Genesis
 		valid = checkpointRecordLabel(v.OriginID) && checkpointRecordLabel(v.CollaborationID) && v.MaxPending > 0 && v.MaxWork > 0 && v.MaxParticipants > 0 && v.MaxPending <= v.MaxWork && checkpointOwnerCounts(v.MaxPending, v.MaxWork, v.MaxParticipants, v.MaxActive, v.MaxIntents, v.MaxIntentBytes) && (!v.DeliveryConfigured || v.MaxActive > 0 && v.MaxActive <= v.MaxPending && v.MaxIntents > 0 && v.MaxIntentBytes > 0 && v.DeliveryMode != "" && (v.DeliveryMode != "fifo" || v.MaxActive == 1)) && v.WorkTimeoutNanoseconds > 0 && checkpointOneOf(v.DeliveryMode, "", "overlap", "fifo") && uint64(len(v.RequiredPolicies)) <= l.MaxRecords
@@ -180,6 +180,9 @@ func checkpointValidateStateRecord(r checkpointStateRecord, c checkpointContentC
 		valid = checkpointOptionalLabel(v.PipelineTargetStageID) && checkpointRecordLabel(v.ProposalID) && checkpointRecordLabel(v.WorkID) && checkpointRecipientValid(checkpointRecipient{v.Participant, v.AgentID, v.AssignmentID, v.Epoch}) && checkpointRecordLabel(v.TaskID) && checkpointOptionalLabel(v.Group) && checkpointRevisionValid(v.Revision) && v.CreatedAt.valid() && v.Deadline.valid() && v.Content.Category == "work_messages" && checkpointOneOf(v.RetryContent, "omitted_requires_reconciliation", "retained_requires_rebind") && uint64(len(v.Candidates)) <= l.MaxRecords
 		for _, target := range v.Candidates {
 			valid = valid && checkpointRecipientValid(target)
+		}
+		if x := v.Route; x != nil {
+			valid = valid && checkpointRecordLabel(x.Key) && x.Membership > 0 && x.Grant > 0 && checkpointLabelsAnyOrder(x.Requested, l.MaxRecords) && checkpointOneOf(x.State, "pending", "completed", "failed", "cancelled", "expired", "rejected") && x.Error.valid() && v.CreatedAt.Present && v.Deadline.Present && (x.State != "pending" || x.Error.Category == "none")
 		}
 	case "decision":
 		v := r.Decision

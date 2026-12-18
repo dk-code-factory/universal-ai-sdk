@@ -3,8 +3,56 @@ package agents
 import (
 	"encoding/json"
 	"reflect"
+	"sort"
 	"strings"
 )
+
+func checkpointSupervisorConfiguration(c checkpointOwnerConfiguration, o SupervisorOptions) checkpointOwnerConfiguration {
+	c.Capacities = append([]checkpointOwnerCapacity(nil), c.Capacities...)
+	c.Timeouts = append([]checkpointOwnerTimeout(nil), c.Timeouts...)
+	for i, kind := range []string{"pending", "requests", "turns", "root_turns", "repairs", "prompt_bytes", "response_bytes", "results"} {
+		value := []int{o.MaxPending, o.MaxRequests, o.MaxTurns, o.MaxTurnsPerRoot, o.MaxRepairs, o.MaxPromptBytes, o.MaxResponseBytes, o.ResultCapacity}[i]
+		found := false
+		for j := range c.Capacities {
+			if c.Capacities[j].Kind == "supervisor."+kind {
+				c.Capacities[j].Value, found = uint64(value), true
+			}
+		}
+		if !found {
+			c.Capacities = append(c.Capacities, checkpointOwnerCapacity{"supervisor." + kind, uint64(value)})
+		}
+	}
+	found := false
+	for i := range c.Timeouts {
+		if c.Timeouts[i].Kind == "supervisor.turn" {
+			c.Timeouts[i].Nanoseconds, found = int64(o.TurnTimeout), true
+		}
+	}
+	if !found {
+		c.Timeouts = append(c.Timeouts, checkpointOwnerTimeout{"supervisor.turn", int64(o.TurnTimeout)})
+	}
+	sort.Slice(c.Capacities, func(i, j int) bool { return c.Capacities[i].Kind < c.Capacities[j].Kind })
+	sort.Slice(c.Timeouts, func(i, j int) bool { return c.Timeouts[i].Kind < c.Timeouts[j].Kind })
+	return c
+}
+
+// Membership and its actual supervisor bounds share the same attachment cut.
+func (h *Collaboration) checkpointSupervisorConfigurationLocked(o SupervisorOptions) ([]checkpointStateRecord, error) {
+	if h.journal == nil {
+		return nil, nil
+	}
+	h.journal.mu.Lock()
+	defer h.journal.mu.Unlock()
+	for _, row := range h.journal.rows {
+		if row.Policy != nil && row.ID == "owner-configuration" && row.Policy.Configuration != nil {
+			p := *row.Policy
+			c := checkpointSupervisorConfiguration(*p.Configuration, o)
+			p.Configuration, row.Policy = &c, &p
+			return []checkpointStateRecord{row}, nil
+		}
+	}
+	return nil, checkpointFailure(errCheckpointInvalid, "supervisor_configuration", nil)
+}
 
 // Supervisor observations describe the original adapter. Native work, C3 host
 // validation and W1 status callbacks retain their own physical/accounting owners.

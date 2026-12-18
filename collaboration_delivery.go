@@ -191,7 +191,7 @@ func (h *Collaboration) advanceDeliveryLocked() {
 		}
 	}
 	for _, w := range h.work {
-		if w.delivery.Settled {
+		if w.historical || w.delivery.Settled {
 			continue
 		}
 		if w.delivery.Phase == "pending" && w.context.Err() != nil {

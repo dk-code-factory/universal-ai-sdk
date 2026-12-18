@@ -96,6 +96,9 @@ func (p checkpointLifetimePlan) snapshot() (checkpointLifetimeEvidence, error) {
 	return v, nil
 }
 func checkpointStampTime(v checkpointTimestamp) time.Time {
+	if !v.Present {
+		return time.Time{}
+	}
 	return time.Unix(v.Seconds, int64(v.Nanoseconds)).UTC()
 }
 func checkpointTightenCounts(a, b checkpointLifetimeBounds) checkpointLifetimeBounds {

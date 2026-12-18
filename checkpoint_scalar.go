@@ -60,6 +60,8 @@ func checkpointClassifyError(err error) checkpointSafeError {
 		return checkpointSafeError{Category: "deadline", Cancellation: "deadline"}
 	}
 	switch e := err.(type) {
+	case checkpointHistoricalError:
+		return e.value
 	case ErrorKind:
 		if checkpointErrorKind(e) {
 			return checkpointSafeError{Category: string(e)}

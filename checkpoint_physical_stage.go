@@ -88,6 +88,71 @@ func checkpointPhysicalOwners(d checkpointStateDocument, limits checkpointReadLi
 		}
 		return true
 	}
+	// Freeze each original owner at its first recovery cut. Later retirement of
+	// its logical membership cannot prove what the excluded runtime did after
+	// that cut, or change the identity used to reconcile that uncertainty.
+	type cut struct {
+		sequence uint64
+		digest   string
+	}
+	var cuts []cut
+	for _, r := range d.Journal.Records {
+		if r.Recovery != nil {
+			if !charge(256, false) {
+				return nil, checkpointFailure(errCheckpointLimit, "physical_stage", nil)
+			}
+			cuts = append(cuts, cut{r.Recovery.SourcePosition.JournalSequence, r.Recovery.SourcePayloadDigest})
+		}
+	}
+	cuts = append(cuts, cut{uint64(len(d.Journal.Records)), sourceDigest})
+	result := &collaborationOwnership{context: context.Background(), cancel: func() {}}
+	seen, ids := map[[2]string]bool{}, map[string]bool{}
+	rows, indexes, sequence := []checkpointStateRecord{}, map[[2]string]int{}, uint64(0)
+	for _, c := range cuts {
+		view := d
+		if len(cuts) > 1 {
+			for sequence < c.sequence {
+				for _, change := range d.Journal.Records[sequence].Changes {
+					if !charge(256, false) {
+						return nil, checkpointFailure(errCheckpointLimit, "physical_stage", nil)
+					}
+					row := *change.After
+					key := [2]string{row.Kind, row.ID}
+					if i, ok := indexes[key]; ok {
+						rows[i] = row
+					} else {
+						indexes[key] = len(rows)
+						rows = append(rows, row)
+					}
+				}
+				sequence++
+			}
+			// Each materialization retains pointers into its own immutable cut.
+			if !charge(uint64(len(rows))*256, false) {
+				return nil, checkpointFailure(errCheckpointLimit, "physical_stage", nil)
+			}
+			view.Records = append([]checkpointStateRecord(nil), rows...)
+			view.Journal.Records = d.Journal.Records[:c.sequence]
+		}
+		o, err := checkpointPhysicalOwnersAt(view, c.digest, charge, seen)
+		if err != nil {
+			return nil, err
+		}
+		for _, f := range o.fences {
+			if ids[f.row.ID] {
+				return nil, checkpointFailure(errCheckpointInvalid, "physical_identity", nil)
+			}
+			ids[f.row.ID], seen[[2]string{f.historical.Source.Kind, f.historical.Source.ID}] = true, true
+		}
+		for _, e := range o.effects {
+			seen[[2]string{e.historical.Source.Kind, e.historical.Source.ID}] = true
+		}
+		result.fences, result.effects = append(result.fences, o.fences...), append(result.effects, o.effects...)
+	}
+	return result, nil
+}
+
+func checkpointPhysicalOwnersAt(d checkpointStateDocument, sourceDigest string, charge func(uint64, bool) bool, seen map[[2]string]bool) (*collaborationOwnership, error) {
 	limit := func() (*collaborationOwnership, error) {
 		return nil, checkpointFailure(errCheckpointLimit, "physical_stage", nil)
 	}
@@ -161,6 +226,9 @@ func checkpointPhysicalOwners(d checkpointStateDocument, limits checkpointReadLi
 		return true
 	}
 	for _, r := range d.Records {
+		if seen[[2]string{r.Kind, r.ID}] {
+			continue
+		}
 		id := "historical-" + checkpointDigest([]byte(sourceDigest+"\x00"+r.Kind+"\x00"+r.ID))
 		switch {
 		case r.Physical != nil && r.Physical.WorkID == "" && r.Physical.Participant == "":
@@ -291,6 +359,11 @@ func checkpointPhysicalOwners(d checkpointStateDocument, limits checkpointReadLi
 	}
 	latest := map[key]uint64{}
 	for _, r := range d.Journal.Records {
+		// Charge scanning even non-physical records across repeated cuts, so a
+		// long lineage cannot multiply validation work outside the stage budget.
+		if !charge(512, false) {
+			return limit()
+		}
 		k := stream(r)
 		if k.kind == "" {
 			continue

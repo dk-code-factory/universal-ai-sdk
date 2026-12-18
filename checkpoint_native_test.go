@@ -217,7 +217,16 @@ func TestCheckpointNativeOwnerPhases(t *testing.T) {
 func nativeDocument(t *testing.T, h *Collaboration) checkpointStateDocument {
 	t.Helper()
 	s, rows, _ := runtimeJournalState(t, h)
-	return checkpointStateDocument{Schema: 1, Identity: checkpointDocumentIdentity{CheckpointID: "checkpoint", StoreID: "store", Generation: 1, JournalFirst: 1}, OriginID: s.OriginID, CollaborationID: h.ID(), Features: checkpointRoleFeatures(), Position: s.Position, Content: s.Options.Content, Lifecycle: *rows[2].Lifecycle, Records: rows, Journal: s}
+	d := checkpointStateDocument{Schema: 1, Identity: checkpointDocumentIdentity{CheckpointID: "checkpoint", StoreID: "store", Generation: 1, JournalFirst: 1}, OriginID: s.OriginID, CollaborationID: h.ID(), Features: checkpointRoleFeatures(), Position: s.Position, Content: s.Options.Content, Lifecycle: *rows[2].Lifecycle, Records: rows, Journal: s}
+	if h.peers != nil && h.coordinator == nil {
+		d.Features = checkpointRecoveryFeatures()
+		h.mu.Lock()
+		var err error
+		d.Time, err = h.checkpointRecoveryTimeLocked()
+		h.mu.Unlock()
+		journalError(t, err, nil)
+	}
+	return d
 }
 func nativeDocumentRecount(t *testing.T, d *checkpointStateDocument) {
 	t.Helper()

@@ -128,6 +128,7 @@ type CollaborationParticipant struct {
 // in admission order; participants are sorted by alias. Err is the first engine
 // failure (ordinary work failures do not fail the collaboration).
 type CollaborationSnapshot struct {
+	Recovery     *CheckpointRecoveryState
 	Replacements []ReplacementRecord
 
 	Room *RoomSnapshot
@@ -160,6 +161,7 @@ type collaborationLease struct {
 	revision uint64
 }
 type collaborationWork struct {
+	historical     bool // Imported history has no live execution/publication obligation.
 	legacyOwner    *assignedAssignment
 	legacyRetired  []*assignedAssignment
 	legacyRevision uint64
@@ -196,6 +198,7 @@ type collaborationWork struct {
 // Existing Backend implementations must honor cancellation; user callbacks must
 // return, as with ordinary Agent.Close. Coordination holds no native slots.
 type Collaboration struct {
+	recovery         *CheckpointRecoveryState
 	journal          *checkpointJournal
 	checkpointOwners *checkpointRuntimeOwners
 
@@ -263,6 +266,7 @@ func NewCollaboration(ctx context.Context, options CollaborationOptions) (*Colla
 }
 
 type collaborationOptions struct {
+	Replacements *ReplacementOptions
 	CollaborationOptions
 	Pipeline *CollaborationPipelineOptions
 	Journal  *CheckpointJournalOptions
@@ -310,13 +314,17 @@ func (h *Collaboration) startLocked() error {
 		h.stopLocked(err)
 		return err
 	}
+	h.startCommittedLocked()
+	return nil
+}
+
+func (h *Collaboration) startCommittedLocked() {
 	if h.stopPreparation != nil {
 		h.stopPreparation()
 		h.stopPreparation = nil
 	}
 	h.prepared, h.accepting = false, true
 	go h.loop(h.context)
-	return nil
 }
 
 func allocateCollaboration(ctx context.Context, options collaborationOptions) (*Collaboration, error) {
@@ -409,6 +417,14 @@ func allocateCollaboration(ctx context.Context, options collaborationOptions) (*
 	}
 	if err := h.initWorkOwnership(options.WorkOwnership); err != nil {
 		return nil, err
+	}
+	if options.Replacements != nil {
+		if err := h.enableReplacements(*options.Replacements, true); err != nil {
+			if h.ownership != nil {
+				h.ownership.cancel()
+			}
+			return nil, err
+		}
 	}
 	if err := h.initConnection(); err != nil {
 		if h.ownership != nil {
@@ -647,6 +663,10 @@ func (h *Collaboration) stopLocked(err error) {
 		h.err = err
 	}
 	for _, w := range h.work {
+		if w.historical {
+			w.cancel()
+			continue
+		}
 		if w.assigned != nil {
 			h.assignedCancelLocked(w, err)
 			continue
@@ -752,6 +772,9 @@ func (h *Collaboration) loop(ctx context.Context) {
 			h.stopLocked(h.err)
 		}
 		for _, w := range h.work {
+			if w.historical {
+				continue
+			}
 			if w.assigned != nil {
 				h.pipelineTerminalLocked(w)
 				h.assignedSettleLocked(w)
@@ -768,7 +791,7 @@ func (h *Collaboration) loop(ctx context.Context) {
 			assignedWork = nil
 			pipelineWork = nil
 		}
-		if !h.accepting && !h.replacementBusyLocked() && h.active == 0 && h.nativeActive == 0 && h.callbackActive == 0 && !h.supervisorBusyLocked() && (h.liveness == nil || h.liveness.workers == 0) && (h.peers == nil || h.peers.pending == 0) && (h.coordinator == nil || h.coordinator.workers == 0) && (h.ownership == nil || h.ownership.workers == 0) {
+		if !h.accepting && !h.replacementBusyLocked() && h.active == 0 && h.nativeActive == 0 && h.callbackActive == 0 && !h.supervisorBusyLocked() && (h.liveness == nil || h.liveness.workers == 0) && (h.peers == nil || h.peers.pending == h.peers.historicalPending) && (h.coordinator == nil || h.coordinator.workers == 0) && (h.ownership == nil || h.ownership.workers == 0) {
 			h.finishLocked()
 			h.mu.Unlock()
 			return
@@ -855,7 +878,7 @@ func (h *Collaboration) loop(ctx context.Context) {
 				continue
 			}
 			h.mu.Lock()
-			if w := h.byID[command.CancelWorkID]; w != nil {
+			if w := h.byID[command.CancelWorkID]; w != nil && !w.historical {
 				h.retireLimitWorkLocked(w)
 				if w.assigned != nil {
 					h.assignedCancelLocked(w, context.Canceled)
@@ -1067,7 +1090,7 @@ func copyWorkOutcome(o WorkOutcome) WorkOutcome {
 func (h *Collaboration) Snapshot() CollaborationSnapshot {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	snapshot := CollaborationSnapshot{ID: h.id, Closed: !h.accepting, Done: h.finished, Err: h.err, Peers: h.peerSnapshotLocked(), Coordinator: h.coordinatorSnapshotLocked(), ParticipantPolicy: h.participantPolicySnapshotLocked(), Delivery: h.deliverySnapshotLocked(), WorkLiveness: h.liveness.snapshotLocked(), Supervisor: h.supervisorSnapshotLocked()}
+	snapshot := CollaborationSnapshot{Recovery: h.recoverySnapshotLocked(), ID: h.id, Closed: !h.accepting, Done: h.finished, Err: h.err, Peers: h.peerSnapshotLocked(), Coordinator: h.coordinatorSnapshotLocked(), ParticipantPolicy: h.participantPolicySnapshotLocked(), Delivery: h.deliverySnapshotLocked(), WorkLiveness: h.liveness.snapshotLocked(), Supervisor: h.supervisorSnapshotLocked()}
 	if h.limits != nil {
 		row := h.limits.snapshotLocked()
 		row.Capacities, row.Timeouts = h.limitOwnerBoundsLocked()

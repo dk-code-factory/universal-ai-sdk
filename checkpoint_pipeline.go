@@ -115,6 +115,9 @@ func (h *Collaboration) checkpointPipelineLocked() error {
 	}
 	// Failed observations must not starve another admitted callback's return.
 	for _, r := range h.coordinator.pipeline {
+		if r.historical {
+			continue
+		}
 		if h.checkpointOwners.failed && r.checkpoint == nil || r.checkpointDone {
 			continue
 		}

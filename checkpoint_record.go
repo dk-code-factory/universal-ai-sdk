@@ -11,11 +11,12 @@ type checkpointOwnerRevision struct {
 }
 
 type checkpointLifecycleRecord struct {
-	Intake   string              `json:"intake"`
-	Stopping bool                `json:"stopping"`
-	Done     bool                `json:"done"`
-	Reason   string              `json:"reason"`
-	Error    checkpointSafeError `json:"error"`
+	Incarnation string              `json:"incarnation,omitempty"`
+	Intake      string              `json:"intake"`
+	Stopping    bool                `json:"stopping"`
+	Done        bool                `json:"done"`
+	Reason      string              `json:"reason"`
+	Error       checkpointSafeError `json:"error"`
 }
 type checkpointParticipantRecord struct {
 	Role               string   `json:"role,omitempty"`
@@ -71,21 +72,33 @@ type checkpointAssignmentRecord struct {
 	Content             checkpointContentValue `json:"content"`
 }
 type checkpointProposalRecord struct {
-	PipelineTargetStageID string                  `json:"pipelineTargetStageId"`
-	ProposalID            string                  `json:"proposalId"`
-	WorkID                string                  `json:"workId"`
-	AssignmentID          string                  `json:"assignmentId"`
-	Epoch                 uint64                  `json:"epoch"`
-	Participant           string                  `json:"participant"`
-	AgentID               string                  `json:"agentId"`
-	TaskID                string                  `json:"taskId"`
-	Group                 string                  `json:"group"`
-	Revision              checkpointOwnerRevision `json:"revision"`
-	Candidates            []checkpointRecipient   `json:"candidates"`
-	CreatedAt             checkpointTimestamp     `json:"createdAt"`
-	Deadline              checkpointTimestamp     `json:"deadline"`
-	Content               checkpointContentValue  `json:"content"`
-	RetryContent          string                  `json:"retryContent"`
+	Route                 *checkpointPeerRouteState `json:"route,omitempty"`
+	PipelineTargetStageID string                    `json:"pipelineTargetStageId"`
+	ProposalID            string                    `json:"proposalId"`
+	WorkID                string                    `json:"workId"`
+	AssignmentID          string                    `json:"assignmentId"`
+	Epoch                 uint64                    `json:"epoch"`
+	Participant           string                    `json:"participant"`
+	AgentID               string                    `json:"agentId"`
+	TaskID                string                    `json:"taskId"`
+	Group                 string                    `json:"group"`
+	Revision              checkpointOwnerRevision   `json:"revision"`
+	Candidates            []checkpointRecipient     `json:"candidates"`
+	CreatedAt             checkpointTimestamp       `json:"createdAt"`
+	Deadline              checkpointTimestamp       `json:"deadline"`
+	Content               checkpointContentValue    `json:"content"`
+	RetryContent          string                    `json:"retryContent"`
+}
+
+// Pure C2 has no coordinator request owner. These original admission and close
+// facts preserve its identity and finite pending quota before a host decision.
+type checkpointPeerRouteState struct {
+	Key        string              `json:"key"`
+	Membership uint64              `json:"membership"`
+	Grant      uint64              `json:"grant"`
+	Requested  []string            `json:"requested"`
+	State      string              `json:"state"`
+	Error      checkpointSafeError `json:"error"`
 }
 type checkpointRecipient struct {
 	Participant  string `json:"participant"`

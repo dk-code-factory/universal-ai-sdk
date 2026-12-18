@@ -17,16 +17,17 @@ type checkpointStateOwner struct {
 	row         checkpointStateRecord
 }
 type checkpointRuntimeOwners struct {
-	native       map[*collaborationIntentRequest]*checkpointNativeObserver
-	callbacks    map[*checkpointCallbackObserver]*collaborationCallback
-	limitWorks   map[string]string
-	capabilities map[string]checkpointStateOwner
-	decisionID   string
-	failed       bool
-	lifecycle    string
-	members      map[*collaborationLease]checkpointStateOwner
-	works        map[*collaborationWork]checkpointStateOwner
-	pendingWorks map[*collaborationWork]*checkpointWorkRecord
+	native          map[*collaborationIntentRequest]*checkpointNativeObserver
+	callbacks       map[*checkpointCallbackObserver]*collaborationCallback
+	limitWorks      map[string]string
+	capabilities    map[string]checkpointStateOwner
+	metadataUnknown map[string]bool
+	decisionID      string
+	failed          bool
+	lifecycle       string
+	members         map[*collaborationLease]checkpointStateOwner
+	works           map[*collaborationWork]checkpointStateOwner
+	pendingWorks    map[*collaborationWork]*checkpointWorkRecord
 }
 
 func (h *Collaboration) checkpointReserve(kind string, normal, terminal, history uint64) (string, error) {
@@ -86,7 +87,7 @@ func (h *Collaboration) checkpointRowsLocked(id string, record checkpointJournal
 }
 
 // The controller lock is held by both original attachment paths.
-func (h *Collaboration) checkpointAttachLocked(alias, role string, lease *collaborationLease, membership, grant uint64) error {
+func (h *Collaboration) checkpointAttachLocked(alias, role string, lease *collaborationLease, membership, grant uint64, configuration ...checkpointStateRecord) error {
 	if h.journal == nil {
 		return nil
 	}
@@ -103,6 +104,7 @@ func (h *Collaboration) checkpointAttachLocked(alias, role string, lease *collab
 	if err := h.checkpointLifetimeFits(row, rows[1:]...); err != nil {
 		return err
 	}
+	rows = append(rows, configuration...)
 	// Installed groups become graph-resolvable only after their real aliases
 	// are indexed. Publish them with the binding, never in a later fallible cut.
 	if h.peers != nil {
@@ -215,6 +217,11 @@ func (h *Collaboration) checkpointLifetimeFits(row checkpointStateRecord, additi
 			}
 		}
 		row.Profile = &v
+	} else if row.Proposal != nil {
+		v, state := *row.Proposal, *row.Proposal.Route
+		state.State = "cancelled"
+		state.Error = checkpointSafeError{Category: strings.Repeat("x", 256), Cancellation: "cancelled", Infrastructure: "collaboration_limit"}
+		v.Route, row.Proposal = &state, &v
 	} else {
 		v := *row.Participant
 		v.MembershipRevision, v.GrantRevision, v.Current, v.Retired = ^uint64(0), ^uint64(0), false, false
@@ -226,6 +233,9 @@ func (h *Collaboration) checkpointLifetimeFits(row checkpointStateRecord, additi
 	r := checkpointJournalRecord{ID: id, TransactionID: id, ReservationID: "reservation-18446744073709551615", Owner: "collaboration", Kind: "membership", Mutation: "logical", Disposition: "applied", Before: position, After: position, Sequence: ^uint64(0), Changes: []checkpointJournalChange{{Before: &row, After: &row}}, Error: checkpointSafeError{Category: "none"}}
 	if row.Profile != nil {
 		r.Kind, r.CapabilityDecisionID = "pipeline", newID()
+	}
+	if row.Proposal != nil {
+		r.Kind, r.Owner = "peer_proposal", "peer"
 	}
 	for _, other := range additional {
 		other.Version = ^uint64(0)
@@ -417,6 +427,28 @@ func (h *Collaboration) checkpointWorkLocked(w *collaborationWork, state string,
 	h.checkpointOwners.works[w] = owner
 	delete(h.checkpointOwners.pendingWorks, w)
 }
+
+// Recipe evidence has its own finite journal admission. It cannot consume the
+// original work's protected publication and terminal credit.
+func (h *Collaboration) checkpointRecipeRevisionLocked(w *collaborationWork, revision uint64) error {
+	if h.journal == nil {
+		return nil
+	}
+	owner := h.checkpointOwners.works[w]
+	v := *owner.row.Work
+	v.OwnerRevision = revision
+	owner.row.Work = &v
+	id, err := h.checkpointReserve("recipe_work", 1, 1, 1)
+	if err != nil {
+		return err
+	}
+	if err = h.checkpointCommitLocked(id, "work", true, true, owner.row); err != nil {
+		_ = h.journal.cancel(id)
+		return err
+	}
+	h.checkpointOwners.works[w] = owner
+	return nil
+}
 func (h *Collaboration) checkpointFailLocked(err error) {
 	// Cleanup must continue even when journal bounds are exhausted. This is a
 	// lifecycle failure, never evidence of complete or durably captured ownership.
@@ -434,7 +466,11 @@ func (h *Collaboration) checkpointLifecycleLocked(intake, reason string, stoppin
 	if done && h.limits != nil && h.limits.checkpoint != nil {
 		h.limits.checkpoint.finish()
 	}
-	v := checkpointLifecycleRecord{Intake: intake, Reason: reason, Stopping: stopping, Done: done, Error: checkpointClassifyError(cause)}
+	incarnation := ""
+	if h.recovery != nil {
+		incarnation = h.recovery.Incarnation
+	}
+	v := checkpointLifecycleRecord{Incarnation: incarnation, Intake: intake, Reason: reason, Stopping: stopping, Done: done, Error: checkpointClassifyError(cause)}
 	if err := h.checkpointCommitLocked(h.checkpointOwners.lifecycle, "lifecycle", done, false, checkpointStateRecord{Kind: "lifecycle", ID: "lifecycle", Lifecycle: &v}); err != nil {
 		h.checkpointFailLocked(err)
 	}

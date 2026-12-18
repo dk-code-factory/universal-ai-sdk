@@ -194,26 +194,8 @@ func (h *Collaboration) coordinatorCommitLocked(r *coordinatorRecord, d Coordina
 			controllers[m.Agent.c.id] = m.Agent.c
 		}
 	}
-	ids := make([]string, 0, len(controllers))
-	for id := range controllers {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
-	for _, id := range ids {
-		controllers[id].mu.Lock()
-	}
-	var writeStop *replacementCommitStop
-	defer func() {
-		for i := len(ids) - 1; i >= 0; i-- {
-			controllers[ids[i]].mu.Unlock()
-		}
-		if writeStop != nil {
-			h.replacementWrite = nil
-			if writeStop.requested {
-				h.stopLocked(writeStop.err)
-			}
-		}
-	}()
+	held, finish := h.coordinatorFinalTransactionLocked(controllers)
+	defer finish()
 	for _, lease := range h.leases {
 		controller := lease.agent.c
 		if controller.closed || controller.membership != lease || lease.context.Err() != nil || controller.collaborationTools == nil {
@@ -354,6 +336,16 @@ func (h *Collaboration) coordinatorCommitLocked(r *coordinatorRecord, d Coordina
 		if err := h.checkpointPrepareDecisionSupervisor(s, r, d, &installs); err != nil {
 			return err
 		}
+		if wait != nil {
+			// The later recipe advance belongs to this same preflighted cut.
+			owner := s.checkpointOwners.works[wait.route.work]
+			if owner.row.Work.OwnerRevision == math.MaxUint64 {
+				return ErrWorkLimit
+			}
+			if err := s.checkpointRecipeRevisionLocked(wait.route.work, owner.row.Work.OwnerRevision+1); err != nil {
+				return err
+			}
+		}
 		return checkpointPrepareDecision(s, d, observedRouting)
 	}
 	cut, err := h.checkpointCoordinatorCapabilitiesLocked(r, d, metadata, groups, grantMaps, newLeases, participantPlan, workPlan, prepareRouting)
@@ -367,8 +359,7 @@ func (h *Collaboration) coordinatorCommitLocked(r *coordinatorRecord, d Coordina
 		return err
 	}
 	if cut != nil {
-		writeStop = &replacementCommitStop{}
-		h.replacementWrite = writeStop
+		h.replacementWrite = &replacementCommitStop{}
 		cut.install()
 	}
 	for _, install := range installs {
@@ -426,7 +417,7 @@ func (h *Collaboration) coordinatorCommitLocked(r *coordinatorRecord, d Coordina
 	case "request_repair":
 		h.coordinatorEndRequestLocked(r)
 		h.installReviewRepairLocked(wait, waitPlan, false)
-		launches = append(launches, func() { h.advanceRecipeLocked(wait.route.work) })
+		launches = append(launches, func() { h.advanceRecipeLocked(wait.route.work, cut != nil) })
 		h.peerFinishLocked(r.route, "repair_requested", nil)
 	case "accept", "redirect":
 		h.coordinatorEndRequestLocked(r)
@@ -463,14 +454,11 @@ func (h *Collaboration) coordinatorCommitLocked(r *coordinatorRecord, d Coordina
 		result := CoordinatorResult{Decision: copyCoordinatorDecision(d), RequestID: d.RequestID, ProposalID: d.ProposalID, State: d.Kind, Applied: true}
 		h.coordinatorStoreDecisionLocked(r, result)
 		r.checkpointDecisionID = d.ID
-		held := make([]*controller, 0, len(ids))
-		for _, id := range ids {
-			held = append(held, controllers[id])
-		}
 		cut.bindDecision(h.coordinatorRevisionLocked(held...))
 	}
 	return nil
 }
+
 func minCoordinatorDeadline(a, b time.Time) time.Time {
 	if a.Before(b) {
 		return a
@@ -521,4 +509,33 @@ func (h *Collaboration) coordinatorVariantLocked(r *coordinatorRecord, d Coordin
 		return ErrCoordinatorDecision
 	}
 	return nil
+}
+
+// The sole C3 final transaction holds h.mu and every affected controller in
+// identity order. All callers preflight before writes; deferred stops run only
+// after the controller locks are released.
+func (h *Collaboration) coordinatorFinalTransactionLocked(controllers map[string]*controller) ([]*controller, func()) {
+	ids := make([]string, 0, len(controllers))
+	for id := range controllers {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	held := make([]*controller, 0, len(ids))
+	for _, id := range ids {
+		c := controllers[id]
+		c.mu.Lock()
+		held = append(held, c)
+	}
+	finish := func() {
+		for i := len(held) - 1; i >= 0; i-- {
+			held[i].mu.Unlock()
+		}
+		if stop := h.replacementWrite; stop != nil {
+			h.replacementWrite = nil
+			if stop.requested {
+				h.stopLocked(stop.err)
+			}
+		}
+	}
+	return held, finish
 }

@@ -182,6 +182,7 @@ type CoordinatorSnapshot struct {
 }
 
 type coordinatorRecord struct {
+	historical           bool
 	checkpointDecisionID string
 	checkpoint           *checkpointCoordinatorObserver
 	row                  CoordinatorRecord
@@ -205,21 +206,22 @@ type collaborationCoordinator struct {
 	pipeline         []*pipelineEvidence
 	pipelineCapacity []*pipelineCapacity
 
-	options      CoordinatorOptions
-	participants *collaborationParticipantPolicy
-	requests     chan CoordinatorRequest
-	results      chan CoordinatorResult
-	metadata     map[string]map[string]string
-	revision     uint64
-	records      []*coordinatorRecord
-	byID         map[string]*coordinatorRecord
-	byProposal   map[string]*coordinatorRecord
-	decisions    []CoordinatorResult
-	byDecision   map[string]CoordinatorResult
-	inFlight     map[string]CoordinatorDecision
-	workers      int
-	closed       bool
-	stopped      map[string]bool
+	options             CoordinatorOptions
+	participants        *collaborationParticipantPolicy
+	requests            chan CoordinatorRequest
+	results             chan CoordinatorResult
+	metadata            map[string]map[string]string
+	revision            uint64
+	records             []*coordinatorRecord
+	byID                map[string]*coordinatorRecord
+	byProposal          map[string]*coordinatorRecord
+	decisions           []CoordinatorResult
+	byDecision          map[string]CoordinatorResult
+	inFlight            map[string]CoordinatorDecision
+	workers             int
+	historicalDecisions int
+	closed              bool
+	stopped             map[string]bool
 }
 
 func newCollaborationCoordinator(options *CoordinatorOptions, peers *collaborationPeers) (*collaborationCoordinator, error) {
@@ -497,7 +499,7 @@ func (h *Collaboration) coordinatorClosedLocked() {
 
 	h.coordinator.closed = true
 	for _, r := range h.coordinator.records {
-		if !r.route.terminal && (r.row.State == "pending" || r.row.State == "repair") {
+		if !r.historical && !r.route.terminal && (r.row.State == "pending" || r.row.State == "repair") {
 			h.coordinatorTerminateLocked(r, "rejected", ErrCoordinatorClosed)
 		}
 	}
@@ -557,6 +559,11 @@ func (h *Collaboration) coordinatorDecision(input CoordinatorDecision) {
 		return
 	}
 	d := copyCoordinatorDecision(input)
+	if r := c.byID[d.RequestID]; r != nil && r.historical || c.historicalDecision(d.ID) {
+		h.coordinatorRecordDecisionLocked(nil, d, ErrWorkUnresolved)
+		h.mu.Unlock()
+		return
+	}
 	if pending, ok := c.inFlight[d.ID]; ok {
 		if !reflect.DeepEqual(pending, d) {
 			if e := h.checkpointDecisionAuditLocked(d, "conflict", ErrPeerConflict); e != nil {
@@ -706,6 +713,9 @@ func (h *Collaboration) coordinatorDecision(input CoordinatorDecision) {
 	}()
 }
 func (h *Collaboration) coordinatorCheckLocked(r *coordinatorRecord, d CoordinatorDecision) error {
+	if r != nil && r.historical {
+		return ErrWorkUnresolved
+	}
 	c := h.coordinator
 	if c.closed || h.finished || h.peers.stopped {
 		return ErrCoordinatorClosed
@@ -848,6 +858,9 @@ func (h *Collaboration) InvalidateCoordinatorPolicy() error {
 // A terminal policy wait may still have an accepted/claimed repair prompt. Keep
 // the C2 route counted until that physical intent and its accounting settle.
 func (h *Collaboration) coordinatorTerminateLocked(r *coordinatorRecord, state string, err error) {
+	if r.historical {
+		return
+	}
 	if r.route.terminal {
 		return
 	}

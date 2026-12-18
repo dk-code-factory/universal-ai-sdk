@@ -3,6 +3,7 @@ package agents
 import (
 	"encoding/json"
 	"reflect"
+	"slices"
 	"time"
 )
 
@@ -67,6 +68,9 @@ func checkpointLivenessRow(r *workLivenessRecord) (checkpointStateRecord, error)
 				v.Handlers = append(v.Handlers, checkpointLivenessHandler{e.ID, handler.checkpoint, handler.generation, e.Ordinal, d})
 			}
 		}
+	}
+	if r.key.work != nil && r.key.work.historical && r.checkpoint != nil && r.checkpoint.row.Timer != nil {
+		v.Handlers = slices.Clone(r.checkpoint.row.Timer.Handlers)
 	}
 	id := r.checkpointID
 	if id == "" {
@@ -382,7 +386,7 @@ func checkpointLivenessHistory(r checkpointJournalRecord, previous []checkpointJ
 		if c.After != nil && c.After.Limit != nil && c.After.Limit.Lifetime != nil && c.After.Limit.Lifetime.Sharded && c.After.Limit.Lifetime.Revision != r.Before.JournalSequence+1 {
 			return checkpointFailure(errCheckpointInvalid, "lifetime_revision", nil)
 		}
-		if err := checkpointLifetimeHistory(c); err != nil {
+		if err := checkpointLifetimeHistory(c, r.Recovery != nil); err != nil {
 			return err
 		}
 		if err := checkpointHandlerHistory(r, c, previous); err != nil {

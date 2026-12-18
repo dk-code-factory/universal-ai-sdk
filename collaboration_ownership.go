@@ -554,7 +554,7 @@ func (h *Collaboration) prepareWorkEffectsLocked(e CoordinatorEffects) (*workEff
 	seen := map[effectKey]bool{}
 	for _, c := range e.Ownership {
 		w := h.byID[c.WorkID]
-		if w == nil || w.assigned == nil || w.assigned.row.Status.terminal() || w.context.Err() != nil || w.assigned.row.Revision != c.Revision || !h.policyNow().Before(w.assigned.row.Deadline) || c.Revision == ^uint64(0) {
+		if w == nil || w.historical || w.assigned == nil || w.assigned.row.Status.terminal() || w.context.Err() != nil || w.assigned.row.Revision != c.Revision || !h.policyNow().Before(w.assigned.row.Deadline) || c.Revision == ^uint64(0) {
 			return nil, ErrWorkOwnership
 		}
 		candidateKey := effectKey{"candidate", c.WorkID, c.Participant}
@@ -673,7 +673,7 @@ func (h *Collaboration) prepareWorkEffectsLocked(e CoordinatorEffects) (*workEff
 				break
 			}
 		}
-		if f == nil || f.row.WorkID != r.WorkID || f.row.Reconciled || f.row.Revision != r.FenceRevision || workOwnershipVersion(f.work) != r.Revision || r.Revision == ^uint64(0) {
+		if f == nil || f.work == nil || f.work.historical || f.row.WorkID != r.WorkID || f.row.Reconciled || f.row.Revision != r.FenceRevision || workOwnershipVersion(f.work) != r.Revision || r.Revision == ^uint64(0) {
 			return nil, ErrWorkOwnership
 		}
 		plan.reconciliations = append(plan.reconciliations, plannedReconciliation{r, f})

@@ -72,6 +72,7 @@ type ReplacementRecord struct {
 	Err                                 error
 }
 type replacementRecord struct {
+	historical bool
 	checkpoint *checkpointReplacementOwner
 	row        ReplacementRecord
 	source     *collaborationLease
@@ -108,6 +109,10 @@ func copyReplacementRecord(r ReplacementRecord) ReplacementRecord {
 // Approval uses CoordinatorRequests/CoordinatorDecision with Kind "replace".
 // Both callbacks must honor cancellation; Done waits for their actual return.
 func (h *Collaboration) EnableReplacements(o ReplacementOptions) error {
+	return h.enableReplacements(o, false)
+}
+
+func (h *Collaboration) enableReplacements(o ReplacementOptions, allocating bool) error {
 	if h == nil || o.Factory == nil || o.Validate == nil {
 		return ErrReplacement
 	}
@@ -128,7 +133,7 @@ func (h *Collaboration) EnableReplacements(o ReplacementOptions) error {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.coordinator == nil || h.prepared || h.finished || len(h.work) != 0 || h.coordinator.replacementOptions != nil {
+	if h.coordinator == nil || h.prepared && !allocating || h.finished || len(h.work) != 0 || h.coordinator.replacementOptions != nil {
 		return ErrReplacement
 	}
 	if h.ownership == nil {
@@ -249,6 +254,9 @@ func (h *Collaboration) requestReplacement(ctx context.Context, input Replacemen
 		return ReplacementRecord{}, ErrReplacement
 	}
 	if old := c.replacements[input.ID]; old != nil {
+		if old.historical {
+			return copyReplacementRecord(old.row), ErrWorkUnresolved
+		}
 		if reflect.DeepEqual(old.row.Preparation.Request, input) {
 			return copyReplacementRecord(old.row), nil
 		}
@@ -382,9 +390,15 @@ func (h *Collaboration) ReplacementAgent(id string) (*Agent, error) {
 	if r == nil {
 		return nil, ErrReplacement
 	}
+	if r.historical {
+		return nil, ErrWorkUnresolved
+	}
 	return r.candidate, r.row.Err
 }
 func (h *Collaboration) replacementFinishLocked(r *replacementRecord, state string, err error) {
+	if r.historical {
+		return
+	}
 	if r.row.State == "committed" || r.row.State == "rejected" || r.row.State == "expired" || r.row.State == "cancelled" {
 		return
 	}
@@ -398,6 +412,9 @@ func (h *Collaboration) replacementFinishLocked(r *replacementRecord, state stri
 	h.signal()
 }
 func (h *Collaboration) replacementCheckLocked(r *replacementRecord) error {
+	if r.historical {
+		return ErrWorkUnresolved
+	}
 	if h.protocolStoppedLocked() || h.coordinator.closed {
 		return ErrClosed
 	}
@@ -425,6 +442,10 @@ func (h *Collaboration) replacementCheckLocked(r *replacementRecord) error {
 // decision identity/history, revisions, worker quotas, output overflow and shutdown.
 func (h *Collaboration) replacementDecisionLocked(r *replacementRecord, d CoordinatorDecision) {
 	c := h.coordinator
+	if r.historical {
+		h.coordinatorRecordDecisionLocked(nil, d, ErrWorkUnresolved)
+		return
+	}
 	if old, ok := c.byDecision[d.ID]; ok {
 		if reflect.DeepEqual(old.Decision, d) {
 			if e := h.checkpointDecisionAuditLocked(d, "observed", old.Err); e != nil {
@@ -885,7 +906,7 @@ func (h *Collaboration) replacementFenceLocked(w *collaborationWork, a *assigned
 func (h *Collaboration) replacementBusyLocked() bool {
 	if h.coordinator != nil {
 		for _, r := range h.coordinator.replacementOrder {
-			if r.worker || r.row.State == "pending" || r.row.State == "preparing" {
+			if !r.historical && (r.worker || r.row.State == "pending" || r.row.State == "preparing") {
 				return true
 			}
 		}

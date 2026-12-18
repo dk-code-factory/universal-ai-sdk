@@ -85,6 +85,7 @@ func (h *Collaboration) checkpointPrepareCapabilityCreditLocked(build func(*Coll
 	}
 	owners := *h.checkpointOwners
 	owners.native = maps.Clone(owners.native)
+	owners.metadataUnknown = maps.Clone(owners.metadataUnknown)
 	owners.limitWorks = maps.Clone(owners.limitWorks)
 	owners.members, owners.works, owners.capabilities = maps.Clone(owners.members), maps.Clone(owners.works), maps.Clone(owners.capabilities)
 	shadow := &Collaboration{journal: b.draft, checkpointOwners: &owners, leases: h.leases, membershipRevision: h.membershipRevision, peers: h.peers}
@@ -233,11 +234,22 @@ func (h *Collaboration) checkpointMetadataLocked(alias string, values map[string
 	if _, exists := h.checkpointOwners.capabilities["metadata:"+alias]; terminal && !exists {
 		return nil
 	}
-	v, err := checkpointProjectMetadata(h.journal.snapshot.Options.Content, values, true)
+	v, err := h.checkpointOwnedMetadata(alias, values)
 	if err != nil {
 		return err
 	}
 	return h.checkpointCapabilityRowLocked(checkpointStateRecord{Kind: "metadata", ID: alias, Metadata: &checkpointMetadataRecord{Participant: alias, Revision: revision, Values: v}}, terminal, false)
+}
+func (h *Collaboration) checkpointOwnedMetadata(alias string, values map[string]string) (checkpointContentValue, error) {
+	v, err := checkpointProjectMetadata(h.journal.snapshot.Options.Content, values, true)
+	if h.checkpointOwners.metadataUnknown[alias] {
+		_, enabled := h.journal.snapshot.Options.Content.category("metadata")
+		v.State = "omitted"
+		if enabled {
+			v.State, v.FieldsOmitted = "included", true
+		}
+	}
+	return v, err
 }
 func (h *Collaboration) checkpointGroupLocked(name string, aliases []string, revision uint64) error {
 	return h.checkpointCapabilityRowLocked(checkpointStateRecord{Kind: "group", ID: name, Group: &checkpointGroupRecord{Name: name, Participants: slices.Clone(aliases), Revision: revision}}, false, false)
@@ -268,6 +280,9 @@ func (h *Collaboration) checkpointCoordinatorCapabilitiesLocked(r *coordinatorRe
 		aliases := map[string]bool{}
 		for _, m := range d.Effects.Metadata {
 			aliases[m.Participant] = true
+			// A full replacement establishes every value; an exact-key patch
+			// cannot establish the absence of fields omitted by the source.
+			delete(s.checkpointOwners.metadataUnknown, m.Participant)
 		}
 		for _, p := range d.Effects.Patches {
 			aliases[p.Participant] = true

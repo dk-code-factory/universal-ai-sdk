@@ -39,6 +39,110 @@ type checkpointDeliveryObserver struct {
 	row         checkpointDeliveryEvent
 }
 
+func (h *Collaboration) checkpointPeerProposalRow(route *peerRoute) (checkpointStateRecord, error) {
+	p := route.row.Proposal
+	content, err := checkpointProjectText(h.journal.snapshot.Options.Content, "work_messages", p.Content, nil, p.Content != "", true)
+	if err != nil {
+		return checkpointStateRecord{}, err
+	}
+	v := checkpointProposalRecord{PipelineTargetStageID: route.pipelineTarget, ProposalID: p.ProposalID, WorkID: p.WorkID, AssignmentID: p.AssignmentID, Epoch: p.Epoch, Participant: p.Participant, AgentID: p.AgentID, TaskID: p.TaskID, Group: p.Group, Revision: checkpointProjectRevision(CoordinatorRevision{Peer: p.Revision}), Content: content, RetryContent: "omitted_requires_reconciliation"}
+	v.Route = &checkpointPeerRouteState{Key: p.Key, Membership: p.MembershipRevision, Grant: p.GrantRevision, Requested: append([]string(nil), p.Recipients...), State: "pending", Error: checkpointSafeError{Category: "none"}}
+	if content.State == "included" {
+		v.RetryContent = "retained_requires_rebind"
+	}
+	if route.terminal {
+		v.Route.State, v.Route.Error = route.row.State, checkpointClassifyError(route.row.Err)
+	}
+	if v.CreatedAt, err = checkpointTime(p.CreatedAt); err != nil {
+		return checkpointStateRecord{}, err
+	}
+	if v.Deadline, err = checkpointTime(p.Deadline); err != nil {
+		return checkpointStateRecord{}, err
+	}
+	for _, candidate := range p.Candidates {
+		// The immutable admission chooses the candidate instance once. Later
+		// assignment replacement cannot retarget this historical proposal.
+		target := checkpointRecipient{Participant: candidate.Participant, AgentID: candidate.AgentID}
+		for _, a := range allWorkAssignments(route.work) {
+			if !a.row.Retired && a.row.Participant == target.Participant && a.row.AgentID == target.AgentID {
+				target.AssignmentID, target.Epoch = a.row.AssignmentID, a.row.Epoch
+				break
+			}
+		}
+		v.Candidates = append(v.Candidates, target)
+	}
+	if route.checkpoint != nil {
+		v.Candidates = route.checkpoint.row.Proposal.Candidates
+	}
+	return checkpointStateRecord{Kind: "proposal", ID: p.ProposalID, Proposal: &v}, nil
+}
+
+func (h *Collaboration) checkpointPeerProposalLocked(route *peerRoute) error {
+	if h.journal == nil {
+		return nil
+	}
+	row, err := h.checkpointPeerProposalRow(route)
+	if err != nil {
+		return err
+	}
+	if err = h.checkpointLifetimeFits(row); err != nil {
+		return err
+	}
+	id, err := h.checkpointReserve("peer_proposal", 1, 1, 1)
+	if err != nil {
+		return err
+	}
+	record := checkpointJournalRecord{Owner: "peer", Kind: "peer_proposal", Mutation: "logical", Disposition: "applied", Error: checkpointSafeError{Category: "none"}}
+	if err = h.checkpointRowsLocked(id, record, true, row); err != nil {
+		_ = h.journal.cancel(id)
+		return err
+	}
+	route.checkpoint = &checkpointStateOwner{id, row}
+	return nil
+}
+
+func (h *Collaboration) checkpointPeerClosedLocked(route *peerRoute) {
+	if route.checkpoint == nil {
+		return
+	}
+	row, err := h.checkpointPeerProposalRow(route)
+	if err == nil {
+		record := checkpointJournalRecord{Owner: "peer", Kind: "peer_proposal", Mutation: "logical", Disposition: "applied", Terminal: true, Error: checkpointSafeError{Category: "none"}}
+		err = h.checkpointRowsLocked(route.checkpoint.reservation, record, false, row)
+	}
+	if err != nil {
+		h.checkpointFailLocked(err)
+		return
+	}
+	route.checkpoint.row = row
+}
+
+func checkpointValidatePeerProposal(r checkpointJournalRecord, previous []checkpointJournalRecord) bool {
+	if r.Kind != "peer_proposal" {
+		for _, c := range r.Changes {
+			if c.After != nil && c.After.Proposal != nil && c.After.Proposal.Route != nil {
+				return false
+			}
+		}
+		return true
+	}
+	if r.Owner != "peer" || r.Mutation != "logical" || r.Disposition != "applied" || len(r.Changes) != 1 || len(r.References) != 0 || r.Native != nil || r.Coordinator != nil || r.PeerDecision != nil || r.DeliveryEvent != nil || r.Callback != nil || r.StatusPolicy != nil || r.Supervisor != nil || r.ReplacementPreparation != nil || r.CoordinatorDecision != nil || r.Recovery != nil || r.RequestID+r.RootID+r.ParentID != "" || r.Attempt != 0 || r.Error != (checkpointSafeError{Category: "none"}) {
+		return false
+	}
+	c := r.Changes[0]
+	if c.After == nil || c.After.Proposal == nil || c.After.Proposal.Route == nil || c.After.ID != c.After.Proposal.ProposalID || r.Terminal != (c.After.Proposal.Route.State != "pending") || r.Terminal != (c.Before != nil) {
+		return false
+	}
+	for _, old := range previous {
+		for _, change := range old.Changes {
+			if change.After != nil && change.After.Kind == "proposal" && change.After.ID == c.After.ID && old.ReservationID != r.ReservationID {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func checkpointDeliveryTerminal(phase string) bool {
 	return checkpointOneOf(phase, "delivered", "completed", "failed", "cancelled", "invalidated")
 }
@@ -123,6 +227,9 @@ func checkpointDeliveryAuthorization(v checkpointDeliveryEvent, records []checkp
 
 func checkpointValidateDelivery(r checkpointJournalRecord, previous []checkpointJournalRecord, content checkpointContentConfiguration, l checkpointReadLimits, maxHistory uint64) error {
 	fail := func() error { return checkpointFailure(errCheckpointInvalid, "delivery_history", nil) }
+	if !checkpointValidatePeerProposal(r, previous) {
+		return fail()
+	}
 	if (r.PeerDecision != nil || r.DeliveryEvent != nil) && (r.Native != nil || r.Coordinator != nil || r.Callback != nil || r.StatusPolicy != nil || len(r.Changes)+len(r.References) != 0 || r.RequestID+r.RootID+r.ParentID != "" || r.Attempt != 0 || r.Disposition != "observed") {
 		return fail()
 	}

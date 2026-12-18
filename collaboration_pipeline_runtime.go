@@ -606,7 +606,7 @@ func (h *Collaboration) advancePipelineLocked() {
 	}
 	g := h.pipeline.Graph
 	for _, w := range h.work {
-		if w.pipeline == nil {
+		if w.historical || w.pipeline == nil {
 			continue
 		}
 		if w.context.Err() != nil || w.assigned.row.Status.terminal() {
@@ -726,7 +726,7 @@ func (h *Collaboration) pipelineSealSkippedLocked(w *collaborationWork, a *assig
 // or accounting. Accepted actual tasks remain physical obligations until return.
 func (h *Collaboration) pipelineTerminalLocked(w *collaborationWork) {
 	defer h.checkpointPipelineObserveLocked()
-	if w.pipeline == nil || !w.assigned.row.Status.terminal() {
+	if w.historical || w.pipeline == nil || !w.assigned.row.Status.terminal() {
 		return
 	}
 	for _, a := range w.assigned.assignments {

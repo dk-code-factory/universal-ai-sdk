@@ -65,16 +65,20 @@ func (r CheckpointPreparationReceipt) Confirmed() bool       { return r.confirme
 // Exact retries return the same core and receipt; another request needs another
 // owner. Closing the core never frees this owner for a different source.
 type CheckpointPreparation struct {
-	mu          sync.Mutex
-	core        *Collaboration
-	receipt     CheckpointPreparationReceipt
-	bindings    []CheckpointBinding
-	reservation *CheckpointReservation
-	readLimits  checkpointReadLimits // normalized caller-owned source ceilings
+	mu              sync.Mutex
+	core            *Collaboration
+	receipt         CheckpointPreparationReceipt
+	bindings        []CheckpointBinding
+	reservation     *CheckpointReservation
+	readLimits      checkpointReadLimits // normalized caller-owned source ceilings
+	configuration   *CheckpointRecoveryConfiguration
+	resume          *checkpointResumeAttempt
+	recoveryOptions collaborationOptions
 }
 
 type checkpointBindingIdentity struct{ Participant, SourceAgentID, AgentID string }
 type checkpointPreparationIdentity struct {
+	Configuration               string `json:",omitempty"`
 	ID, ArtifactDigest          string
 	Confirmed, AllowUnconfirmed bool
 	Bindings                    []checkpointBindingIdentity
@@ -89,6 +93,10 @@ type checkpointPreparationIdentity struct {
 // policy identities cannot reinstall old state. Candidate reservation, current
 // callable authority and atomic activation require later explicit operations.
 func (p *CheckpointPreparation) Prepare(ctx context.Context, request CheckpointPreparationRequest) (*Collaboration, CheckpointPreparationReceipt, error) {
+	return p.prepare(ctx, request, nil)
+}
+
+func (p *CheckpointPreparation) prepare(ctx context.Context, request CheckpointPreparationRequest, configuration *CheckpointRecoveryConfiguration) (*Collaboration, CheckpointPreparationReceipt, error) {
 	fail := func(err error) (*Collaboration, CheckpointPreparationReceipt, error) {
 		return nil, CheckpointPreparationReceipt{}, err
 	}
@@ -187,6 +195,9 @@ func (p *CheckpointPreparation) Prepare(ctx context.Context, request CheckpointP
 	bindings := append([]CheckpointBinding(nil), request.Bindings...)
 	sort.Slice(bindings, func(i, j int) bool { return bindings[i].Participant < bindings[j].Participant })
 	identity := checkpointPreparationIdentity{ID: request.ID, ArtifactDigest: source.ArtifactDigest(), Confirmed: confirmed, AllowUnconfirmed: request.AllowUnconfirmed, Policies: policies, Limits: l}
+	if configuration != nil {
+		identity.Configuration = configuration.id
+	}
 	seen := map[string]bool{}
 	for i, binding := range bindings {
 		if !checkpointRecordLabel(binding.Participant) || !checkpointRecordLabel(binding.SourceAgentID) || binding.Agent == nil || binding.Agent.c == nil || participants[binding.Participant] != binding.SourceAgentID || i > 0 && bindings[i-1].Participant == binding.Participant || seen[binding.Agent.c.id] {
@@ -217,11 +228,33 @@ func (p *CheckpointPreparation) Prepare(ctx context.Context, request CheckpointP
 		}
 		return p.core, p.receipt, nil
 	}
-	core, err := newPreparedCollaboration(ctx, collaborationOptions{})
+	options := collaborationOptions{}
+	if configuration != nil {
+		options = checkpointCopyConfiguration(reflect.ValueOf(configuration.options)).Interface().(collaborationOptions)
+	}
+	core, err := newPreparedCollaboration(ctx, options)
 	if err != nil {
 		return fail(err)
 	}
+	if configuration != nil {
+		core.mu.Lock()
+		core.id = d.CollaborationID
+		if core.limits != nil {
+			core.limits.id = core.id
+		}
+		err = checkpointRecoverySupervisor(core, d, configuration.supervisor)
+		if err == nil {
+			err = checkpointRecoveryCeilings(core, d)
+		}
+		p.recoveryOptions = checkpointRecoveryInstalledOptions(core)
+		core.mu.Unlock()
+		if err != nil {
+			_ = core.Close()
+			return fail(err)
+		}
+	}
 	p.core, p.bindings, p.readLimits = core, bindings, readLimits
+	p.configuration = configuration
 	p.receipt = CheckpointPreparationReceipt{id: request.ID, digest: digest, source: source, confirmed: confirmed}
 	return core, p.receipt, nil
 }
