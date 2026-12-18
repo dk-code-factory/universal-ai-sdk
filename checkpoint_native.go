@@ -446,7 +446,10 @@ func (o *checkpointNativeObserver) accounting(cost Spending, invoked bool, ledge
 	return o.observe("accounted", cost.TaskID, invoked, &money, nil)
 }
 
-func checkpointTerminalValidation(_ string, options checkpointJournalOptions) uint64 {
+func checkpointTerminalValidation(kind string, options checkpointJournalOptions) uint64 {
+	if kind == "liveness" || kind == "liveness_handler_ref" {
+		return 3*options.MaxBytes + options.MaxRecordBytes + checkpointLivenessCopyBudget(options)
+	}
 	return 3*options.MaxBytes + options.MaxRecordBytes
 }
 func checkpointLegacyTerminalValidation(kind string, options checkpointJournalOptions) uint64 {

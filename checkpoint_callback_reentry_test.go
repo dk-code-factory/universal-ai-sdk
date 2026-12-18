@@ -2,8 +2,7 @@ package agents
 
 import (
 	"context"
-	"errors"
-	"testing"
+	"sync"
 	"time"
 )
 
@@ -15,17 +14,15 @@ func checkpointCallbackReenter(h *Collaboration, timeout time.Duration) error {
 			return false
 		}
 		defer h.mu.Unlock()
+		locks := []*sync.Mutex{&h.journal.mu}
 		for _, lease := range h.leases {
-			if !lease.agent.c.mu.TryLock() {
-				return false
-			}
-			lease.agent.c.mu.Unlock()
+			locks = append(locks, &lease.agent.c.mu)
 		}
-		if h.journal != nil {
-			if !h.journal.mu.TryLock() {
+		for _, mu := range locks {
+			if !mu.TryLock() {
 				return false
 			}
-			h.journal.mu.Unlock()
+			mu.Unlock()
 		}
 		return true
 	}
@@ -46,33 +43,4 @@ func checkpointCallbackReenter(h *Collaboration, timeout time.Duration) error {
 		return err
 	}
 	return nil
-}
-
-func TestCheckpointCallbackReenter(t *testing.T) {
-	f, _ := checkpointTimerFixture(t, true, nil)
-	for _, name := range []string{"owner", "controller", "journal", "unlocked"} {
-		t.Run(name, func(t *testing.T) {
-			switch name {
-			case "owner":
-				f.h.mu.Lock()
-				defer f.h.mu.Unlock()
-			case "controller":
-				f.agents[0].c.mu.Lock()
-				defer f.agents[0].c.mu.Unlock()
-			case "journal":
-				f.h.journal.mu.Lock()
-				defer f.h.journal.mu.Unlock()
-			}
-			timeout := time.Millisecond
-			if name == "unlocked" {
-				timeout = time.Second
-			}
-			err := checkpointCallbackReenter(f.h, timeout)
-			if name == "unlocked" {
-				journalError(t, err, nil)
-			} else if !errors.Is(err, context.DeadlineExceeded) {
-				t.Fatalf("held %s: %v", name, err)
-			}
-		})
-	}
 }

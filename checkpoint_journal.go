@@ -502,7 +502,11 @@ func (j *checkpointJournal) transactionClaim(stage *checkpointJournalStage, clai
 		validationReserved -= r.TerminalValidation
 		terminalHistory -= r.Terminal.Entries
 	}
-	if !checkpointBudgetFits(stage.cost, remaining) || uint64(len(j.history)) > j.snapshot.Options.MaxHistory-stage.cost.History || !checkpointJournalHistoryFits(stage.rows, terminalHistory, j.snapshot.Options.MaxRecordHistory) || stage.validation > j.snapshot.Options.MaxValidationBytes-j.snapshot.ValidationUsed-validationReserved-j.transientValidation {
+	validation := stage.validation
+	if stage.record.Terminal && (r.Kind == "liveness" || r.Kind == "liveness_handler_ref") {
+		validation += checkpointLivenessCopyBudget(j.snapshot.Options)
+	}
+	if !checkpointBudgetFits(stage.cost, remaining) || uint64(len(j.history)) > j.snapshot.Options.MaxHistory-stage.cost.History || !checkpointJournalHistoryFits(stage.rows, terminalHistory, j.snapshot.Options.MaxRecordHistory) || validation > j.snapshot.Options.MaxValidationBytes-j.snapshot.ValidationUsed-validationReserved-j.transientValidation {
 		return fail(errCheckpointLimit, "journal_append_capacity")
 	}
 	r.Accepted = true

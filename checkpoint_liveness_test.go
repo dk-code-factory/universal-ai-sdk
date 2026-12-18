@@ -24,9 +24,8 @@ func checkpointTimerStart(t *testing.T, f *assignedFixture, id string) collabora
 	w := assignedInput(id, false)
 	w.Assignments = w.Assignments[:1]
 	f.input <- w
-	if r := collabReceive(t, f.h.AssignedAdmissions()); !r.Admitted {
-		t.Fatal(r)
-	}
+	r := collabReceive(t, f.h.AssignedAdmissions())
+	journalFailIf(t, !r.Admitted, r)
 	return collabReceive(t, f.sessions)
 }
 func checkpointTimerRows(t *testing.T, h *Collaboration) []checkpointTimerRecord {
@@ -55,46 +54,31 @@ func TestCheckpointLivenessOriginalUpdateAndPhysical(t *testing.T) {
 			initial := checkpointTimerStart(t, f, "timer")
 			checkpointTimerInitialDone(t, f, initial)
 			first := checkpointTimerRows(t, f.h)[0]
-			if !first.Armed || first.Generation != 1 || !first.Deadline.Present || first.AnnouncementTaskID != initial.request.TaskID {
-				t.Fatal(first)
-			}
+			journalFailIf(t, !first.Armed || first.Generation != 1 || !first.Deadline.Present || first.AnnouncementTaskID != initial.request.TaskID, first)
 			livenessTick(f.h, clock, 99*time.Millisecond)
-			if len(checkpointTimerRows(t, f.h)[0].Pings) != 0 {
-				t.Fatal("early ping")
-			}
+			journalFailIf(t, len(checkpointTimerRows(t, f.h)[0].Pings) != 0, "early ping")
 			livenessTick(f.h, clock, time.Millisecond)
 			ping := collabReceive(t, f.sessions)
 			before := checkpointTimerRows(t, f.h)[0]
 			livenessReport(t, ping, "progress", "explicit")
 			collabReceive(t, f.h.WorkStatusResults())
 			after := checkpointTimerRows(t, f.h)[0]
-			if after.Generation != 2 || after.UpdateSequence != 1 || after.LastReportID == "" || after.Deadline != first.Deadline || after.Logical || !after.Physical || after.Pings[0].Generation != 1 || after.Pings[0].IssuedAt != before.Pings[0].IssuedAt || after.Pings[0].ResponseDeadline != before.Pings[0].ResponseDeadline {
-				t.Fatal(first, before, after)
-			}
+			journalFailIf(t, after.Generation != 2 || after.UpdateSequence != 1 || after.LastReportID == "" || after.Deadline != first.Deadline || after.Logical || !after.Physical || after.Pings[0].Generation != 1 || after.Pings[0].IssuedAt != before.Pings[0].IssuedAt || after.Pings[0].ResponseDeadline != before.Pings[0].ResponseDeadline, first, before, after)
 			native := nativeLast(t, f.h)
-			if native.Liveness == nil || native.Liveness.PingID != after.Pings[0].ID || native.IntentID != after.Pings[0].NativeIntentID || !native.Physical.Accepted || native.Physical.Returned {
-				t.Fatal(native)
-			}
+			journalFailIf(t, native.Liveness == nil || native.Liveness.PingID != after.Pings[0].ID || native.IntentID != after.Pings[0].NativeIntentID || !native.Physical.Accepted || native.Physical.Returned, native)
 			checkpointPipelineDocument(t, f.h)
 			close(ping.finish)
 			collabEventually(t, func() bool { return !checkpointTimerRows(t, f.h)[0].Physical })
 			got := checkpointTimerRows(t, f.h)[0]
-			if got.Pings[0].Physical || got.Pings[0].Logical {
-				t.Fatal(got)
-			}
+			journalFailIf(t, got.Pings[0].Physical || got.Pings[0].Logical, got)
 			f.control <- CollaborationControl{CancelWorkID: "timer"}
 			collabReceive(t, f.h.AssignedOutcomes())
-			if !checkpointTimerRows(t, f.h)[0].Retired {
-				t.Fatal("timer not retired")
-			}
+			journalFailIf(t, !checkpointTimerRows(t, f.h)[0].Retired, "timer not retired")
 			checkpointPipelineDocument(t, f.h)
 			raw := documentJSON(t, nativeDocument(t, f.h))
-			if bytes.Contains(raw, []byte("explicit update")) || bytes.Contains(raw, []byte("shared goal")) {
-				t.Fatal("content off leaked")
-			}
-			if _, e := f.h.CaptureCheckpoint(context.Background()); !errors.Is(e, ErrCheckpointUnsupported) {
-				t.Fatal(e)
-			}
+			journalFailIf(t, bytes.Contains(raw, []byte("explicit update")) || bytes.Contains(raw, []byte("shared goal")), "content off leaked")
+			_, e := f.h.CaptureCheckpoint(context.Background())
+			journalFailIf(t, !errors.Is(e, ErrCheckpointUnsupported), e)
 		})
 	}
 }
@@ -158,9 +142,7 @@ func TestCheckpointLivenessAcceptedBeforeQueuedAndRejectedPermit(t *testing.T) {
 					return false
 				})
 			}
-			if !reject && p.record.row.Pings[0].Accepted {
-				t.Fatal("receipt callback escaped owner lock")
-			}
+			journalFailIf(t, !reject && p.record.row.Pings[0].Accepted, "receipt callback escaped owner lock")
 			f.h.liveness.retireLocked(p.record, "cancelled")
 			f.h.mu.Unlock()
 			locked = false
@@ -169,9 +151,7 @@ func TestCheckpointLivenessAcceptedBeforeQueuedAndRejectedPermit(t *testing.T) {
 			}
 			e := submitErr
 			if reject {
-				if task != nil || !errors.Is(e, ErrQueueFull) || p.acceptance.Load() != 1 {
-					t.Fatal(task, e, p.acceptance.Load())
-				}
+				journalFailIf(t, task != nil || !errors.Is(e, ErrQueueFull) || p.acceptance.Load() != 1, task, e, p.acceptance.Load())
 				journalError(t, r.checkpoint.outcome(Result{}, e), nil)
 				journalError(t, r.checkpoint.observe("waited", "", false, nil, e), nil)
 				f.h.mu.Lock()
@@ -182,7 +162,9 @@ func TestCheckpointLivenessAcceptedBeforeQueuedAndRejectedPermit(t *testing.T) {
 				journalError(t, e, nil)
 				session := collabReceive(t, f.sessions)
 				close(session.finish)
-				result, e := task.Wait(context.Background())
+				wait, cancel := context.WithTimeout(context.Background(), time.Second)
+				defer cancel()
+				result, e := task.Wait(wait)
 				journalError(t, r.checkpoint.outcome(result, e), nil)
 				journalError(t, r.checkpoint.observe("waited", result.TaskID, false, nil, e), nil)
 				f.h.mu.Lock()
@@ -190,59 +172,73 @@ func TestCheckpointLivenessAcceptedBeforeQueuedAndRejectedPermit(t *testing.T) {
 				f.h.mu.Unlock()
 			}
 			got := checkpointTimerRows(t, f.h)[0]
-			if !got.Retired || got.Physical || len(got.Pings) != 1 {
-				t.Fatal(got)
-			}
+			journalFailIf(t, !got.Retired || got.Physical || len(got.Pings) != 1, got)
 			n := nativeLast(t, f.h)
-			if n.Liveness == nil || n.Physical.Accepted == reject || !n.Physical.Settled {
-				t.Fatal(n)
-			}
+			journalFailIf(t, n.Liveness == nil || n.Physical.Accepted == reject || !n.Physical.Settled, n)
 			checkpointPipelineDocument(t, f.h)
 		})
 	}
 }
 
 func TestCheckpointLivenessReplacementOriginalLifetime(t *testing.T) {
-	f, clock := checkpointTimerFixture(t, true, nil)
-	candidate := replacementCandidate(t, f, "a", true)
-	journalError(t, f.h.EnableReplacements(ReplacementOptions{Factory: func(context.Context, ReplacementPreparation) (*Agent, error) { return candidate, nil }, Validate: func(context.Context, ReplacementCandidate) error { return nil }}), nil)
-	initial := checkpointTimerStart(t, f, "replace")
-	checkpointTimerInitialDone(t, f, initial)
-	livenessTick(f.h, clock, 100*time.Millisecond)
-	ping := collabReceive(t, f.sessions)
-	livenessReport(t, ping, "progress", "before-replacement")
-	collabReceive(t, f.h.WorkStatusResults())
-	before := checkpointTimerRows(t, f.h)[0]
-	request := replacementRequest(t, f.h, "timer-replace")
-	r, e := f.h.RequestReplacement(context.Background(), request)
-	journalError(t, e, nil)
-	replacementApprove(t, f.h, r)
-	result := replacementAwait(t, f.h, request.ID, func(r ReplacementRecord) bool { return r.Applied || r.Err != nil })
-	if !result.Applied {
-		t.Fatal(result)
-	}
-	rows := checkpointTimerRows(t, f.h)
-	if len(rows) != 2 || !rows[0].Retired || !rows[0].Physical || rows[1].Epoch != 2 || rows[1].Armed || rows[0].Deadline != rows[1].Deadline || rows[0].Deadline != before.Deadline || rows[0].AgentID == rows[1].AgentID {
-		t.Fatal(rows)
-	}
-	s, _, _ := runtimeJournalState(t, f.h)
-	timers := 0
-	for _, record := range s.Records {
-		if record.ReplacementBatch != nil {
-			for _, c := range record.Changes {
-				if c.After.Timer != nil {
-					timers++
+	for _, overflow := range []bool{false, true} {
+		t.Run(map[bool]string{false: "updated", true: "receipt_overflow"}[overflow], func(t *testing.T) {
+			f, clock := checkpointTimerFixture(t, true, func(o *collaborationOptions) {
+				if overflow {
+					o.WorkLiveness.ReceiptCapacity = 2
+				}
+			})
+			candidate := replacementCandidate(t, f, "a", true)
+			journalError(t, f.h.EnableReplacements(ReplacementOptions{Factory: func(context.Context, ReplacementPreparation) (*Agent, error) { return candidate, nil }, Validate: func(context.Context, ReplacementCandidate) error { return nil }}), nil)
+			initial := checkpointTimerStart(t, f, "replace")
+			checkpointTimerInitialDone(t, f, initial)
+			livenessTick(f.h, clock, 100*time.Millisecond)
+			ping := collabReceive(t, f.sessions)
+			if !overflow {
+				livenessReport(t, ping, "progress", "before-replacement")
+				collabReceive(t, f.h.WorkStatusResults())
+			}
+			before := checkpointTimerRows(t, f.h)[0]
+			request := replacementRequest(t, f.h, "timer-replace")
+			r, e := f.h.RequestReplacement(context.Background(), request)
+			journalError(t, e, nil)
+			q := collabReceive(t, f.h.CoordinatorRequests())
+			journalFailIf(t, q.Replacement == nil || q.Replacement.Digest != r.Preparation.Digest, q)
+			approved := make(chan struct{})
+			go func() {
+				f.h.coordinatorDecision(CoordinatorDecision{ID: "replace", RequestID: q.ID, ProposalID: q.Proposal.ProposalID, Kind: "replace", Revision: q.Revision})
+				close(approved)
+			}()
+			collabDone(t, approved)
+			result := replacementAwait(t, f.h, request.ID, func(r ReplacementRecord) bool { return r.Applied || r.Err != nil })
+			journalFailIf(t, !result.Applied, result)
+			if overflow {
+				journalFailIf(t, !errors.Is(f.h.Err(), ErrCollaborationOverflow), f.h.Err())
+				close(ping.finish)
+				collabEventually(t, func() bool { return !checkpointTimerRows(t, f.h)[0].Physical })
+				checkpointPipelineDocument(t, f.h)
+				return
+			}
+			rows := checkpointTimerRows(t, f.h)
+			journalFailIf(t, len(rows) != 2 || !rows[0].Retired || !rows[0].Physical || rows[1].Epoch != 2 || rows[1].Armed || rows[0].Deadline != rows[1].Deadline || rows[0].Deadline != before.Deadline || rows[0].AgentID == rows[1].AgentID, rows)
+			s, _, _ := runtimeJournalState(t, f.h)
+			timers := 0
+			for _, record := range s.Records {
+				if record.ReplacementBatch != nil {
+					for _, c := range record.Changes {
+						if c.After.Timer != nil {
+							timers++
+						}
+					}
 				}
 			}
-		}
+			journalFailIf(t, timers != 2, "timer transition escaped interval", timers)
+			checkpointPipelineDocument(t, f.h)
+			close(ping.finish)
+			collabEventually(t, func() bool { return !checkpointTimerRows(t, f.h)[0].Physical })
+			checkpointPipelineDocument(t, f.h)
+		})
 	}
-	if timers != 2 {
-		t.Fatal("timer transition escaped interval", timers)
-	}
-	checkpointPipelineDocument(t, f.h)
-	close(ping.finish)
-	collabEventually(t, func() bool { return !checkpointTimerRows(t, f.h)[0].Physical })
-	checkpointPipelineDocument(t, f.h)
 }
 
 func TestCheckpointLivenessLegacyCloseAndAdmissionRollback(t *testing.T) {
@@ -259,27 +255,21 @@ func TestCheckpointLivenessLegacyCloseAndAdmissionRollback(t *testing.T) {
 	h.journal.mu.Unlock()
 	h.mu.Unlock()
 	input <- Work{ID: "provisional", Assignee: "p", Goal: "private"}
-	if r := collabReceive(t, h.Admissions()); r.Admitted {
-		t.Fatal(r)
-	}
+	receipt := collabReceive(t, h.Admissions())
+	journalFailIf(t, receipt.Admitted, receipt)
 	after, _, _ := runtimeJournalState(t, h)
-	if before.Used != after.Used || before.Reserved != after.Reserved || len(checkpointTimerRows(t, h)) != 0 {
-		t.Fatal("provisional timer published")
-	}
+	journalFailIf(t, before.Used != after.Used || before.Reserved != after.Reserved || len(checkpointTimerRows(t, h)) != 0, "provisional timer published")
 	h.mu.Lock()
 	h.journal.mu.Lock()
 	h.journal.snapshot.Options.MaxReservations = limit
 	h.journal.mu.Unlock()
 	h.mu.Unlock()
 	input <- Work{ID: "legacy", Assignee: "p", Goal: "private"}
-	if r := collabReceive(t, h.Admissions()); !r.Admitted {
-		t.Fatal(r)
-	}
+	receipt = collabReceive(t, h.Admissions())
+	journalFailIf(t, !receipt.Admitted, receipt)
 	collabDone(t, entered)
 	timer := checkpointTimerRows(t, h)[0]
-	if timer.Epoch != 0 || timer.OriginalEpoch != 1 || timer.AssignmentID != "" || !timer.Armed {
-		t.Fatal(timer)
-	}
+	journalFailIf(t, timer.Epoch != 0 || timer.OriginalEpoch != 1 || timer.AssignmentID != "" || !timer.Armed, timer)
 	closed := make(chan struct{})
 	go func() { h.Close(); close(closed) }()
 	collabEventually(t, func() bool { return checkpointTimerRows(t, h)[0].Retired })
@@ -319,15 +309,11 @@ func TestCheckpointLivenessProtectedReturnAndHandlerReferences(t *testing.T) {
 	journalError(t, collabReceive(t, guarded), nil)
 	collabDone(t, entered)
 	first := checkpointTimerRows(t, f.h)[0]
-	if first.EscalationsIssued != 1 || len(first.Handlers) != 1 || first.Handlers[0].Generation != 1 {
-		t.Fatal(first)
-	}
+	journalFailIf(t, first.EscalationsIssued != 1 || len(first.Handlers) != 1 || first.Handlers[0].Generation != 1, first)
 	livenessReport(t, ping, "progress", "updated-handler")
 	collabReceive(t, f.h.WorkStatusResults())
 	next := checkpointTimerRows(t, f.h)[0]
-	if next.Generation != 2 || len(next.Handlers) != 1 || next.Handlers[0] != first.Handlers[0] || !next.Physical {
-		t.Fatal(next)
-	}
+	journalFailIf(t, next.Generation != 2 || len(next.Handlers) != 1 || next.Handlers[0] != first.Handlers[0] || !next.Physical, next)
 	f.h.mu.Lock()
 	f.h.journal.mu.Lock()
 	maximum := f.h.journal.snapshot.Options.MaxEntries
@@ -338,9 +324,7 @@ func TestCheckpointLivenessProtectedReturnAndHandlerReferences(t *testing.T) {
 	f.h.mu.Unlock()
 	close(ping.finish)
 	collabEventually(t, func() bool { return !checkpointTimerRows(t, f.h)[0].Physical })
-	if len(checkpointTimerRows(t, f.h)[0].Handlers) != 1 {
-		t.Fatal("ping return lost independent handler ownership")
-	}
+	journalFailIf(t, len(checkpointTimerRows(t, f.h)[0].Handlers) != 1, "ping return lost independent handler ownership")
 	once.Do(func() { close(release) })
 	collabEventually(t, func() bool {
 		rows := checkpointTimerRows(t, f.h)
@@ -352,9 +336,7 @@ func TestCheckpointLivenessProtectedReturnAndHandlerReferences(t *testing.T) {
 	f.h.journal.mu.Unlock()
 	f.h.mu.Unlock()
 	final := checkpointTimerRows(t, f.h)[0]
-	if !final.Retired || final.Generation != 2 || final.Deadline != first.Deadline {
-		t.Fatal(final)
-	}
+	journalFailIf(t, !final.Retired || final.Generation != 2 || final.Deadline != first.Deadline, final)
 	checkpointPipelineDocument(t, f.h)
 }
 
@@ -381,8 +363,37 @@ func TestCheckpointLivenessStrictOriginalBinding(t *testing.T) {
 	row := checkpointTimerRows(t, f.h)[0]
 	changed := row
 	changed.Deadline.Seconds++
-	if checkpointLivenessCompatible(&row, &changed) {
-		t.Fatal("original deadline changed")
-	}
+	journalFailIf(t, checkpointLivenessCompatible(&row, &changed), "original deadline changed")
 	close(ping.finish)
+}
+
+func TestCheckpointLivenessClaimAndProtectedValidation(t *testing.T) {
+	f, clock := checkpointTimerFixture(t, true, nil)
+	w := ownershipWork("claim", "")
+	w.Assignments[0].Claimable = true
+	w.Assignments[0].Candidates = []string{"a"}
+	before := admitOwnershipWork(t, f, w)
+	applyOwnership(t, f.h, "claim", ownershipChange(before, "claim", "a"))
+	initial := collabReceive(t, f.sessions)
+	checkpointTimerInitialDone(t, f, initial)
+	livenessTick(f.h, clock, 100*time.Millisecond)
+	ping := collabReceive(t, f.sessions)
+	timer := checkpointTimerRows(t, f.h)[0]
+	journalFailIf(t, !timer.Armed || !timer.Physical || timer.AnnouncementTaskID != initial.request.TaskID || timer.Epoch != before.Assignments[0].Epoch+1, timer)
+	close(ping.finish)
+	collabEventually(t, func() bool { return !checkpointTimerRows(t, f.h)[0].Physical })
+	f.h.mu.Lock()
+	f.h.journal.mu.Lock()
+	saved := f.h.journal.snapshot.ValidationUsed
+	exhausted := f.h.journal.snapshot.Options.MaxValidationBytes - f.h.journal.snapshot.ValidationReserved
+	f.h.journal.snapshot.ValidationUsed = exhausted
+	f.h.journal.mu.Unlock()
+	f.h.liveness.retireLocked(f.h.liveness.rows[0], "deadline")
+	retired := f.h.liveness.rows[0].checkpoint.reservation == ""
+	f.h.journal.mu.Lock()
+	f.h.journal.snapshot.ValidationUsed -= exhausted - saved
+	f.h.journal.mu.Unlock()
+	f.h.mu.Unlock()
+	journalFailIf(t, !retired || f.h.Err() != nil, retired, f.h.Err())
+	checkpointPipelineDocument(t, f.h)
 }

@@ -92,10 +92,18 @@ func checkpointLivenessFits(h *Collaboration, row checkpointStateRecord) error {
 }
 func checkpointLivenessWrite(s *Collaboration, r *workLivenessRecord, original *checkpointStateOwner, reservation string) (*checkpointStateOwner, error) {
 	cost := uint64(len(r.row.Pings)+len(r.row.Escalations)+1) * 2048
-	if err := s.journal.chargeLiveness(cost); err != nil {
-		return nil, err
+	protected := original != nil && (reservation != "" || r.row.Retired && !r.row.PhysicalOutstanding && original.reservation != "")
+	if protected {
+		// Protected terminals reserve their projection together with validation.
+		if cost > checkpointLivenessCopyBudget(s.journal.snapshot.Options) {
+			return nil, checkpointFailure(errCheckpointLimit, "timer_copy_bytes", nil)
+		}
+	} else {
+		if err := s.journal.chargeLiveness(cost); err != nil {
+			return nil, err
+		}
+		defer func() { s.journal.mu.Lock(); s.journal.transientValidation -= cost; s.journal.mu.Unlock() }()
 	}
-	defer func() { s.journal.mu.Lock(); s.journal.transientValidation -= cost; s.journal.mu.Unlock() }()
 	row, err := checkpointLivenessRow(r)
 	if err != nil {
 		return nil, err
@@ -140,6 +148,10 @@ func checkpointLivenessWrite(s *Collaboration, r *workLivenessRecord, original *
 	return &checkpointStateOwner{id, row}, nil
 }
 func (l *collaborationLiveness) checkpointLocked(r *workLivenessRecord) {
+	if l != nil && l.owner.replacementWrite != nil {
+		r.checkpointPrepared = false
+		return
+	}
 	if r.checkpointPrepared {
 		r.checkpointPrepared = false
 		return
@@ -182,33 +194,41 @@ func (h *Collaboration) checkpointLivenessTransfer(s *Collaboration, p *workEffe
 			continue
 		}
 		old := h.liveness.byKey[workLivenessKey{change.work, change.old}]
-		if old == nil || old.checkpoint == nil {
-			continue
+		deadline, _ := change.work.context.Deadline()
+		if change.work.assigned != nil {
+			deadline = change.work.assigned.row.Deadline
 		}
-		if err := s.journal.chargeLiveness(uint64(len(old.row.Pings)+len(old.row.Escalations)+1) * 1024); err != nil {
-			return err
+		if old != nil {
+			deadline = old.row.Deadline
+			if err := s.journal.chargeLiveness(uint64(len(old.row.Pings)+len(old.row.Escalations)+1) * 1024); err != nil {
+				return err
+			}
+			copy := *old
+			copy.row.Retired, copy.row.Armed, copy.row.LogicalOutstanding = true, false, false
+			copy.row.Reason = "reassigned"
+			copy.row.NextDeadline = time.Time{}
+			copy.row.Pings = append([]WorkPingReceipt(nil), old.row.Pings...)
+			for i := range copy.row.Pings {
+				copy.row.Pings[i].Logical = false
+			}
+			owner, err := checkpointLivenessWrite(s, &copy, old.checkpoint, "")
+			if err != nil {
+				return err
+			}
+			*installs = append(*installs, func() { old.checkpoint = owner; old.checkpointPrepared = true })
 		}
-		copy := *old
-		copy.row = old.row
-		copy.row.Retired, copy.row.Armed, copy.row.LogicalOutstanding = true, false, false
-		copy.row.Reason = "reassigned"
-		copy.row.NextDeadline = time.Time{}
-		copy.row.Pings = append([]WorkPingReceipt(nil), old.row.Pings...)
-		for i := range copy.row.Pings {
-			copy.row.Pings[i].Logical = false
-		}
-		owner, err := checkpointLivenessWrite(s, &copy, old.checkpoint, "")
-		if err != nil {
-			return err
-		}
-		next := &workLivenessRecord{owner: h.liveness, checkpointID: newID(), key: workLivenessKey{change.work, change.next}, lease: change.next.lease, row: WorkLivenessState{Correlation: Correlation{CollaborationID: h.id, WorkID: change.work.row.WorkID, Participant: change.next.row.Participant}, AgentID: change.next.row.AgentID, AssignmentID: change.next.row.AssignmentID, Epoch: change.next.row.Epoch, Generation: 1, Deadline: old.row.Deadline}}
+		next := &workLivenessRecord{owner: h.liveness, checkpointID: newID(), key: workLivenessKey{change.work, change.next}, lease: change.next.lease, row: WorkLivenessState{Correlation: Correlation{CollaborationID: h.id, WorkID: change.work.row.WorkID, Participant: change.next.row.Participant}, AgentID: change.next.row.AgentID, AssignmentID: change.next.row.AssignmentID, Epoch: change.next.row.Epoch, Generation: 1, Deadline: deadline}}
+		var err error
 		next.checkpoint, err = checkpointLivenessWrite(s, next, nil, "")
 		if err != nil {
 			return err
 		}
-		*installs = append(*installs, func() { old.checkpoint = owner; old.checkpointPrepared = true; change.next.checkpointLiveness = next })
+		*installs = append(*installs, func() { change.next.checkpointLiveness = next })
 	}
 	return nil
+}
+func checkpointLivenessCopyBudget(o checkpointJournalOptions) uint64 {
+	return 2048 * (o.MaxRecordHistory + 1)
 }
 func (j *checkpointJournal) chargeLiveness(n uint64) error {
 	j.mu.Lock()
