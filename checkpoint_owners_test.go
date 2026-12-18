@@ -281,9 +281,7 @@ func TestCheckpointOwnerOverflowRetainsTerminalAndClosesOnce(t *testing.T) {
 	}
 	journalFailIf(t, publications["published"] != 1 || publications["overflow"] != 1, publications)
 	journalFailIf(t, len(h.Snapshot().Work) != 2, "terminal snapshot lost")
-	if _, err := h.CaptureCheckpoint(context.Background()); !errors.Is(err, ErrCheckpointUnsupported) {
-		t.Fatal(err)
-	}
+	capturedCheckpoint(t, h)
 	err := collabClose(t, h)
 	journalFailIf(t, !errors.Is(err, ErrCollaborationOverflow), err)
 	// Caller-owned input is still open after SDK completion.

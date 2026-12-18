@@ -93,8 +93,7 @@ func TestCheckpointCapabilityLifecycleAndPrivacy(t *testing.T) {
 			}
 			journalFailIf(t, capabilityRow(t, f.h, permit.ID).Keys[0] != "status", "copy alias")
 			ownerDocumentValid(t, f.h)
-			_, err := f.h.CaptureCheckpoint(context.Background())
-			journalFailIf(t, err == nil, "partial owner capture accepted")
+			capturedCheckpoint(t, f.h)
 		})
 	}
 }

@@ -130,9 +130,7 @@ func TestCheckpointReplacementCommitOriginalPhysicalOwners(t *testing.T) {
 				t.Fatal("replacement settled/rebranded old physical work", fence, effectRow)
 			}
 			checkpointPipelineDocument(t, f.h)
-			if _, e := f.h.CaptureCheckpoint(context.Background()); !errors.Is(e, ErrCheckpointUnsupported) {
-				t.Fatal(e)
-			}
+			capturedCheckpoint(t, f.h)
 			if effect {
 				once.Do(func() { close(release) })
 				if collabReceive(t, returned) == nil {

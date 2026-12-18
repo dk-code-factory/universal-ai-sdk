@@ -84,6 +84,7 @@ func (h *Collaboration) checkpointPrepareCapabilityCreditLocked(build func(*Coll
 		return nil, err
 	}
 	owners := *h.checkpointOwners
+	owners.native = maps.Clone(owners.native)
 	owners.limitWorks = maps.Clone(owners.limitWorks)
 	owners.members, owners.works, owners.capabilities = maps.Clone(owners.members), maps.Clone(owners.works), maps.Clone(owners.capabilities)
 	shadow := &Collaboration{journal: b.draft, checkpointOwners: &owners, leases: h.leases, membershipRevision: h.membershipRevision, peers: h.peers}

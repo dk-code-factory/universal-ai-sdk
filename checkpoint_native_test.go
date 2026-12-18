@@ -105,10 +105,12 @@ func TestCheckpointNativeOwnerPhases(t *testing.T) {
 				collabReceive(t, started)
 				row := nativeLast(t, h)
 				journalFailIf(t, row.Phase != "running" || row.Physical.InvocationKnown || row.Physical.Invoked, "grant confused with invocation", row)
+				capturedCheckpoint(t, h)
 				startOnce.Do(func() { close(allowStart) })
 				collabReceive(t, entered)
 				row = nativeLast(t, h)
 				journalFailIf(t, row.Phase != "invoked" || !row.Physical.Invoked || row.Physical.Returned, row)
+				capturedCheckpoint(t, h)
 				team.ledger.mu.Lock()
 				var unlock sync.Once
 				defer unlock.Do(team.ledger.mu.Unlock)
@@ -116,6 +118,7 @@ func TestCheckpointNativeOwnerPhases(t *testing.T) {
 				collabEventually(t, func() bool { return nativeLast(t, h).Phase == "finalizing" })
 				row = nativeLast(t, h)
 				journalFailIf(t, !row.Physical.Returned || row.Physical.Settled || row.Physical.Accounting != "pending" || len(team.ledger.entries) != 0, "ledger-blocked obligation lost", row)
+				capturedCheckpoint(t, h)
 				unlock.Do(team.ledger.mu.Unlock)
 				out := collabReceive(t, h.Outcomes())
 				journalFailIf(t, out.Outcome.Err != nil, out.Outcome.Err)
@@ -134,10 +137,9 @@ func TestCheckpointNativeOwnerPhases(t *testing.T) {
 				journalFailIf(t, money == nil || money.TaskID != out.Outcome.Result.TaskID || !rows[len(rows)-1].Physical.Settled || len(team.Ledger().Entries()) != 1, "sole accounting owner lost", rows)
 				s, _, _ := runtimeJournalState(t, h)
 				journalFailIf(t, s.Reserved != (checkpointJournalBudget{}) || bytes.Contains(documentJSON(t, s), []byte("private prompt")) || bytes.Contains(documentJSON(t, s), []byte("private result")), "bounds/content contract")
-				artifact, err := h.CaptureCheckpoint(context.Background())
-				journalFailIf(t, artifact != nil || !errors.Is(err, ErrCheckpointUnsupported), "partial capture", err)
+				capturedCheckpoint(t, h)
 				d := nativeDocument(t, h)
-				_, err = checkpointDecodeDocument(documentJSON(t, d), checkpointReadLimits{})
+				_, err := checkpointDecodeDocument(documentJSON(t, d), checkpointReadLimits{})
 				journalError(t, err, nil, "closed native history rejected")
 				var nativeIndexes []int
 				for i, r := range d.Journal.Records {
@@ -211,7 +213,7 @@ func TestCheckpointNativeOwnerPhases(t *testing.T) {
 	}
 }
 
-// Internal decoder conformance uses actual owner rows; public capture stays guarded.
+// Internal decoder fixtures use real owner rows independently of public capture.
 func nativeDocument(t *testing.T, h *Collaboration) checkpointStateDocument {
 	t.Helper()
 	s, rows, _ := runtimeJournalState(t, h)
@@ -256,8 +258,9 @@ func nativeDocumentRecount(t *testing.T, d *checkpointStateDocument) {
 }
 
 func TestCheckpointNativeQueuedCancellationAccounting(t *testing.T) {
-	for _, limited := range []bool{false, true} {
-		t.Run(map[bool]string{false: "unknown", true: "verified-zero"}[limited], func(t *testing.T) {
+	for _, variant := range []struct{ generic, limited bool }{{false, false}, {true, false}, {false, true}, {true, true}} {
+		generic, limited := variant.generic, variant.limited
+		t.Run(map[bool]string{false: "named-", true: "generic-"}[generic]+map[bool]string{false: "unknown", true: "verified-zero"}[limited], func(t *testing.T) {
 			entered, release := make(chan struct{}, 1), make(chan struct{})
 			var once sync.Once
 			defer once.Do(func() { close(release) })
@@ -272,18 +275,20 @@ func TestCheckpointNativeQueuedCancellationAccounting(t *testing.T) {
 			if limited {
 				limits = &SpendingLimits{Run: &SpendingLimit{LimitUSD: 100, ReservationUSD: 1, Valuation: EstimatedValuation, UnknownCost: DenyUnknownCost}}
 			}
-			team, h, input := nativeJournalFixture(t, true, backend, nil, false, Codex, limits)
+			team, h, input := nativeJournalFixture(t, generic, backend, nil, false, Codex, limits)
 			input <- Work{ID: "first", Assignee: "p", Goal: "first"}
 			collabReceive(t, h.Admissions())
 			collabReceive(t, entered)
 			input <- Work{ID: "cancel", Assignee: "p", Goal: "cancel"}
 			collabReceive(t, h.Admissions())
 			collabEventually(t, func() bool { r := nativeLast(t, h); return r.Physical.WorkID == "cancel" && r.Phase == "queued" })
+			capturedCheckpoint(t, h)
 			h.mu.Lock()
 			h.byID["cancel"].cancel()
 			h.mu.Unlock()
 			out := collabReceive(t, h.Outcomes())
 			journalFailIf(t, out.WorkID != "cancel" || out.State != "cancelled", out)
+			capturedCheckpoint(t, h)
 			var money *checkpointMoneyRecord
 			for _, r := range nativeObservations(t, h) {
 				if r.Physical.WorkID == "cancel" {

@@ -515,8 +515,12 @@ func TestCheckpointSupervisorProtectedTerminalAfterFailure(t *testing.T) {
 			}
 			_, err := checkpointDecodeDocument(documentJSON(t, nativeDocument(t, f.h)), checkpointReadLimits{})
 			journalError(t, err, want)
-			_, err = f.h.CaptureCheckpoint(context.Background())
-			journalError(t, err, ErrCheckpointUnsupported)
+			if incomplete {
+				_, err = f.h.CaptureCheckpoint(context.Background())
+				journalError(t, err, ErrCheckpointUnsupported)
+			} else {
+				capturedCheckpoint(t, f.h)
+			}
 		})
 	}
 }

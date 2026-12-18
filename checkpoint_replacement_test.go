@@ -212,9 +212,7 @@ func TestCheckpointReplacementHandoffAndOriginalIdentity(t *testing.T) {
 				}
 			}
 			checkpointPipelineDocument(t, f.h)
-			if _, err := f.h.CaptureCheckpoint(context.Background()); !errors.Is(err, ErrCheckpointUnsupported) {
-				t.Fatal(err)
-			}
+			capturedCheckpoint(t, f.h)
 			for i, r := range s.Records {
 				if v := r.ReplacementPreparation; v != nil {
 					forged, _ := checkpointCopyData(r, 1<<20)

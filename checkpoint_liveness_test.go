@@ -71,6 +71,7 @@ func TestCheckpointLivenessOriginalUpdateAndPhysical(t *testing.T) {
 			native := nativeLast(t, f.h)
 			journalFailIf(t, native.Liveness == nil || native.Liveness.PingID != after.Pings[0].ID || native.IntentID != after.Pings[0].NativeIntentID || !native.Physical.Accepted || native.Physical.Returned, native)
 			checkpointPipelineDocument(t, f.h)
+			capturedCheckpoint(t, f.h)
 			close(ping.finish)
 			collabEventually(t, func() bool { return !checkpointTimerRows(t, f.h)[0].Physical })
 			got := checkpointTimerRows(t, f.h)[0]
@@ -81,8 +82,7 @@ func TestCheckpointLivenessOriginalUpdateAndPhysical(t *testing.T) {
 			checkpointPipelineDocument(t, f.h)
 			raw := documentJSON(t, nativeDocument(t, f.h))
 			journalFailIf(t, bytes.Contains(raw, []byte("explicit update")) || bytes.Contains(raw, []byte("shared goal")), "content off leaked")
-			_, e := f.h.CaptureCheckpoint(context.Background())
-			journalFailIf(t, !errors.Is(e, ErrCheckpointUnsupported), e)
+			capturedCheckpoint(t, f.h)
 		})
 	}
 }

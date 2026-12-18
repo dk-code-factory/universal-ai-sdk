@@ -480,3 +480,12 @@ func checkpointLegacyTerminalValidation(kind string, options checkpointJournalOp
 	}
 	return 2*options.MaxBytes + options.MaxRecordBytes
 }
+
+func (h *Collaboration) checkpointTrackIntentLocked(r *collaborationIntentRequest) {
+	if r.checkpoint != nil && h.checkpointOwners != nil {
+		if h.checkpointOwners.native == nil {
+			h.checkpointOwners.native = map[*collaborationIntentRequest]*checkpointNativeObserver{}
+		}
+		h.checkpointOwners.native[r] = r.checkpoint
+	}
+}

@@ -114,9 +114,7 @@ func TestCheckpointCoordinatorAtomicMixedHeldValidation(t *testing.T) {
 			journalError(t, checkpointValidateCoordinatorDecision(state.Records[i], state.Records[:i], state.Options.Content), ErrCheckpointUnsupported)
 		}
 	}
-	if _, err = f.h.CaptureCheckpoint(context.Background()); err == nil {
-		t.Fatal("incomplete owner coverage accepted")
-	}
+	capturedCheckpoint(t, f.h)
 }
 func TestCheckpointCoordinatorRejectedConflictingAndRetryAudits(t *testing.T) {
 	f := coordinatorJournalFixture(t, false, nil, &CheckpointJournalOptions{})

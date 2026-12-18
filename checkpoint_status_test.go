@@ -191,8 +191,7 @@ func TestCheckpointStatusRejectHistoryThenUniqueTerminal(t *testing.T) {
 	}
 	_, err := checkpointDecodeDocument(documentJSON(t, document), checkpointReadLimits{})
 	journalError(t, err, errCheckpointInvalid)
-	_, err = f.h.CaptureCheckpoint(context.Background())
-	journalError(t, err, ErrCheckpointUnsupported)
+	capturedCheckpoint(t, f.h)
 }
 func statusHeld(t *testing.T, id string) (*assignedFixture, []collaborationToolSession, func()) {
 	t.Helper()

@@ -72,8 +72,10 @@ func TestCheckpointPipelineDependenciesAndRevisionDomains(t *testing.T) {
 	f, input := pipelineFixture(t, pipelineLinearFixture(false), true, pipelinePolicy, checkpointPipelineOptions)
 	pipelineSubmit(t, f, input, "lineage")
 	first := collabReceive(t, f.sessions)
+	capturedCheckpoint(t, f.h)
 	close(first.finish)
 	second := collabReceive(t, f.sessions)
+	capturedCheckpoint(t, f.h)
 	close(second.finish)
 	out := collabReceive(t, f.h.AssignedOutcomes())
 	collabEventually(t, func() bool { f.h.mu.Lock(); defer f.h.mu.Unlock(); return f.h.workSettledLocked(f.h.byID["lineage"]) })
@@ -207,6 +209,7 @@ func TestCheckpointPipelinePendingRetiredClaim(t *testing.T) {
 	close(input)
 	collabDone(t, entered)
 	s, pending := checkpointPipelinePending(t, f.h)
+	capturedCheckpoint(t, f.h)
 	journalFailIf(t, pending.Profile == nil || pending.Version != 1 || len(pending.Profile.Scope) != 1, "pending claim absent", pending)
 	changed, _ := checkpointCopyData(pending, 1<<20)
 	changed.Version++
@@ -306,8 +309,7 @@ func TestCheckpointPipelineHeldRetiredNative(t *testing.T) {
 	journalFailIf(t, !waited[old.request.TaskID] || !waited[fresh.request.TaskID], "lost physical obligation", waited)
 	journalError(t, f.h.Err(), nil)
 	checkpointPipelineDocument(t, f.h)
-	artifact, err := f.h.CaptureCheckpoint(context.Background())
-	journalFailIf(t, artifact != nil || !errors.Is(err, ErrCheckpointUnsupported), "capture guard", err)
+	capturedCheckpoint(t, f.h)
 }
 
 func checkpointPipelineDocument(t *testing.T, h *Collaboration) {

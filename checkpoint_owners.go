@@ -17,6 +17,8 @@ type checkpointStateOwner struct {
 	row         checkpointStateRecord
 }
 type checkpointRuntimeOwners struct {
+	native       map[*collaborationIntentRequest]*checkpointNativeObserver
+	callbacks    map[*checkpointCallbackObserver]*collaborationCallback
 	limitWorks   map[string]string
 	capabilities map[string]checkpointStateOwner
 	decisionID   string
