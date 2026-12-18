@@ -131,12 +131,14 @@ type WorkExecutionRecord struct {
 }
 
 type ownershipFence struct {
+	historical *ownershipHistorical
 	checkpoint *checkpointStateOwner
 	row        WorkExecutionFence
 	work       *collaborationWork
 	assignment *assignedAssignment
 }
 type ownershipEffect struct {
+	historical *ownershipHistorical
 	checkpoint *checkpointStateOwner
 	row        WorkEffectRecord
 	assignment *assignedAssignment
@@ -902,6 +904,9 @@ func (h *Collaboration) assignmentCurrentLocked(a *assignedAssignment, workID st
 	return false
 }
 func (h *Collaboration) fenceSettledLocked(f *ownershipFence) bool {
+	if f.historical != nil {
+		return f.historicalSettled()
+	}
 	if f.work.assigned == nil {
 		if f.assignment.callbacks != 0 || !h.workSettledLocked(f.work) {
 			return false
@@ -1357,7 +1362,7 @@ func (h *Collaboration) reconcileRejectedOwnershipLocked() {
 		return
 	}
 	for _, f := range s.fences {
-		if f.row.Reconciled || len(f.row.TaskIDs) > 0 || len(f.row.EffectIDs) > 0 || f.assignment.callbacks != 0 {
+		if f.historical != nil || f.row.Reconciled || len(f.row.TaskIDs) > 0 || len(f.row.EffectIDs) > 0 || f.assignment.callbacks != 0 {
 			continue
 		}
 		proven := true
