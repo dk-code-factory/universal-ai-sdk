@@ -301,6 +301,9 @@ func TestReplacementAllLiveThreeWorkAtomicSnapshots(t *testing.T) {
 			collabReceive(t, f.sessions)
 		}
 	}
+	// Admission precedes delivery activation, which changes the replacement
+	// read set. Capture the revision only after all three works are active.
+	collabEventually(t, func() bool { return f.h.Snapshot().Delivery.Active == 3 })
 	req := replacementRequest(t, f.h, "atomic")
 	if len(req.Assignments) != 3 {
 		t.Fatal(req)
