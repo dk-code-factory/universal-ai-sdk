@@ -252,8 +252,9 @@ go vet ./...
 go run ./cmd/bindings -report compatibility-report.json
 ```
 
-Top-level tests run in parallel, with Go's default limits for concurrent tests
-and packages. Tests that measure process-wide allocation or goroutine counts
+Top-level tests run in parallel, with Go's default limits for concurrent tests.
+Local commands also use default package concurrency; CI runs packages serially
+on each race runner to limit CPU contention. Tests that measure process-wide allocation or goroutine counts
 run in isolated subprocesses. Subtests that share a fixture retain their ordering.
 CI runs the 500-work checkpoint capacity test in a separate job alongside the
 race suite, on both supported Go versions.

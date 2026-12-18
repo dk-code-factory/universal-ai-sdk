@@ -199,7 +199,7 @@ func TestFailedRunCommitDoesNotEmitTerminalEvent(t *testing.T) {
 
 func TestRunCompletionFitsAdmittedPipelineBudget(t *testing.T) {
 	t.Parallel()
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	const limit = int64(8 << 10)
 	for padding := int(limit); padding >= 0; padding -= 8 {
