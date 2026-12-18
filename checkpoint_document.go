@@ -163,6 +163,8 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 	// the reader's independent cumulative ceiling before each prefix traversal.
 	rows := []checkpointStateRecord(nil)
 	history := map[checkpointReference]checkpointStateRecord{}
+	sizes := map[checkpointReference]uint64{}
+	trusted := checkpointValidatedCut{history, sizes}
 	var position checkpointPosition
 	var used checkpointJournalBudget
 	var validation, rowsBytes, historyBytes uint64
@@ -321,7 +323,7 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 			if r.Kind != "replacement_request" {
 				cost.Physical++
 			}
-			x, err := checkpointBuildIdentityIndex(rows, content, cutLimits)
+			x, err := checkpointBuildIdentityIndex(rows, content, cutLimits, trusted)
 			if err != nil {
 				return err
 			}
@@ -334,7 +336,7 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 		}
 		if r.Supervisor != nil {
 			cost.History++
-			x, err := checkpointBuildIdentityIndex(rows, content, cutLimits)
+			x, err := checkpointBuildIdentityIndex(rows, content, cutLimits, trusted)
 			if err != nil {
 				return err
 			}
@@ -351,7 +353,7 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 		if r.Native != nil || r.Callback != nil {
 			cost.Physical++
 			cost.History++
-			x, err := checkpointBuildIdentityIndex(rows, content, cutLimits)
+			x, err := checkpointBuildIdentityIndex(rows, content, cutLimits, trusted)
 			if err != nil {
 				return err
 			}
@@ -372,7 +374,7 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 			if r.Coordinator.Physical != nil {
 				cost.Physical++
 			}
-			x, err := checkpointBuildIdentityIndex(rows, content, cutLimits)
+			x, err := checkpointBuildIdentityIndex(rows, content, cutLimits, trusted)
 			if err != nil {
 				return err
 			}
@@ -385,7 +387,7 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 			if r.DeliveryEvent != nil {
 				cost.Physical++
 			}
-			x, err := checkpointBuildIdentityIndex(rows, content, cutLimits)
+			x, err := checkpointBuildIdentityIndex(rows, content, cutLimits, trusted)
 			if err != nil {
 				return err
 			}
@@ -403,7 +405,7 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 		// The previous prefix is already validated and immutable. Rebuild its
 		// index only when this entry actually cites historical references.
 		if len(r.References) > 0 {
-			x, err := checkpointBuildIdentityIndex(rows, content, cutLimits)
+			x, err := checkpointBuildIdentityIndex(rows, content, cutLimits, trusted)
 			if err != nil {
 				return err
 			}
@@ -443,7 +445,15 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 		}
 		var resultBytes uint64
 		for _, row := range result {
-			size, err := checkpointGraphRecordBytes(row)
+			key := checkpointReference{row.Kind, row.ID, row.Version}
+			var size uint64
+			if old, ok := history[key]; ok && reflect.DeepEqual(old, row) {
+				size = sizes[key]
+			}
+			var err error
+			if size == 0 {
+				size, err = checkpointGraphRecordBytes(row)
+			}
 			if err != nil || size > uint64(cutLimits.MaxBytes)-resultBytes {
 				return checkpointFailure(errCheckpointLimit, "document_cut_bytes", nil)
 			}
@@ -452,7 +462,7 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 		if err := charge(resultBytes); err != nil {
 			return err
 		}
-		if err := checkpointValidateRecordCutHistory(result, content, cutLimits, history, d.Journal.Records[:recordIndex]...); err != nil {
+		if err := checkpointValidateRecordCutCached(result, content, cutLimits, trusted, d.Journal.Records[:recordIndex]...); err != nil {
 			return err
 		}
 		for _, c := range r.Changes {
@@ -488,6 +498,12 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 		// Candidate rows must never certify their own historical eligibility.
 		for _, c := range r.Changes {
 			row := *c.After
+			if c.Before != nil {
+				old := c.Before
+				delete(sizes, checkpointReference{old.Kind, old.ID, old.Version})
+			}
+			size, _ := checkpointGraphRecordBytes(row)
+			sizes[checkpointReference{row.Kind, row.ID, row.Version}] = size
 			history[checkpointReference{row.Kind, row.ID, row.Version}] = row
 		}
 		ids[r.ID], transactions[r.TransactionID], finished[r.ReservationID] = true, true, r.Terminal

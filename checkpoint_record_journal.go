@@ -23,7 +23,7 @@ type checkpointJournalOptions struct {
 
 func (o checkpointJournalOptions) normalized() (checkpointJournalOptions, error) {
 	if o.MaxValidationBytes == 0 {
-		o.MaxValidationBytes = 1 << 30
+		o.MaxValidationBytes = 64 << 30
 	}
 	if o.MaxValidationBytes > 1<<40 {
 		return o, checkpointFailure(errCheckpointInvalid, "journal_validation_bytes", nil)
@@ -32,7 +32,7 @@ func (o checkpointJournalOptions) normalized() (checkpointJournalOptions, error)
 		o.MaxEntries = 16384
 	}
 	if o.MaxBytes == 0 {
-		o.MaxBytes = 8 << 20
+		o.MaxBytes = 32 << 20
 	}
 	if o.MaxHistory == 0 {
 		o.MaxHistory = 65536

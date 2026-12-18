@@ -460,6 +460,12 @@ func (o *checkpointNativeObserver) accounting(cost Spending, invoked bool, ledge
 }
 
 func checkpointTerminalValidation(kind string, options checkpointJournalOptions) uint64 {
+	if kind == "limit_claim" || kind == "limit_work" {
+		// Each original count container requires prior journal history. Bound its
+		// copies and the batch maps before accepting the claim, independently of
+		// how many other works arrive before this claim physically settles.
+		return 3*options.MaxBytes + options.MaxRecordBytes + checkpointBatchCost(options.MaxHistory, options.MaxEntries, options.MaxHistory, options.MaxReservations, 2*options.MaxEntries) + 4*options.MaxHistory*4096 + options.MaxBytes
+	}
 	if kind == "liveness" || kind == "liveness_handler_ref" {
 		return 3*options.MaxBytes + options.MaxRecordBytes + checkpointLivenessCopyBudget(options)
 	}

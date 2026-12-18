@@ -14,15 +14,31 @@ func checkpointLifetimeExact(t *testing.T, h *Collaboration) *checkpointLifetime
 	expected, err := h.limits.checkpointRow()
 	h.journal.mu.Lock()
 	var actual checkpointStateRecord
+	shards := map[string]checkpointLifetimeWork{}
 	for _, r := range h.journal.rows {
 		if r.Limit != nil && r.Limit.Lifetime != nil {
-			actual = r
-			break
+			v := r.Limit.Lifetime
+			if !v.Sharded {
+				actual = r
+				break
+			}
+			shards[v.Work[0].WorkID] = v.Work[0]
+			if actual.Limit == nil || v.Revision > actual.Limit.Lifetime.Revision {
+				actual = r
+			}
 		}
 	}
 	h.journal.mu.Unlock()
 	h.mu.Unlock()
 	journalError(t, err, nil)
+	if actual.Limit != nil && actual.Limit.Lifetime.Sharded {
+		v := *actual.Limit.Lifetime
+		v.Sharded, v.Revision, v.Work = false, 0, nil
+		for _, w := range expected.Limit.Lifetime.Work {
+			v.Work = append(v.Work, shards[w.WorkID])
+		}
+		actual = checkpointStateRecord{Kind: "limit", ID: "lifetime", Version: 1, Limit: &checkpointLimitRecord{Scope: "collaboration", Kind: "lifetime", Lifetime: &v}}
+	}
 	journalFailIf(t, !reflect.DeepEqual(actual.Limit, expected.Limit), "projection diverged from original owner", actual.Limit, expected.Limit)
 	journalError(t, checkpointValidateStateRecord(actual, checkpointContentConfiguration{}, checkpointReadLimits{}), nil)
 	return actual.Limit.Lifetime
@@ -141,10 +157,15 @@ func TestCheckpointLifetimeFailureAfterNativeTerminalIsInert(t *testing.T) {
 	finish()
 	collabReceive(t, f.h.Outcomes())
 	limitAwait(t, f.h, func(s CollaborationSnapshot) bool { return s.Limits.InFlight == 0 && s.Limits.Work[0].Retired })
-	// Settlement consumes the claim's existing protected reservation. A later
-	// retirement cut needs a fresh reservation and must preserve its failure.
+	// Settlement and retirement both consume their original protected slots.
+	// A later independent owner observation can still exhaust normal capacity.
 	last := nativeLast(t, f.h)
 	journalFailIf(t, !last.Physical.Settled || last.Incomplete, last)
+	f.h.mu.Lock()
+	w := f.h.limits.works["last-cut"]
+	_ = f.h.limits.exhaustionLocked(w, CollaborationNativeAttempts, CollaborationLimitWork, 64, 1, 0, collaborationLimitTarget{})
+	f.h.mu.Unlock()
+	collabDone(t, f.h.Done())
 	s, rows, _ := runtimeJournalState(t, f.h)
 	marker := false
 	for _, r := range rows {

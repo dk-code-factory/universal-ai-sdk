@@ -188,7 +188,7 @@ func TestCheckpointRecordDocumentCopiesAndBounds(t *testing.T) {
 
 func TestCheckpointRecordJournalOptionsAreFiniteAndCopied(t *testing.T) {
 	o, err := (checkpointJournalOptions{}).normalized()
-	if err != nil || o.MaxEntries != 16384 || o.MaxBytes != 8<<20 || o.MaxHistory != 65536 || o.MaxPhysical != 16384 || o.MaxReservations != 8192 || o.MaxRecordBytes != 64<<10 || o.MaxRecordHistory != 128 || o.MaxValidationBytes != 1<<30 {
+	if err != nil || o.MaxEntries != 16384 || o.MaxBytes != 32<<20 || o.MaxHistory != 65536 || o.MaxPhysical != 16384 || o.MaxReservations != 8192 || o.MaxRecordBytes != 64<<10 || o.MaxRecordHistory != 128 || o.MaxValidationBytes != 64<<30 {
 		t.Fatal("finite defaults changed", o, err)
 	}
 	bad := []checkpointJournalOptions{{MaxEntries: 1<<20 + 1}, {MaxBytes: 1<<30 + 1}, {MaxHistory: 1<<24 + 1}, {MaxPhysical: 1<<20 + 1}, {MaxReservations: 1<<20 + 1}, {MaxValidationBytes: 1<<40 + 1}, {MaxRecordBytes: 1023}, {MaxBytes: 1024, MaxRecordBytes: 1025}, {MaxHistory: 1, MaxRecordHistory: 2}, {Content: checkpointContentConfiguration{Reports: checkpointContentBounds{MaxDepth: 65}}}, {PolicyRequirements: []CheckpointPolicyRequirement{{Kind: "unknown", HostID: "id", Version: "v1"}}}}

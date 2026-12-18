@@ -281,7 +281,10 @@ func checkpointValidateStateRecord(r checkpointStateRecord, c checkpointContentC
 			valid = valid && v.Scope == "collaboration" && v.WorkID == "" && v.RootID == "" && v.Limit == 0 && v.Used == 0 && v.Reserved == 0 && v.InFlight == 0 && !v.Deadline.Present && !v.Retired && v.Exhausted && len(v.ClaimIDs) == 0 && v.Lifetime == nil
 		}
 		if v.Lifetime != nil || v.Kind == "lifetime" {
-			valid = valid && v.Kind == "lifetime" && v.Scope == "collaboration" && v.WorkID == "" && v.RootID == "" && v.Limit == 0 && v.Used == 0 && v.Reserved == 0 && v.InFlight == 0 && !v.Deadline.Present && !v.Retired && !v.Exhausted && len(v.ClaimIDs) == 0 && checkpointLifetimeValid(v.Lifetime, l.MaxRecords)
+			valid = valid && v.Kind == "lifetime" && v.Scope == "collaboration" && v.RootID == "" && v.Limit == 0 && v.Used == 0 && v.Reserved == 0 && v.InFlight == 0 && !v.Deadline.Present && !v.Retired && !v.Exhausted && len(v.ClaimIDs) == 0 && checkpointLifetimeValid(v.Lifetime, l.MaxRecords)
+			if valid {
+				valid = v.Lifetime.Sharded && v.WorkID == v.Lifetime.Work[0].WorkID && r.ID == checkpointLifetimeID(v.WorkID) || !v.Lifetime.Sharded && v.WorkID == ""
+			}
 		}
 	case "money":
 		valid = checkpointValidateMoney(*r.Money, l.MaxRecords)

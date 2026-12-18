@@ -36,7 +36,12 @@ type checkpointIdentityIndex struct {
 }
 
 // Cut/history validation foundation; no decoder, append engine or complete-owner capture certification.
-func checkpointBuildIdentityIndex(rows []checkpointStateRecord, content checkpointContentConfiguration, limits checkpointReadLimits) (*checkpointIdentityIndex, error) {
+type checkpointValidatedCut struct {
+	rows  map[checkpointReference]checkpointStateRecord
+	bytes map[checkpointReference]uint64
+}
+
+func checkpointBuildIdentityIndex(rows []checkpointStateRecord, content checkpointContentConfiguration, limits checkpointReadLimits, trusted ...checkpointValidatedCut) (*checkpointIdentityIndex, error) {
 	limits, err := limits.normalized()
 	if err != nil {
 		return nil, err
@@ -53,20 +58,35 @@ func checkpointBuildIdentityIndex(rows []checkpointStateRecord, content checkpoi
 	supervisors := 0
 	var bytes uint64
 	for _, r := range rows {
-		if err := checkpointValidateStateRecord(r, content, limits); err != nil {
-			return nil, err
+		known := false
+		if len(trusted) > 0 {
+			old, ok := trusted[0].rows[checkpointReference{r.Kind, r.ID, r.Version}]
+			known = ok && reflect.DeepEqual(old, r)
+		}
+		if !known {
+			if err := checkpointValidateStateRecord(r, content, limits); err != nil {
+				return nil, err
+			}
 		}
 		// Bound closed record storage, nested collections and identifiers before retaining the cut copy.
-		size, err := checkpointGraphRecordBytes(r)
+		var size uint64
+		if known {
+			size = trusted[0].bytes[checkpointReference{r.Kind, r.ID, r.Version}]
+		}
+		if size == 0 {
+			size, err = checkpointGraphRecordBytes(r)
+		}
 		if err != nil || size > uint64(limits.MaxBytes)-bytes || size > limits.MaxValidationBytes-bytes {
 			return nil, checkpointFailure(errCheckpointLimit, "graph_bytes", nil)
 		}
 		bytes += size
-		copy, err := checkpointCopyData(r, uint64(limits.MaxBytes))
-		if err != nil {
-			return nil, err
+		if !known {
+			copy, err := checkpointCopyData(r, uint64(limits.MaxBytes))
+			if err != nil {
+				return nil, err
+			}
+			r = copy
 		}
-		r = copy
 		key := [2]string{r.Kind, r.ID}
 		if _, exists := x.records[key]; exists {
 			return nil, checkpointFailure(errCheckpointInvalid, "graph_identity", nil)
@@ -171,6 +191,9 @@ func checkpointBuildIdentityIndex(rows []checkpointStateRecord, content checkpoi
 		}
 	}
 	x.validationBytes = bytes
+	if err := checkpointLifetimeCut(x); err != nil {
+		return nil, err
+	}
 	return x, nil
 }
 func (x *checkpointIdentityIndex) versioned(ref checkpointReference) (checkpointStateRecord, bool) {
@@ -433,7 +456,11 @@ func checkpointValidateRecordCut(rows []checkpointStateRecord, content checkpoin
 
 // History contains only detached rows validated at their prior admission cuts.
 func checkpointValidateRecordCutHistory(rows []checkpointStateRecord, content checkpointContentConfiguration, limits checkpointReadLimits, history map[checkpointReference]checkpointStateRecord, nativePrefix ...checkpointJournalRecord) error {
-	x, err := checkpointBuildIdentityIndex(rows, content, limits)
+	return checkpointValidateRecordCutCached(rows, content, limits, checkpointValidatedCut{rows: history}, nativePrefix...)
+}
+func checkpointValidateRecordCutCached(rows []checkpointStateRecord, content checkpointContentConfiguration, limits checkpointReadLimits, trusted checkpointValidatedCut, nativePrefix ...checkpointJournalRecord) error {
+	history := trusted.rows
+	x, err := checkpointBuildIdentityIndex(rows, content, limits, trusted)
 	if err != nil {
 		return err
 	}

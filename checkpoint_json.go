@@ -76,7 +76,7 @@ type checkpointReadLimits struct {
 	MaxFeatures    int
 	// MaxValidationBytes bounds cumulative encoded typed-row bytes traversed by
 	// causal historical FK validation, independently of artifact/row counts. It
-	// defaults to 1 GiB and can be raised to 1 TiB. Journal integration must reserve
+	// defaults to 64 GiB and can be raised to 1 TiB. Journal integration must reserve
 	// sufficient validation capacity before accepting irreversible owner work.
 	MaxValidationBytes uint64
 }
@@ -86,7 +86,7 @@ func (l checkpointReadLimits) normalized() (checkpointReadLimits, error) {
 		return l, checkpointFailure(errCheckpointInvalid, "read_limits", nil)
 	}
 	if l.MaxBytes == 0 {
-		l.MaxBytes = 16 << 20
+		l.MaxBytes = 64 << 20
 	}
 	if l.MaxStringBytes == 0 {
 		l.MaxStringBytes = 64 << 10
@@ -104,7 +104,7 @@ func (l checkpointReadLimits) normalized() (checkpointReadLimits, error) {
 		l.MaxFeatures = 64
 	}
 	if l.MaxValidationBytes == 0 {
-		l.MaxValidationBytes = 1 << 30
+		l.MaxValidationBytes = 64 << 30
 	}
 	// Limits must themselves be representable by the bounded reader and scanner.
 	if l.MaxBytes > 1<<30 || int64(l.MaxStringBytes) > l.MaxBytes || l.MaxDepth > 256 || l.MaxFeatures > 1024 || l.MaxValues > 1<<30 || l.MaxRecords > l.MaxValues || l.MaxValidationBytes > 1<<40 {
