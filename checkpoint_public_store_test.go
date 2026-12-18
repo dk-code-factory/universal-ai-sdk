@@ -102,7 +102,7 @@ func TestCheckpointPublicStoreActualPrepublicationFaults(t *testing.T) {
 }
 
 func TestCheckpointPublicStoreActualUncertainPublication(t *testing.T) {
-	for _, phase := range []string{"rename-before", "rename-after", "directory-sync", "published-cancel", "readback"} {
+	for _, phase := range []string{"rename-before", "rename-after", "directory-sync", "published-cancel", "readback", "final-readback", "published-inode", "published-bytes"} {
 		t.Run(phase, func(t *testing.T) {
 			first, next, inert := checkpointActualStoreCuts(t)
 			files := &checkpointStoreFake{id: checkpointFileIdentity{1, 1}, renameAfterError: phase == "rename-after"}
@@ -112,6 +112,7 @@ func TestCheckpointPublicStoreActualUncertainPublication(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			failed, renamed := false, false
+			reads := 0
 			files.hook = func(op string) error {
 				if op == "rename" {
 					renamed = true
@@ -120,7 +121,18 @@ func TestCheckpointPublicStoreActualUncertainPublication(t *testing.T) {
 						cancel()
 					}
 				}
-				if !failed && (op == "rename" && (phase == "rename-before" || phase == "rename-after") || op == phase || op == "read" && renamed && phase == "readback") {
+				if renamed && op == "read" {
+					reads++
+				}
+				if op == "directory-sync" && (phase == "published-inode" || phase == "published-bytes") {
+					failed = true
+					if phase == "published-inode" {
+						files.id.inode++
+					} else {
+						files.data[0] = '!'
+					}
+				}
+				if !failed && (op == "rename" && (phase == "rename-before" || phase == "rename-after") || op == phase || op == "read" && (phase == "readback" && reads == 1 || phase == "final-readback" && reads == 2)) {
 					failed = true
 					return io.ErrUnexpectedEOF
 				}
@@ -140,6 +152,12 @@ func TestCheckpointPublicStoreActualUncertainPublication(t *testing.T) {
 			journalError(t, err, ErrCheckpointConflict)
 			files.hook = nil
 			r, err = s.Confirm(context.Background(), next.ArtifactDigest())
+			if phase == "published-bytes" {
+				journalError(t, err, ErrCheckpointUnconfirmed)
+				checkpointExactReceipt(t, r, next, false)
+				files.data = next.Bytes()
+				r, err = s.Confirm(context.Background(), next.ArtifactDigest())
+			}
 			if phase == "rename-before" {
 				journalError(t, err, ErrCheckpointUnconfirmed)
 				checkpointExactReceipt(t, r, next, false)

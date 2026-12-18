@@ -40,12 +40,27 @@ func (b *runtimeStoreBackend) Run(ctx context.Context, _ agents.Request, _ func(
 func runtimeStoreReceive[T any](t *testing.T, ch <-chan T) T {
 	t.Helper()
 	select {
-	case v := <-ch:
+	case v, ok := <-ch:
+		if !ok {
+			t.Fatal("output channel closed before its expected value")
+		}
 		return v
 	case <-time.After(3 * time.Second):
 		t.Fatal("runtime/store operation timed out")
 		var zero T
 		return zero
+	}
+}
+
+func runtimeStoreDone(t *testing.T, ch <-chan struct{}) {
+	t.Helper()
+	select {
+	case _, ok := <-ch:
+		if ok {
+			t.Fatal("completion channel sent a value instead of closing")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("completion channel did not close")
 	}
 }
 
@@ -122,15 +137,15 @@ func TestCheckpointRuntimeStoreConstructionAndPostDone(t *testing.T) {
 			if admission := runtimeStoreReceive(t, h.Admissions()); !admission.Admitted {
 				t.Fatal(admission)
 			}
-			runtimeStoreReceive(t, backend.entered)
+			runtimeStoreDone(t, backend.entered)
 			a0 := runtimeStoreCapture(t, h, agents.CheckpointCaptureOptions{StoreID: "destination-a"})
 			b0 := runtimeStoreCapture(t, h, agents.CheckpointCaptureOptions{StoreID: "destination-b"})
 			release.Do(func() { close(backend.release) })
-			if outcome := runtimeStoreReceive(t, h.Outcomes()); outcome.Outcome.Err != nil {
+			if outcome := runtimeStoreReceive(t, h.Outcomes()); outcome.Outcome.Err != nil || outcome.WorkID != "one-native-turn" || outcome.Outcome.Result.TaskID == "" || outcome.Outcome.Result.AgentID != a.Status().AgentID {
 				t.Fatal(outcome)
 			}
 			close(input)
-			runtimeStoreReceive(t, h.Done())
+			runtimeStoreDone(t, h.Done())
 			a1 := runtimeStoreCapture(t, h, agents.CheckpointCaptureOptions{Parent: a0})
 			b1 := runtimeStoreCapture(t, h, agents.CheckpointCaptureOptions{Parent: b0})
 			sibling := runtimeStoreCapture(t, h, agents.CheckpointCaptureOptions{Parent: a0})
