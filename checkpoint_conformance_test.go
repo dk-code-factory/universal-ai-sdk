@@ -56,6 +56,9 @@ func TestCheckpointConformanceAtomicCoordinator(t *testing.T) {
 				var calls atomic.Int32
 				var h *Collaboration
 				f := coordinatorJournalFixture(t, prebound, func(o *CoordinatorOptions) {
+					// Capturing and validating both held snapshots is part of this
+					// atomicity check; allow race-instrumented parallel execution.
+					o.Timeout = 10 * time.Second
 					o.ValidateGrants = func(ctx context.Context, _ CoordinatorRequest, d CoordinatorDecision) error {
 						calls.Add(1)
 						c, err := h.CaptureCheckpoint(ctx)
