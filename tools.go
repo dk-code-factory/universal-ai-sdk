@@ -19,13 +19,17 @@ import (
 )
 
 func compileTool(tool Tool) (*jsonschema.Schema, error) {
-	c := jsonschema.NewCompiler()
-	// Schemas are self-contained: never fetch remote references during work.
-	c.UseLoader(noSchemaNetwork{})
 	data, err := json.Marshal(tool.InputSchema)
 	if err != nil {
 		return nil, err
 	}
+	return compileToolJSON(data)
+}
+
+func compileToolJSON(data []byte) (*jsonschema.Schema, error) {
+	c := jsonschema.NewCompiler()
+	// Schemas are self-contained: never fetch remote references during work.
+	c.UseLoader(noSchemaNetwork{})
 	schema, err := jsonschema.UnmarshalJSON(bytes.NewReader(data))
 	if err != nil {
 		return nil, err
