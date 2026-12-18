@@ -194,8 +194,16 @@ func TestCheckpointPhysicalBoundsAndDetachedCopies(t *testing.T) {
 			t.Fatal("non-D1 input accepted")
 		}
 	}
-	if plan, err := checkpointStagePhysical(raw, checkpointReadLimits{MaxBytes: int64(len(raw) - 1)}); err == nil || plan.data != "" {
-		t.Fatal("byte bound ignored")
+	limits := checkpointReadLimits{MaxBytes: int64(len(raw)), MaxStringBytes: len(raw)}
+	if _, err := checkpointStagePhysical(raw, limits); err != nil {
+		t.Fatal("exact source byte boundary rejected", err)
+	}
+	limits.MaxBytes--
+	limits.MaxStringBytes--
+	plan, err := checkpointStagePhysical(raw, limits)
+	var bound *checkpointError
+	if !errors.Is(err, ErrCheckpointLimit) || !errors.As(err, &bound) || bound.Operation() != "physical_bytes" || plan.data != "" {
+		t.Fatal("source byte guard not reached", err)
 	}
 	var rows []checkpointStateRecord
 	for _, id := range []string{"first", "second", "third", "fourth"} {
