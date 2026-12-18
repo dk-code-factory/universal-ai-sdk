@@ -127,25 +127,17 @@ func TestCheckpointCoordinatorRejectedConflictingAndRetryAudits(t *testing.T) {
 	d := coordinatorDecisionFor(q, "stale", "accept")
 	d.Revision.State++
 	before := f.h.Snapshot()
-	f.h.coordinatorDecision(d)
-	if coordinatorResultFor(t, f.h, d.ID).Applied {
-		t.Fatal("stale decision applied")
-	}
-	assertCoordinatorUnchanged(t, before, f.h.Snapshot())
-	f.h.coordinatorDecision(d)
-	if coordinatorResultFor(t, f.h, d.ID).Applied {
-		t.Fatal("retry changed rejected result")
-	}
 	changed := d
 	changed.Reason = "different retry"
-	f.h.coordinatorDecision(changed)
-	if coordinatorResultFor(t, f.h, d.ID).Applied {
-		t.Fatal("conflicting retry applied")
-	}
 	valid := coordinatorDecisionFor(q, "valid", "accept")
-	f.h.coordinatorDecision(valid)
-	if !coordinatorResultFor(t, f.h, valid.ID).Applied {
-		t.Fatal("valid decision rejected")
+	for _, attempt := range []CoordinatorDecision{d, d, changed, valid} {
+		f.h.coordinatorDecision(attempt)
+		if coordinatorResultFor(t, f.h, attempt.ID).Applied != (attempt.ID == valid.ID) {
+			t.Fatal("unexpected decision result", attempt.ID)
+		}
+		if attempt.ID != valid.ID {
+			assertCoordinatorUnchanged(t, before, f.h.Snapshot())
+		}
 	}
 	_, facts := coordinatorDecisionFacts(t, f.h)
 	if len(facts) != 4 {
@@ -319,14 +311,18 @@ func TestCheckpointCoordinatorAtomicNativeClaim(t *testing.T) {
 }
 
 func TestCheckpointCoordinatorRejectedAuditEdges(t *testing.T) {
-	for name, reason := range map[string]string{"invalid_utf8": "\xff", "oversized": strings.Repeat("x", 101), "pending_conflict": "conflict"} {
+	for name, reason := range map[string]string{"invalid_utf8": "\xff", "oversized": strings.Repeat("x", 101), "pending_conflict": "conflict", "record_bytes": strings.Repeat("x", 16<<10), "encoded_bytes": strings.Repeat("\x01", 12000)} {
 		t.Run(name, func(t *testing.T) {
 			entered, release := make(chan struct{}), make(chan struct{})
 			var once sync.Once
 			j := &CheckpointJournalOptions{}
 			j.Content.Policy.Categories = []string{"work_messages"}
 			j.Content.WorkMessages.MaxBytes = 100
+			if name == "record_bytes" || name == "encoded_bytes" {
+				j.Content.WorkMessages.MaxBytes, j.MaxRecordBytes = 64<<10, 16<<10
+			}
 			f := coordinatorJournalFixture(t, false, func(o *CoordinatorOptions) {
+				o.MaxBytes = 128 << 10
 				o.ValidateGrants = func(context.Context, CoordinatorRequest, CoordinatorDecision) error {
 					close(entered)
 					<-release

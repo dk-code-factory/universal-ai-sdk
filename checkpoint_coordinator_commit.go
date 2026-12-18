@@ -75,7 +75,14 @@ func (h *Collaboration) checkpointDecisionAppend(v checkpointCoordinatorDecision
 	if err != nil {
 		return err
 	}
-	err = h.checkpointRowsLocked(id, checkpointJournalRecord{Owner: "coordinator", Kind: "coordinator_decision", Mutation: "audit", Disposition: v.Disposition, Terminal: true, CoordinatorDecision: &v, Error: v.Error}, claim)
+	row := checkpointJournalRecord{Owner: "coordinator", Kind: "coordinator_decision", Mutation: "audit", Disposition: v.Disposition, Terminal: true, CoordinatorDecision: &v, Error: v.Error}
+	err = h.checkpointRowsLocked(id, row, claim)
+	if err != nil && !v.Applied {
+		for _, value := range []*checkpointContentValue{&v.Content, &v.Reason, &v.Guidance} {
+			*value = checkpointOmission("work_messages", value.State != "absent", false, true)
+		}
+		err = h.checkpointRowsLocked(id, row, claim)
+	}
 	if err != nil {
 		_ = h.journal.cancel(id)
 	}
