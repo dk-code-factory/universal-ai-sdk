@@ -20,6 +20,18 @@ The adapter passes its private `ANTIGRAVITY_APP_DATA_DIR` as ACP `--gemini-dir` 
 
 Linux subscription authentication needs a running D-Bus session and an accessible, unlocked Secret Service keyring such as GNOME Keyring or KWallet. Setup probes the service without reading secrets. A directory does not isolate OS-user keyring storage. See [native Linux troubleshooting](https://antigravity.google/docs/cli/troubleshooting/).
 
+## Live CI
+
+The `Antigravity live` CI job runs `TestLiveAntigravity` on main pushes and manual workflow runs. It installs the checksum-pinned CLI, restores the native login into a temporary Linux keyring, and verifies actual model replies, a Go tool call, conversation recall, an approved native file operation, accounting and cleanup. Missing or invalid authentication fails the job; the test must execute and pass rather than skip. Pull-request runs never receive this credential.
+
+To provision or renew the secret after native browser sign-in, run this command from a Linux D-Bus session with the keyring unlocked and `gh` authenticated for the repository:
+
+```sh
+/usr/bin/python3 scripts/antigravity-ci-auth.py save --repo OWNER/REPO
+```
+
+This explicit CI provisioning utility requires `python3-dbus`. It reads only the native `service=gemini, username=antigravity` credential, requires a refresh token, and sends it directly to `gh secret set ANTIGRAVITY_KEYRING_B64` through stdin. The value is never printed or written to a local file. GitHub encrypts the Actions secret; base64 only preserves the native bytes during transport. CI restores it only for the live step and removes the environment variable before starting the native application. Refresh happens through the native CLI; if the saved refresh token is revoked, repeat sign-in and provisioning.
+
 Subscription access targets users running their own binaries and accounts. Hosted/commercial use and account credential intermediation require separate review of [Antigravity's current conditions](https://antigravity.google/docs/faq/).
 
 See [native child observation](native-children.md) for cross-turn lifecycle support, unknown attribution, accounting ownership, and native concurrency/spending limits.

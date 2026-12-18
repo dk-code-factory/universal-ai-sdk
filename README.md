@@ -290,7 +290,7 @@ replays external effects.
 
 ## CI and releases
 
-GitHub Actions runs formatting, unit/subprocess/race tests, vet, dependency checks and downstream compilation on pushes and pull requests with Go 1.22 and the current stable Go release. Authenticated live tests remain explicit local opt-ins; CI requires no provider credentials.
+GitHub Actions runs formatting, unit/subprocess/race tests, vet, dependency checks and downstream compilation on pushes and pull requests with Go 1.22 and the current stable Go release. Main pushes and manual CI runs also execute the authenticated Antigravity integration test, using the encrypted `ANTIGRAVITY_KEYRING_B64` Actions secret. Missing credentials, expired authentication, and skipped live tests fail that job. Pull-request tests require no provider credentials. See [Antigravity live CI setup](sdks/antigravity.md#live-ci).
 
 Pushing a version tag such as `v0.1.0` runs the same checks before creating a GitHub release with Linux amd64/arm64 workflow examples and SHA-256 checksums. These packages do not include provider binaries or credentials; use the setup example to install the pinned runtimes. Go consumers import the library at the version tag. No release is created merely by pushing to `main`.
 
