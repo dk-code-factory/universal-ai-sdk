@@ -27,7 +27,10 @@ func checkpointRoleFeatures() []string {
 	return []string{"owner_records_v1", "participant_roles_v1", "whole_history_v1"}
 }
 func newCheckpointDocumentCodec(l checkpointReadLimits) (*checkpointCodec, error) {
-	features := checkpointRoleFeatures()
+	features := checkpointTimeFeatures()
+	if l.MaxFeatures == 3 {
+		features = checkpointRoleFeatures()
+	}
 	// Three-feature role artifacts cannot fit this baseline-only reader ceiling.
 	if l.MaxFeatures == 2 {
 		features = checkpointDocumentFeatures()
@@ -101,9 +104,13 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 	if err != nil {
 		return err
 	}
-	roles := reflect.DeepEqual(d.Features, checkpointRoleFeatures())
+	timed := reflect.DeepEqual(d.Features, checkpointTimeFeatures())
+	roles := timed || reflect.DeepEqual(d.Features, checkpointRoleFeatures())
 	if d.Schema != 1 || !roles && !reflect.DeepEqual(d.Features, checkpointDocumentFeatures()) {
 		return checkpointFailure(errCheckpointUnsupported, "document_schema_features", nil)
+	}
+	if timed != (d.Time != nil) || d.Time != nil && !d.Time.valid() {
+		return checkpointFailure(errCheckpointInvalid, "document_time", nil)
 	}
 	checkRoles := func(rows []checkpointStateRecord) error {
 		for _, row := range rows {

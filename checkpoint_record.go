@@ -455,6 +455,7 @@ type checkpointReference struct {
 }
 
 type checkpointStateDocument struct {
+	Time            *checkpointRecoveryTime        `json:"time,omitempty"`
 	Identity        checkpointDocumentIdentity     `json:"identity"`
 	Schema          uint64                         `json:"schema"`
 	OriginID        string                         `json:"originId"`
