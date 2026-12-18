@@ -5,6 +5,7 @@ import (
 	"errors"
 	"reflect"
 	"sort"
+	"sync"
 	"time"
 )
 
@@ -63,6 +64,17 @@ type collaborationRoom struct {
 func RoomOperations() []CollaborationOperation {
 	return []CollaborationOperation{CollaborationPeerOperation(), CollaborationCoordinatorOperation(), CollaborationParticipantOperation(), CollaborationWorkOperation(), CollaborationReplacementOperation()}
 }
+
+// Keep the normalized reference schemas private. Public operation factories
+// still return fresh definitions; installed catalogs are checked on every read.
+var roomCanonicalOperations = sync.OnceValue(func() map[string]CollaborationOperation {
+	canonical := make(map[string]CollaborationOperation)
+	for _, op := range ConnectionOperations() {
+		op.InputSchema = clone(op.InputSchema)
+		canonical[op.Name] = op
+	}
+	return canonical
+})
 
 func normalizeRoomOptions(o *CollaborationOptions) error {
 	if o.Room == nil {
@@ -295,10 +307,7 @@ func (h *Collaboration) roomReadinessLocked(input *AssignedWork) (func(), []Room
 			}
 		}
 	}
-	canonical := map[string]CollaborationOperation{}
-	for _, op := range ConnectionOperations() {
-		canonical[op.Name] = op
-	}
+	canonical := roomCanonicalOperations()
 	aliases := make([]string, 0, len(requirements))
 	for alias := range requirements {
 		aliases = append(aliases, alias)
@@ -324,7 +333,7 @@ func (h *Collaboration) roomReadinessLocked(input *AssignedWork) (func(), []Room
 		for _, name := range ops {
 			op, ok := state.catalog.operations[name]
 			expected := canonical[name]
-			if !ok || !op.definition.protocolOwned() || reflect.ValueOf(op.definition.Execute).Pointer() != reflect.ValueOf(expected.Execute).Pointer() || !reflect.DeepEqual(op.definition.InputSchema, clone(expected.InputSchema)) || !state.grants[name] {
+			if !ok || !op.definition.protocolOwned() || reflect.ValueOf(op.definition.Execute).Pointer() != reflect.ValueOf(expected.Execute).Pointer() || !reflect.DeepEqual(op.definition.InputSchema, expected.InputSchema) || !state.grants[name] {
 				add(alias, name, "not_authorized")
 			}
 		}
