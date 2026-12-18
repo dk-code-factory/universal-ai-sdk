@@ -19,7 +19,7 @@ jobs:
   test:
     name: Go ${{ matrix.go }}
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -47,7 +47,9 @@ jobs:
       # packages one at a time so their bounded deadlines do not compete.
       # The actual-500 stress case runs above. Race checks retain the admission,
       # saturation, held physical completion and concurrent owner scenarios.
-      - run: go test -race -count=1 -p 1 -skip '^TestCheckpointCapacityDefaultActual500$' ./...
+      # Allow the complete suite to finish on newer Go race runtimes; individual
+      # fixture deadlines still bound each operation.
+      - run: go test -race -count=1 -timeout=20m -p 1 -skip '^TestCheckpointCapacityDefaultActual500$' ./...
         env:
           # Native fixtures also run this race-instrumented test binary.
           GORACE: atexit_sleep_ms=0
