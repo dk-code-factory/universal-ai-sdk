@@ -298,42 +298,61 @@ func TestRoomConfigurationAndCounterfeitCatalog(t *testing.T) {
 			t.Fatal("invalid room accepted")
 		}
 	}
-	f := roomFixture(t, false, false, 1, func(o *CollaborationOptions) { o.Coordinator.Decisions = make(chan CoordinatorDecision) })
-	if err := f.h.Detach("b"); err != nil {
-		t.Fatal(err)
-	}
-	ops := RoomOperations()
-	ops[0].Execute = func(context.Context, CollaborationInvocation, json.RawMessage) (any, error) { return nil, nil }
-	bridge, err := NewCollaborationBridge(ops...)
-	if err != nil {
-		t.Fatal(err)
-	}
-	team, err := New(Options{Backend: toolSessionBackend(f.sessions), Agents: map[string]AgentConfig{"same": {Provider: Codex, Tools: []Tool{bridge.Tool()}}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		done := make(chan struct{})
-		go func() { _ = team.Close(); close(done) }()
-		collabDone(t, done)
-	})
-	a, err := team.Start(context.Background(), "same")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer runtime.KeepAlive(a)
-	if err := bridge.Bind(f.h, "b", a); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.h.Attach("b", a); err != nil {
-		t.Fatal(err)
-	}
-	f.input <- roomOne("forged")
-	if r := collabReceive(t, f.h.AssignedAdmissions()); r.Admitted || !errors.Is(r.Err, ErrRoomNotReady) {
-		t.Fatal(r)
-	}
-	if len(team.Ledger().Entries()) != 0 || len(f.team.Ledger().Entries()) != 0 {
-		t.Fatal("counterfeit executed")
+	for _, change := range []struct {
+		name   string
+		mutate func(*CollaborationOperation)
+	}{
+		{"execute", func(op *CollaborationOperation) {
+			op.Execute = func(context.Context, CollaborationInvocation, json.RawMessage) (any, error) { return nil, nil }
+		}},
+		{"schema", func(op *CollaborationOperation) { op.InputSchema["additionalProperties"] = true }},
+	} {
+		t.Run(change.name, func(t *testing.T) {
+			t.Parallel()
+			f := roomFixture(t, false, false, 1, func(o *CollaborationOptions) { o.Coordinator.Decisions = make(chan CoordinatorDecision) })
+			if !f.h.Snapshot().Room.Ready {
+				t.Fatal("canonical catalog is not ready")
+			}
+			ops := RoomOperations()
+			change.mutate(&ops[0])
+			if !f.h.Snapshot().Room.Ready {
+				t.Fatal("public operation mutation changed the canonical catalog")
+			}
+			if err := f.h.Detach("b"); err != nil {
+				t.Fatal(err)
+			}
+			bridge, err := NewCollaborationBridge(ops...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			team, err := New(Options{Backend: toolSessionBackend(f.sessions), Agents: map[string]AgentConfig{"same": {Provider: Codex, Tools: []Tool{bridge.Tool()}}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				done := make(chan struct{})
+				go func() { _ = team.Close(); close(done) }()
+				collabDone(t, done)
+			})
+			a, err := team.Start(context.Background(), "same")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer runtime.KeepAlive(a)
+			if err := bridge.Bind(f.h, "b", a); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.h.Attach("b", a); err != nil {
+				t.Fatal(err)
+			}
+			f.input <- roomOne("forged")
+			if r := collabReceive(t, f.h.AssignedAdmissions()); r.Admitted || !errors.Is(r.Err, ErrRoomNotReady) {
+				t.Fatal(r)
+			}
+			if len(team.Ledger().Entries()) != 0 || len(f.team.Ledger().Entries()) != 0 {
+				t.Fatal("counterfeit executed")
+			}
+		})
 	}
 }
 
