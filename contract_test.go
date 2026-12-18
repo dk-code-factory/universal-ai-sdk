@@ -116,6 +116,17 @@ func TestOfficialNativeInitializers(t *testing.T) {
 				if response.ProtocolVersion != 1 || !response.AgentCapabilities.MCP.HTTP || !response.AgentCapabilities.Meta.Antigravity.SystemPrompt.Append {
 					t.Fatal("official ACP capabilities changed")
 				}
+				// initialize alone does not start the native language server.
+				// Exercise session creation to catch rejected startup flags too.
+				var session struct {
+					SessionID string `json:"sessionId"`
+				}
+				if err := n.conn.call(ctx, "session/new", map[string]any{"cwd": root, "mcpServers": []any{}}, &session); err != nil {
+					t.Fatal(err)
+				}
+				if session.SessionID == "" {
+					t.Fatal("missing official ACP session ID")
+				}
 			}
 			if entries, _ := filepath.Glob(filepath.Join(root, "providers", "*")); len(entries) != 0 {
 				t.Fatal("contract test installed runtimes")

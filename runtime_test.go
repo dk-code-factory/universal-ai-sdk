@@ -2,6 +2,7 @@ package agents
 
 import (
 	"archive/tar"
+	"bufio"
 	"bytes"
 	"compress/gzip"
 	"context"
@@ -51,6 +52,23 @@ func TestNativeFixture(t *testing.T) {
 		return
 	}
 	if contains(args, "auth") || contains(args, "login") {
+		if marker := os.Getenv("FIXTURE_LOGIN_INPUT"); marker != "" {
+			if contains(args, "login") && !contains(args, "--status") {
+				fmt.Println("login-input-ready")
+				code, err := bufio.NewReader(os.Stdin).ReadString('\n')
+				if err != nil || code != "synthetic-authorization-code\n" {
+					os.Exit(9)
+				}
+				if os.WriteFile(marker, nil, 0600) != nil {
+					os.Exit(9)
+				}
+				return
+			}
+			if _, err := os.Stat(marker); err != nil {
+				fmt.Println(`{"loggedIn":false}`)
+				os.Exit(1)
+			}
+		}
 		if contains(args, "login") && os.Getenv("FIXTURE_LOGIN_BLOCK") == "1" {
 			if err := os.WriteFile(os.Getenv("FIXTURE_LOGIN_READY"), nil, 0600); err != nil {
 				os.Exit(9)
@@ -275,6 +293,21 @@ func TestNativeFixture(t *testing.T) {
 			fixtureCodexStringStatuses(session, send)
 			reply(map[string]any{"thread": map[string]any{"id": session}, "model": "test"})
 		case "session/new":
+			// The pinned Antigravity language server rejects an absolute data
+			// namespace even though the CLI help describes this flag as a path.
+			var geminiDir string
+			for i, arg := range args {
+				if arg == "--gemini-dir" && i+1 < len(args) {
+					geminiDir = args[i+1]
+				}
+				if (arg == "--app-data-dir" || arg == "--app_data_dir") && i+1 < len(args) && filepath.IsAbs(args[i+1]) {
+					send(map[string]any{"jsonrpc": "2.0", "id": f["id"], "error": map[string]any{"code": -32603, "message": "language server data namespace must not be absolute"}})
+					return
+				}
+			}
+			if geminiDir == "" || geminiDir != os.Getenv("ANTIGRAVITY_APP_DATA_DIR") {
+				os.Exit(9) // A working session must also retain private native state.
+			}
 			if !initSeen {
 				os.Exit(4)
 			}
