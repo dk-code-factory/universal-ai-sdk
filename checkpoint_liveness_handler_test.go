@@ -42,6 +42,10 @@ func TestCheckpointLivenessRetiredHandlerReassignment(t *testing.T) {
 			checkpointTimerInitialDone(t, f, initial)
 			livenessTick(f.h, clock, 100*time.Millisecond)
 			ping := collabReceive(t, f.sessions)
+			collabEventually(t, func() bool {
+				row := livenessRow(t, f.h, ping.request.WorkID, ping.request.Participant)
+				return len(row.Pings) == 1 && row.Pings[0].Accepted && row.Pings[0].TaskID == ping.request.TaskID
+			})
 			livenessReport(t, ping, "progress", "new generation")
 			collabReceive(t, f.h.WorkStatusResults())
 			close(ping.finish)
