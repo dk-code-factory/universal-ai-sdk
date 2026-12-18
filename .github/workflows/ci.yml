@@ -60,9 +60,9 @@ jobs:
           fi
       - run: go mod download
       - run: go mod verify
-      # Use Go's default package and test parallelism. Individual fixture
-      # deadlines still bound each operation.
-      - run: go test -race -count=1 -timeout=20m -skip '^TestCheckpointCapacityDefaultActual500$' ./...
+      # Keep the largest package on its own runner. Supporting packages run
+      # below so their race workloads do not compete for the same CPUs.
+      - run: go test -race -count=1 -timeout=20m -skip '^TestCheckpointCapacityDefaultActual500$' .
         env:
           # Native fixtures also run this race-instrumented test binary.
           GORACE: atexit_sleep_ms=0
@@ -79,3 +79,27 @@ jobs:
         run: |
           go mod tidy
           git diff --exit-code -- go.mod go.sum
+  supporting-tests:
+    name: Supporting packages (Go ${{ matrix.go }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        go: ['1.22.x', stable]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ matrix.go }}
+          cache: true
+      - name: Run supporting package race tests
+        shell: bash
+        run: |
+          root_package=$(go list .)
+          go list ./... | grep -Fvx "$root_package" |
+            xargs -r go test -race -count=1 -timeout=20m
+        env:
+          GORACE: atexit_sleep_ms=0
