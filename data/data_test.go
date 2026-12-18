@@ -560,6 +560,33 @@ func TestFileStoreProcesses(t *testing.T) {
 		i, _ := p.For("key")
 		key := os.Getenv("DATA_TEST_RECORD")
 		publish(t, i, key, put(key, key, 0))
+		// Either catalog can claim either process's queued proposal. Keep both
+		// alive until both publications finish so shutdown cannot cancel a peer.
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		tick := time.NewTicker(10 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			published := 0
+			if err := store.read(ctx, func(st *storeState) error {
+				for _, proposal := range st.Proposals {
+					if proposal.State.Status == Published {
+						published++
+					}
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if published == 2 {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				t.Fatal("peer publication did not finish", ctx.Err())
+			case <-tick.C:
+			}
+		}
 		return
 	}
 	dir := filepath.Join(t.TempDir(), "store")
