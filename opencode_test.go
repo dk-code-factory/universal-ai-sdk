@@ -17,6 +17,9 @@ import (
 )
 
 func openCodeNativeFixture() {
+	if openCodeSessionFixtureCommand() {
+		return
+	}
 	if contains(os.Args, "--version") {
 		fmt.Println(bindings()[OpenCode].VersionOutput)
 		return
@@ -61,6 +64,7 @@ func openCodeNativeFixture() {
 			}
 			reply(map[string]any{"protocolVersion": 1, "agentInfo": map[string]any{"version": version}, "agentCapabilities": map[string]any{"promptCapabilities": map[string]any{"image": true, "embeddedContext": true}, "mcpCapabilities": map[string]any{"http": os.Getenv("FIXTURE_NO_MCP") != "1"}}})
 		case "session/new":
+			writeOpenCodeFixtureSession(session, turns)
 			var p struct {
 				CWD        string `json:"cwd"`
 				MCPServers []struct {
@@ -88,6 +92,7 @@ func openCodeNativeFixture() {
 			reply(map[string]any{})
 		case "session/prompt":
 			turns++
+			writeOpenCodeFixtureSession(session, turns)
 			var p struct {
 				Prompt json.RawMessage `json:"prompt"`
 			}
@@ -522,7 +527,7 @@ func TestOpenCodeCostGapAndNegotiation(t *testing.T) {
 	if err := r.Login(ctx, OpenCode, LoginOptions{Mode: LoginHeadless}); err != nil {
 		t.Fatal("cached native metadata did not permit headless reuse", err)
 	}
-	for _, key := range []string{"OPENCODE_CONFIG_DIR", "OPENCODE_CONFIG_CONTENT", "OPENCODE_CONFIG", "OPENCODE_TEST_HOME"} {
+	for _, key := range []string{"OPENCODE_CONFIG_DIR", "OPENCODE_CONFIG_CONTENT", "OPENCODE_CONFIG", "OPENCODE_TEST_HOME", "OPENCODE_DB"} {
 		conflict := &SDKRuntime{Directory: r.Directory, Env: append(append([]string(nil), r.Env...), key+"=foreign")}
 		if _, err := conflict.environment(OpenCode, UnknownBilling); !errors.Is(err, ErrOwnershipConflict) {
 			t.Fatal("private state override accepted", key, err)

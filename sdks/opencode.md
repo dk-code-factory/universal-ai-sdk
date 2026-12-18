@@ -36,16 +36,24 @@ Installation verifies official release SHA-256 digests and the exact version on
 Linux amd64/arm64. Native updates, automatic sharing and automations are disabled
 in adapter configuration. `Login` reuses native connection metadata or runs
 `opencode auth login --standalone` with the caller's terminal streams. Headless
-login requires a configured integration. The SDK never exports, imports or
-extracts credentials. A cached connection does not guarantee model entitlement
+login requires a configured integration. Agent startup uses native
+`auth export --standalone` and
+`auth import --standalone` to seed a disposable execution database, carrying
+credentials only through memory. It never copies a credential store into a log.
+A cached connection does not guarantee model entitlement
 or that credentials remain valid.
 
-OpenCode's XDG data, config, cache and state roots live below
-`Directory/state/opencode`. Login commands use a private standalone server;
-ACP starts its own private server independently of the user's background service.
+OpenCode login/configuration state lives below `Directory/state/opencode`. Each
+agent receives separate data, cache and transient-state directories plus an
+ordinary disk-backed database beneath an owned `executions/agent-*` directory.
+Persistent configuration still applies. Execution storage is removed after the
+final session-log flush/export and owned process shutdown. Login commands use a
+private standalone server; ACP starts its own private server independently of
+the user's background service.
 Project configuration and native plugins still apply. Overrides for
-`OPENCODE_CONFIG_DIR`, `OPENCODE_CONFIG`, `OPENCODE_CONFIG_CONTENT` and
-`OPENCODE_TEST_HOME` are rejected. This is state isolation, not an OS sandbox.
+`OPENCODE_CONFIG_DIR`, `OPENCODE_CONFIG`, `OPENCODE_CONFIG_CONTENT`,
+`OPENCODE_TEST_HOME` and `OPENCODE_DB` are rejected. This is state isolation,
+not an OS sandbox.
 
 OpenCode can route work through several integrations and payment arrangements.
 Billing defaults to `UnknownBilling`. Explicit `API` or `Subscription` requests
@@ -118,3 +126,18 @@ go test -run '^TestOpenCodeLiveSmoke$' -count=1 .
 ```
 
 Pinned evidence is in [`contracts/opencode/2.5.1`](../contracts/opencode/2.5.1).
+
+## Retained logs
+
+All providers can use the [shared SDK JSONL recorder](session-logs.md). OpenCode
+also supports native session archives through `SessionLogNative`, using
+`opencode session export <owned-session-id> --standalone` against the same
+execution environment while ACP remains active. Only the session export is
+retained, never the complete database or credential store. Scheduled exports
+coalesce dirty history; close attempts the final archive before removing
+execution storage. Archives may contain an unfinished turn. Export failures
+preserve the previous archive and never cause model replay or change settled
+native conversation state. Saving an archive does not enable SDK resume/import.
+
+[Shared server support](session-log-followups.md) requires a separate native
+HTTP/event transport implementation; this adapter continues to use ACP.

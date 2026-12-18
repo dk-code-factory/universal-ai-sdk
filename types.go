@@ -172,8 +172,11 @@ type Outcome struct {
 }
 
 type Options struct {
-	Agents  map[string]AgentConfig
-	Backend Backend
+	// SessionLogManager stores conversation content only when explicitly selected.
+	// Nil discards logs. The caller owns the manager; each agent owns its handle.
+	SessionLogManager SessionLogManager
+	Agents            map[string]AgentConfig
+	Backend           Backend
 	// WorkspaceManager allocates a workspace for each instance without an explicit
 	// AgentConfig.Directory. Nil uses LocalWorkspaceManager with its default root.
 	WorkspaceManager WorkspaceManager

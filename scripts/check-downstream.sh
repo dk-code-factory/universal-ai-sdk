@@ -13,10 +13,17 @@ import (
  "context"
  "encoding/json"
  "errors"
+ "io"
+ "os"
  "time"
  agents "github.com/dkropachev/universal-ai-sdk"
  "github.com/dkropachev/universal-ai-sdk/collab"
 )
+// Session logging is optional for legacy backends and uses public contracts.
+var _ agents.SessionLogManager = agents.DiscardSessionLogManager{}
+var _ agents.SessionLogManager = (*agents.FileSessionLogManager)(nil)
+var _ agents.BackendNativeSessionExporter = (*agents.SDKRuntime)(nil)
+var _ agents.NativeSessionExporter = func(context.Context, io.Writer) error { return nil }
 // Legacy exported positional layouts remain source-compatible.
 var _ = agents.WorkStatusDecision{1, agents.WorkCompleted, "accepted"}
 var _ = agents.AssignedWork{nil, "w", "g", nil, nil, agents.WorkLimits{}}
@@ -51,6 +58,17 @@ func main(){
  defer watchdog.Stop()
  ctx,cancel:=context.WithTimeout(context.Background(),10*time.Second)
  defer cancel()
+ logRoot,err:=os.MkdirTemp("","downstream-session-logs-");if err!=nil{panic(err)}
+ defer os.RemoveAll(logRoot)
+ logs,err:=agents.NewFileSessionLogManager(agents.FileSessionLogOptions{
+  Root:logRoot,
+  SessionLogFileOptions:agents.SessionLogFileOptions{Formats:agents.SessionLogSDK,Pattern:"{run_id}/{agent_id}.{format}"},
+  ErrorPolicy:agents.SessionLogReturnError,
+  OnError:func(agents.SessionLogMetadata,error){},
+ });if err!=nil{panic(err)}
+ logged,err:=agents.New(agents.Options{Backend:backend{},SessionLogManager:logs,Agents:map[string]agents.AgentConfig{"a":{Provider:agents.Codex}}});if err!=nil{panic(err)}
+ if _,err=logged.Run(ctx,"a","logged");err!=nil{panic(err)}
+ if err=logged.Close();err!=nil{panic(err)}
  reviewed,err:=agents.ReviewedCapabilities(agents.Codex);if err!=nil{panic(err)}
  if reviewed.Lookup(agents.FeatureImages).Support!=agents.SupportSupported||reviewed.Lookup(agents.FeatureFork).Support!=agents.SupportSupported{panic("invalid reviewed support")}
  var typed *agents.Error
