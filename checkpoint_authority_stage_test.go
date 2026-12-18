@@ -456,7 +456,17 @@ func TestCheckpointAuthorityOmittedRetryEvidenceAndBounds(t *testing.T) {
 }
 
 func TestCheckpointAuthorityPendingFactoryWithUnknownSemanticsFailsBeforeCommit(t *testing.T) {
-	f := checkpointReplacementFixture(t, false)
+	identities := []CheckpointPolicyRequirement{{Kind: "ownership_validator", HostID: "ownership", Version: "v1"}, {Kind: "status_policy", HostID: "status", Version: "v1"}}
+	input := make(chan AssignedWork, 8)
+	options := collaborationOptions{Journal: &CheckpointJournalOptions{MaxValidationBytes: 4 << 30, PolicyRequirements: identities}, CollaborationOptions: CollaborationOptions{AssignedWork: &AssignedWorkOptions{Work: input, StatusPolicy: rejectWorkPolicy}, Peers: &PeerOptions{}, Coordinator: &CoordinatorOptions{}, Participants: &ParticipantOptions{}}}
+	ownershipOptions(&options.CollaborationOptions)
+	f := newPipelineAssignedFixture(t, true, 1, options, nil)
+	f.input = input
+	baseline := preparationRequest(t, capturedCheckpoint(t, f.h))
+	baseline.Policies = identities
+	prepared, _, err := new(CheckpointPreparation).Prepare(context.Background(), baseline)
+	journalError(t, err, nil)
+	t.Cleanup(func() { collabClose(t, prepared) })
 	entered, release := make(chan struct{}), make(chan struct{})
 	var once atomic.Bool
 	t.Cleanup(func() {
@@ -486,10 +496,24 @@ func TestCheckpointAuthorityPendingFactoryWithUnknownSemanticsFailsBeforeCommit(
 	for _, record := range d.Journal.Records {
 		found = found || record.ReplacementPreparation != nil
 	}
+	unknown := 0
+	for _, row := range d.Records {
+		if policy := row.Policy; policy != nil && policy.Configuration != nil {
+			for _, requirement := range policy.Configuration.Requirements {
+				if requirement.Identity == "unknown" {
+					if !checkpointOneOf(requirement.Kind, "replacement_factory", "replacement_validator") {
+						t.Fatal("unrelated unknown semantics mask H1 rejection", requirement)
+					}
+					unknown++
+				}
+			}
+		}
+	}
 	pr := preparationRequest(t, source)
+	pr.Policies = identities
 	_, _, err = new(CheckpointPreparation).Prepare(context.Background(), pr)
 	journalError(t, err, ErrCheckpointUnsupported)
-	if !found || calls.Load() != 1 {
-		t.Fatal("unknown factory semantics authorized replay", found, calls.Load())
+	if !found || unknown != 2 || calls.Load() != 1 {
+		t.Fatal("unknown factory semantics authorized replay", found, unknown, calls.Load())
 	}
 }
