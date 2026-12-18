@@ -258,8 +258,9 @@ func nativeDocumentRecount(t *testing.T, d *checkpointStateDocument) {
 }
 
 func TestCheckpointNativeQueuedCancellationAccounting(t *testing.T) {
-	for _, limited := range []bool{false, true} {
-		t.Run(map[bool]string{false: "unknown", true: "verified-zero"}[limited], func(t *testing.T) {
+	for _, variant := range []struct{ generic, limited bool }{{false, false}, {true, false}, {false, true}, {true, true}} {
+		generic, limited := variant.generic, variant.limited
+		t.Run(map[bool]string{false: "named-", true: "generic-"}[generic]+map[bool]string{false: "unknown", true: "verified-zero"}[limited], func(t *testing.T) {
 			entered, release := make(chan struct{}, 1), make(chan struct{})
 			var once sync.Once
 			defer once.Do(func() { close(release) })
@@ -274,7 +275,7 @@ func TestCheckpointNativeQueuedCancellationAccounting(t *testing.T) {
 			if limited {
 				limits = &SpendingLimits{Run: &SpendingLimit{LimitUSD: 100, ReservationUSD: 1, Valuation: EstimatedValuation, UnknownCost: DenyUnknownCost}}
 			}
-			team, h, input := nativeJournalFixture(t, true, backend, nil, false, Codex, limits)
+			team, h, input := nativeJournalFixture(t, generic, backend, nil, false, Codex, limits)
 			input <- Work{ID: "first", Assignee: "p", Goal: "first"}
 			collabReceive(t, h.Admissions())
 			collabReceive(t, entered)
@@ -287,6 +288,7 @@ func TestCheckpointNativeQueuedCancellationAccounting(t *testing.T) {
 			h.mu.Unlock()
 			out := collabReceive(t, h.Outcomes())
 			journalFailIf(t, out.WorkID != "cancel" || out.State != "cancelled", out)
+			capturedCheckpoint(t, h)
 			var money *checkpointMoneyRecord
 			for _, r := range nativeObservations(t, h) {
 				if r.Physical.WorkID == "cancel" {

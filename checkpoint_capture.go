@@ -22,23 +22,38 @@ type CheckpointCaptureOptions struct {
 // CaptureCheckpointWithOptions captures the same certified owner cut while
 // explicitly selecting its destination lineage. It never opens or writes a store.
 func (h *Collaboration) CaptureCheckpointWithOptions(ctx context.Context, options CheckpointCaptureOptions) (*Checkpoint, error) {
-	if ctx == nil || h == nil {
+	if ctx == nil {
 		return nil, checkpointFailure(errCheckpointInvalid, "capture_context", nil)
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, checkpointFailure(errCheckpointInvalid, "capture_context", err)
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.journal == nil {
-		return nil, checkpointFailure(errCheckpointUnsupported, "capture_journal_disabled", nil)
+	if h == nil {
+		return nil, checkpointFailure(errCheckpointInvalid, "capture_collaboration", nil)
 	}
-	return h.captureCheckpointLocked(ctx, options)
+	var c *Checkpoint
+	var err error
+	func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if h.journal == nil {
+			err = checkpointFailure(errCheckpointUnsupported, "capture_journal_disabled", nil)
+			return
+		}
+		c, err = h.captureCheckpointLocked(options)
+	}()
+	if err != nil {
+		return nil, err
+	}
+	if err = ctx.Err(); err != nil {
+		return nil, checkpointFailure(errCheckpointInvalid, "capture_context", err)
+	}
+	return c, nil
 }
 
 // Lock the original controllers, including retired owners, in SDK identity order.
 // Native publication cannot cross the cut while their execution owners are held.
-func (h *Collaboration) captureCheckpointLocked(ctx context.Context, options CheckpointCaptureOptions) (*Checkpoint, error) {
+func (h *Collaboration) captureCheckpointLocked(options CheckpointCaptureOptions) (*Checkpoint, error) {
 	codec, err := newCheckpointDocumentCodec(checkpointReadLimits(options.ReadLimits))
 	if err != nil {
 		return nil, err
@@ -220,9 +235,6 @@ func (h *Collaboration) captureCheckpointLocked(ctx context.Context, options Che
 	}
 	header := checkpointHeader{CheckpointID: identity.CheckpointID, StoreID: identity.StoreID, CollaborationID: h.id, Generation: identity.Generation, ParentGeneration: identity.ParentGeneration, ParentPayloadDigest: identity.ParentPayloadDigest, ParentArtifactDigest: identity.ParentArtifactDigest, JournalFirst: 1, Position: d.Position, RequiredFeatures: d.Features, Content: d.Content.Policy}
 	candidate, err := codec.encode(header, raw)
-	if err == nil {
-		err = ctx.Err()
-	}
 	if err != nil {
 		return nil, err
 	}
@@ -402,6 +414,13 @@ func (h *Collaboration) checkpointCoverageLocked(snapshot checkpointJournalSnaps
 		}
 		if callback.active {
 			callbacks++
+		}
+	}
+	if h.coordinator != nil {
+		for _, claim := range h.coordinator.pipeline {
+			if claim.pending {
+				callbacks++
+			}
 		}
 	}
 	if callbacks != h.callbackActive {

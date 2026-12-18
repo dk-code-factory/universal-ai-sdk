@@ -77,33 +77,49 @@ func TestCheckpointCaptureOverlappingCutsAndLineage(t *testing.T) {
 	results := make(chan *Checkpoint, 8)
 	failures := make(chan error, 8)
 	var wg sync.WaitGroup
-	for range 8 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			c, e := f.h.CaptureCheckpoint(context.Background())
-			results <- c
-			failures <- e
-		}()
-	}
+	ready := make(chan struct{}, 8)
+	func() {
+		f.h.mu.Lock()
+		defer f.h.mu.Unlock()
+		for range 8 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				ready <- struct{}{}
+				c, e := f.h.CaptureCheckpoint(context.Background())
+				results <- c
+				failures <- e
+			}()
+		}
+		for range 8 {
+			collabReceive(t, ready)
+		}
+		finishPeerSession(s)
+	}()
 	joined := make(chan struct{})
 	go func() { wg.Wait(); close(joined) }()
 	collabDone(t, joined)
+	var positions []checkpointPosition
 	for range 8 {
 		c, err := <-results, <-failures
-		if err != nil || c == nil || c.Header().Position != first.Header().Position {
+		if err != nil || c == nil || c.Header().Position != first.Header().Position && !checkpointPosition(first.Header().Position).precedes(checkpointPosition(c.Header().Position)) {
 			t.Fatal("overlapping cut", err)
 		}
+		positions = append(positions, checkpointPosition(c.Header().Position))
 		if _, err := ReadCheckpoint(bytes.NewReader(c.Bytes()), CheckpointReadLimits{}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	before := first.Bytes()
-	finishPeerSession(s)
 	collabReceive(t, f.h.Outcomes())
 	next, err := f.h.CaptureCheckpointWithOptions(context.Background(), CheckpointCaptureOptions{Parent: first})
 	if err != nil || next.Header().StoreID != "destination-a" || next.Header().ParentArtifactDigest != first.ArtifactDigest() || next.Header().Generation != 2 || !bytes.Equal(before, first.Bytes()) {
 		t.Fatal("parent lineage", err)
+	}
+	for _, position := range positions {
+		if position != checkpointPosition(next.Header().Position) && !position.precedes(checkpointPosition(next.Header().Position)) {
+			t.Fatal("capture crossed terminal cut", position)
+		}
 	}
 	other, err := f.h.CaptureCheckpointWithOptions(context.Background(), CheckpointCaptureOptions{StoreID: "destination-b"})
 	if err != nil || other.Header().Generation != 1 || other.Header().ParentGeneration != 0 {
@@ -135,4 +151,37 @@ func TestCheckpointCaptureRealOwners(t *testing.T) {
 	}
 	capturedCheckpoint(t, f.h)
 	finishPeerSession(s)
+}
+
+// Context methods are caller code and may read the collaboration again.
+type checkpointInspectContext struct {
+	context.Context
+	inspect func()
+}
+
+func (c checkpointInspectContext) Err() error { c.inspect(); return c.Context.Err() }
+func TestCheckpointCaptureContextOutsideLocks(t *testing.T) {
+	for _, options := range []bool{false, true} {
+		h := newRuntimeJournalTest(t, CollaborationOptions{}, &CheckpointJournalOptions{})
+		ctx := checkpointInspectContext{Context: context.Background(), inspect: func() { _ = h.Snapshot() }}
+		type result struct {
+			checkpoint *Checkpoint
+			err        error
+		}
+		finished := make(chan result, 1)
+		go func() {
+			var c *Checkpoint
+			var err error
+			if options {
+				c, err = h.CaptureCheckpointWithOptions(ctx, CheckpointCaptureOptions{})
+			} else {
+				c, err = h.CaptureCheckpoint(ctx)
+			}
+			finished <- result{c, err}
+		}()
+		out := collabReceive(t, finished)
+		if out.err != nil || out.checkpoint == nil {
+			t.Fatal("reentrant capture context", options, out.err)
+		}
+	}
 }

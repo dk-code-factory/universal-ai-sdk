@@ -60,6 +60,7 @@ func TestCheckpointLivenessHandlerPhysicalLifecycle(t *testing.T) {
 				timer := checkpointTimerRows(t, f.h)[0]
 				journalFailIf(t, len(timer.Handlers) != 1 || timer.Handlers[0].ID != running[0].ID || timer.Handlers[0].Deadline != p.Handler.Deadline || timer.Handlers[0].Generation != p.Generation, timer, p)
 				checkpointPipelineDocument(t, f.h)
+				capturedCheckpoint(t, f.h)
 				var closed chan struct{}
 				switch mode {
 				case "timeout":
@@ -110,6 +111,7 @@ func TestCheckpointLivenessHandlerPhysicalLifecycle(t *testing.T) {
 					default:
 					}
 				}
+				capturedCheckpoint(t, f.h)
 				once.Do(func() { close(release) })
 				collabEventually(t, func() bool { return checkpointHandlers(t, f.h)[0].Physical.Settled })
 				after := checkpointHandlers(t, f.h)[0].Physical

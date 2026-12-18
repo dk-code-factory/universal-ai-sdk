@@ -209,6 +209,7 @@ func TestCheckpointPipelinePendingRetiredClaim(t *testing.T) {
 	close(input)
 	collabDone(t, entered)
 	s, pending := checkpointPipelinePending(t, f.h)
+	capturedCheckpoint(t, f.h)
 	journalFailIf(t, pending.Profile == nil || pending.Version != 1 || len(pending.Profile.Scope) != 1, "pending claim absent", pending)
 	changed, _ := checkpointCopyData(pending, 1<<20)
 	changed.Version++

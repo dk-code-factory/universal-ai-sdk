@@ -61,21 +61,7 @@ func (o CheckpointJournalOptions) private() checkpointJournalOptions {
 // No artifact, durability receipt or partial checkpoint is returned on failure.
 // Persistence remains a separate explicit CheckpointStore operation.
 func (h *Collaboration) CaptureCheckpoint(ctx context.Context) (*Checkpoint, error) {
-	if ctx == nil {
-		return nil, checkpointFailure(errCheckpointInvalid, "capture_context", nil)
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, checkpointFailure(errCheckpointInvalid, "capture_context", err)
-	}
-	if h == nil {
-		return nil, checkpointFailure(errCheckpointInvalid, "capture_collaboration", nil)
-	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.journal == nil {
-		return nil, checkpointFailure(errCheckpointUnsupported, "capture_journal_disabled", nil)
-	}
-	return h.captureCheckpointLocked(ctx, CheckpointCaptureOptions{})
+	return h.CaptureCheckpointWithOptions(ctx, CheckpointCaptureOptions{})
 }
 
 // Called only during allocation, after owner normalization and before intake or
