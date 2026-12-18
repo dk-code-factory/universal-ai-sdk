@@ -18,9 +18,9 @@ import (
 
 func checkpointEffectFixture(t *testing.T, callback func(context.Context) (string, error), journal CheckpointJournalOptions, adjust ...func(*collaborationOptions)) *assignedFixture {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	f := &assignedFixture{input: make(chan AssignedWork, 8), control: make(chan CollaborationControl, 8), sessions: make(chan collaborationToolSession, 16), cancel: cancel}
-	opts := collaborationOptions{Journal: &journal, CollaborationOptions: CollaborationOptions{AssignedWork: &AssignedWorkOptions{Work: f.input, StatusPolicy: rejectWorkPolicy}, Control: f.control, EventCapacity: 1024, WorkTimeout: 12 * time.Second, Peers: &PeerOptions{}, Coordinator: &CoordinatorOptions{Clock: newCoordinatorClock(), ValidateGrants: func(context.Context, CoordinatorRequest, CoordinatorDecision) error { return nil }}, Participants: &ParticipantOptions{}}}
+	opts := collaborationOptions{Journal: &journal, CollaborationOptions: CollaborationOptions{AssignedWork: &AssignedWorkOptions{Work: f.input, StatusPolicy: rejectWorkPolicy}, Control: f.control, EventCapacity: 1024, WorkTimeout: 45 * time.Second, Peers: &PeerOptions{}, Coordinator: &CoordinatorOptions{Clock: newCoordinatorClock(), ValidateGrants: func(context.Context, CoordinatorRequest, CoordinatorDecision) error { return nil }}, Participants: &ParticipantOptions{}}}
 	ownershipOptions(&opts.CollaborationOptions)
 	for _, fn := range adjust {
 		fn(&opts)
@@ -371,6 +371,13 @@ func TestCheckpointOwnershipLateQueuedTaskAndRejectedCut(t *testing.T) {
 	close(first.finish)
 	actual := collabReceive(t, queued)
 	journalFailIf(t, actual.TaskID == "", "real native acceptance missing")
+	// Native slot reuse can precede the occupier's assignment observer. Wait for
+	// that observer before capturing the transaction's whole-work read set.
+	collabEventually(t, func() bool {
+		f.h.mu.Lock()
+		defer f.h.mu.Unlock()
+		return f.h.byID["occupier"].assigned.assignments[0].row.Outcome != nil
+	})
 	w := findOwnershipWork(t, f.h, "late-task")
 	change := ownershipChange(w, "reassign", "b")
 	// A late fence reservation failure must abort the detached work/epoch cut too.

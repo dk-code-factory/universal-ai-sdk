@@ -140,7 +140,9 @@ type conformanceConfigure func(*conformanceSettings, *agents.Options)
 
 func conformanceNew(t *testing.T, factory conformanceFactory, adjust conformanceConfigure) *conformanceFixture {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	// This bounds fixture setup and execution under race instrumentation and
+	// parallel package load. SDK lifetime assertions use the manual clock below.
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	f := &conformanceFixture{ctx: ctx, cancel: cancel, factory: factory, members: map[string]*agents.Agent{}, turns: make(chan conformanceTurn, 64), queued: make(chan agents.Event, 256), proposals: make(chan agents.WorkStatusProposal, 64), decisions: make(chan agents.CoordinatorDecision, 64)}
 	f.backend = &conformanceBackend{running: map[string]int{}, maxRunning: map[string]int{}, closes: map[string]int{}}
 	// Register before acquiring anything else. Every fatal path cancels/releases
