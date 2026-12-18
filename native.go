@@ -160,7 +160,9 @@ func (n *nativeAgent) arguments(env []string) []string {
 	case OpenCode:
 		return []string{"acp"}
 	case Antigravity:
-		args := []string{"acp", "--stdio", "--app-data-dir", envValue(env, "ANTIGRAVITY_APP_DATA_DIR")}
+		// gemini-dir selects the private storage root. In 1.5.28 app-data-dir
+		// instead names a relative language-server namespace beneath that root.
+		args := []string{"acp", "--stdio", "--gemini-dir", envValue(env, "ANTIGRAVITY_APP_DATA_DIR")}
 		if agent, ok := n.config.Native["agent"].(string); ok {
 			args = append(args, "--agent", agent)
 		}

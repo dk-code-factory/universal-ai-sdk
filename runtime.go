@@ -718,13 +718,24 @@ func (r *SDKRuntime) Login(ctx context.Context, p Provider, options LoginOptions
 	if input == nil {
 		input = os.Stdin
 	}
+	var terminalInput *os.File
+	if file, ok := input.(*os.File); ok {
+		terminalInput, err = loginTerminalInput(file)
+		if err != nil {
+			return typed(ErrNativeFailure, "could not open native terminal input")
+		}
+		if terminalInput == nil {
+			cmd.Stdin = file
+		} else {
+			input = terminalInput
+			defer terminalInput.Close()
+		}
+	}
 	var inputPipe io.WriteCloser
-	if _, ok := input.(*os.File); ok {
-		cmd.Stdin = input
-	} else {
-		// A caller's Reader may block forever. Own this copy so Cmd.Wait
-		// does not wait for that Reader after the login process exits.
-		var err error
+	if cmd.Stdin == nil {
+		// Relay terminal input in the foreground parent: the native child's
+		// separate process group would otherwise stop on SIGTTIN. Own custom
+		// reader copies too, so Cmd.Wait never waits for a caller's Read.
 		inputPipe, err = cmd.StdinPipe()
 		if err != nil {
 			return typed(ErrNativeFailure, "could not open native login input")
@@ -743,10 +754,19 @@ func (r *SDKRuntime) Login(ctx context.Context, p Provider, options LoginOptions
 		return errors.Join(typed(ErrNativeFailure, "native login failed; inspect the native terminal output"), ctx.Err())
 	}
 	if inputPipe != nil {
+		done := make(chan struct{})
 		go func() {
+			defer close(done)
 			_, _ = io.Copy(inputPipe, input)
 			_ = inputPipe.Close()
 		}()
+		if terminalInput != nil {
+			defer func() {
+				_ = inputPipe.Close()
+				_ = terminalInput.Close()
+				<-done
+			}()
+		}
 	}
 	if err := cmd.Wait(); err != nil {
 		return errors.Join(typed(ErrNativeFailure, "native login failed; inspect the native terminal output"), ctx.Err())
