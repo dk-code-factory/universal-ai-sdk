@@ -72,5 +72,6 @@ Old grants and self-update permits are marked for revocation. Unclaimed deliveri
 are superseded; claimed or dispatching deliveries remain unresolved with their
 exact original recipients. Fresh operation descriptors use reserved catalogs and
 current scopes; a scoped operation still requires a new work-scoped access grant.
-Audience projections apply current visibility and preserve explicit omissions.
+Audience projections require a current C5 policy, apply its visibility and preserve
+explicit omissions. Sources with C5 enabled require a current replacement policy.
 Neither profile text, model labels nor an omitted retry digest grants authority.

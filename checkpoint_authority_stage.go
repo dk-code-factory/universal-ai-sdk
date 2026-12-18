@@ -148,6 +148,9 @@ func (r *CheckpointReservation) stageAuthority(ctx context.Context, options coll
 	hasRecipes := false
 	validate := func(row checkpointStateRecord) error {
 		if c := row.Policy; c != nil && c.Configuration != nil {
+			if c.Configuration.ParticipantPolicyRevision != 0 && v.Visibility == nil {
+				return checkpointFailure(errCheckpointUnsupported, "authority_visibility", nil)
+			}
 			hasRecipes = hasRecipes || c.Configuration.Recipes != nil
 			for _, cap := range c.Configuration.Capacities {
 				if cap.Kind == "coordinator.requests" && current.coordinator == nil {
@@ -234,7 +237,10 @@ func (r *CheckpointReservation) stageAuthority(ctx context.Context, options coll
 		h.mu.Unlock()
 		p.mu.Unlock()
 	}()
-	if err := r.authorityCurrentLocked(ctx); err != nil {
+	if err := ctx.Err(); err != nil {
+		return fail(err)
+	}
+	if err := r.currentLocked(); err != nil {
 		return fail(err)
 	}
 	supervisors := 0
@@ -277,27 +283,6 @@ func (r *CheckpointReservation) stageAuthority(ctx context.Context, options coll
 	return checkpointAuthorityPlan{data: string(raw)}, nil
 }
 
-// Caller holds owner.mu, h.mu and the reservation's sorted controller locks.
-func (r *CheckpointReservation) authorityCurrentLocked(ctx context.Context) error {
-	h := r.owner.core
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if err := r.context.Err(); err != nil {
-		return err
-	}
-	if r.err != nil || !r.held || !h.prepared || h.stopping || h.finished || h.context.Err() != nil || r.readset != h.reservationReadsetLocked() || len(h.leases) != 0 || h.supervisor != nil || len(h.work) != 0 {
-		return checkpointFailure(errCheckpointConflict, "authority_reservation", nil)
-	}
-	for i, b := range r.bindings {
-		c, read := b.Agent.c, r.candidates[i]
-		if !c.forkReserved || c.closed || c.ctx.Err() != nil || c.interruptLost || c.lease != nil || c.membership != nil || c.unfinishedLocked() || len(c.handles) != read.handles || c.collaborationTools != read.state || read.state != nil && (read.state.catalog != read.catalog || read.state.grantRevision != read.grant || !h.toolsReadyLocked(c, b.Participant)) {
-			return checkpointFailure(errCheckpointConflict, "authority_candidate", nil)
-		}
-	}
-	return nil
-}
-
 type checkpointAuthorityView struct {
 	Metadata []checkpointMetadataRecord
 	Groups   []checkpointGroupRecord
@@ -309,6 +294,9 @@ func (p checkpointAuthorityPlan) view(a participantAudience) (checkpointAuthorit
 	v, err := p.snapshot()
 	if err != nil {
 		return checkpointAuthorityView{}, err
+	}
+	if v.Visibility == nil {
+		return checkpointAuthorityView{}, ErrUnsupportedFeature
 	}
 	valid := a.coordinator
 	for _, f := range v.Fresh {
@@ -339,7 +327,7 @@ func (p checkpointAuthorityPlan) view(a participantAudience) (checkpointAuthorit
 			copy.Values.Metadata = nil
 			if m.Values.State == "included" {
 				for _, item := range m.Values.Metadata {
-					if v.Visibility == nil || visible(rule(v.Visibility.Metadata, item.Key), m.Participant) {
+					if visible(rule(v.Visibility.Metadata, item.Key), m.Participant) {
 						copy.Values.Metadata = append(copy.Values.Metadata, item)
 					}
 				}
@@ -349,7 +337,7 @@ func (p checkpointAuthorityPlan) view(a participantAudience) (checkpointAuthorit
 			}
 			out.Metadata = append(out.Metadata, copy) // omitted stays explicitly omitted
 		}
-		if g := row.Group; g != nil && (v.Visibility == nil || visible(rule(v.Visibility.Groups, g.Name), "")) {
+		if g := row.Group; g != nil && visible(rule(v.Visibility.Groups, g.Name), "") {
 			out.Groups = append(out.Groups, *g)
 		}
 	}

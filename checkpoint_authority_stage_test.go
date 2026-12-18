@@ -105,6 +105,8 @@ func TestCheckpointAuthorityCurrentImplementationsAndTerminalInterpretation(t *t
 		return WorkStatusDecision{}, errors.New("historical status replay")
 	}}}}
 	p, v := authoritySnapshot(t, r, o, []CheckpointPolicyRequirement{policy})
+	_, err := p.view(participantAudience{alias: v.Fresh[0].Participant, agentID: v.Fresh[0].AgentID})
+	journalError(t, err, ErrUnsupportedFeature)
 	if len(v.Configuration.Requirements) != 1 || len(v.Fresh) != 1 || len(v.Fresh[0].Operations) != 1 || calls.Load() != 3 || policies.Load() != 0 {
 		t.Fatal("current implementation/validation attribution", v.Configuration, v.Fresh, calls.Load(), policies.Load())
 	}
@@ -130,7 +132,7 @@ func TestCheckpointAuthorityCurrentImplementationsAndTerminalInterpretation(t *t
 	historyAppend(t, &d, recipeRow(configuration))
 	req := preparationRequest(t, preparationSource(t, d))
 	req.Policies = []CheckpointPolicyRequirement{policy}
-	_, _, err := new(CheckpointPreparation).Prepare(context.Background(), req)
+	_, _, err = new(CheckpointPreparation).Prepare(context.Background(), req)
 	journalError(t, err, ErrCheckpointUnsupported)
 	before := documentJSON(t, v)
 	v.Fresh[0].Operations[0].Granted = false
@@ -227,6 +229,10 @@ func TestCheckpointAuthorityActualGrantsVisibilityAndContentOff(t *testing.T) {
 			o.Participants.MetadataVisibility = map[string]ParticipantVisibility{"public": {Participants: true}}
 			o.Participants.GroupVisibility = map[string]ParticipantVisibility{"old-group": {Coordinator: true}}
 			p, v := authoritySnapshot(t, r, o, []CheckpointPolicyRequirement{identity})
+			withoutC5 := o
+			withoutC5.Participants = nil
+			_, err := r.stageAuthority(context.Background(), withoutC5, []CheckpointPolicyRequirement{identity})
+			journalError(t, err, ErrCheckpointUnsupported)
 			if len(v.Revoked) < 5 || calls.Load() != 3 || callbacks.Load() != 0 {
 				t.Fatal("old capabilities survived or callbacks replayed", v.Revoked, calls.Load(), callbacks.Load())
 			}
@@ -347,8 +353,9 @@ func TestCheckpointAuthorityActualBuiltinsAndOmittedSchema(t *testing.T) {
 			}
 			h, _ := recipePrepared(t, o)
 			h.mu.Lock()
-			journalError(t, h.startLocked(), nil)
+			err := h.startLocked()
 			h.mu.Unlock()
+			journalError(t, err, nil)
 			source := capturedCheckpoint(t, h)
 			r, calls := authorityReserve(t, source)
 			p, v := authoritySnapshot(t, r, o, authorityIdentities(t, source))
@@ -357,7 +364,7 @@ func TestCheckpointAuthorityActualBuiltinsAndOmittedSchema(t *testing.T) {
 			}
 			current := o
 			current.Room, current.Connection, current.Pipeline, current.Journal = nil, nil, nil, nil
-			_, err := r.stageAuthority(context.Background(), current, nil)
+			_, err = r.stageAuthority(context.Background(), current, nil)
 			journalError(t, err, ErrCheckpointUnsupported)
 		})
 	}

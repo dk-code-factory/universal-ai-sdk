@@ -155,6 +155,28 @@ func (h *Collaboration) reservationReadsetLocked() checkpointReservationReadset 
 	return s
 }
 
+// Validation and staging share this proof. Caller holds owner.mu, h.mu and the
+// reservation's sorted controller locks; contexts never replace readiness checks.
+func (r *CheckpointReservation) currentLocked() error {
+	h := r.owner.core
+	if r.err != nil {
+		return r.err
+	}
+	if err := r.context.Err(); err != nil {
+		return err
+	}
+	if !r.held || !h.prepared || h.stopping || h.finished || h.context.Err() != nil || r.readset != h.reservationReadsetLocked() || len(h.leases) != 0 || h.supervisor != nil || len(h.work) != 0 {
+		return checkpointFailure(errCheckpointConflict, "reservation_stale", nil)
+	}
+	for i, b := range r.bindings {
+		c, read := b.Agent.c, r.candidates[i]
+		if !c.forkReserved || c.closed || c.ctx.Err() != nil || c.interruptLost || c.lease != nil || c.membership != nil || c.unfinishedLocked() || len(c.handles) != read.handles || c.collaborationTools != read.state || read.state != nil && (read.state.catalog != read.catalog || read.state.grantRevision != read.grant || !h.toolsReadyLocked(c, b.Participant)) {
+			return checkpointFailure(errCheckpointConflict, "reservation_candidate_stale", nil)
+		}
+	}
+	return nil
+}
+
 // ReserveCandidates validates the complete source-evidenced alias/old-instance/
 // current-instance/role set, then reserves all controllers or none under h.mu
 // followed by sorted distinct controller locks. Existing Message/Bind/Attach/
@@ -369,16 +391,7 @@ func (r *CheckpointReservation) validate(req CheckpointReservationRequest) {
 		c.mu.Lock()
 	}
 	if err == nil {
-		err = r.context.Err()
-	}
-	if err == nil && (!h.prepared || h.stopping || h.finished || h.context.Err() != nil || r.readset != h.reservationReadsetLocked() || len(h.leases) != 0 || h.supervisor != nil || len(h.work) != 0) {
-		err = checkpointFailure(errCheckpointConflict, "reservation_stale", nil)
-	}
-	for i, b := range r.bindings {
-		c, read := b.Agent.c, r.candidates[i]
-		if err == nil && (!r.held || !c.forkReserved || c.closed || c.ctx.Err() != nil || c.interruptLost || c.lease != nil || c.membership != nil || c.unfinishedLocked() || len(c.handles) != read.handles || c.collaborationTools != read.state || read.state != nil && (read.state.catalog != read.catalog || read.state.grantRevision != read.grant || !h.toolsReadyLocked(c, b.Participant))) {
-			err = checkpointFailure(errCheckpointConflict, "reservation_candidate_stale", nil)
-		}
+		err = r.currentLocked()
 	}
 	for i := len(r.controllers) - 1; i >= 0; i-- {
 		r.controllers[i].mu.Unlock()
