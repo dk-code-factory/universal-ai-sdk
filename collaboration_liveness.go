@@ -664,6 +664,7 @@ func (l *collaborationLiveness) runHandler(e *workLivenessEscalation, input Work
 	}
 	l.checkpointHandlerObserveLocked(e, "returned", valid, returnedErr)
 	l.checkpointHandlerLocked(e, true)
+	l.owner.checkpointFencesObserveLocked()
 	l.owner.signal()
 }
 func (l *collaborationLiveness) workWorkersLocked(w *collaborationWork) int {

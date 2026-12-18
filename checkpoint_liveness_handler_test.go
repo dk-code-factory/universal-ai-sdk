@@ -55,7 +55,15 @@ func TestCheckpointLivenessRetiredHandlerReassignment(t *testing.T) {
 			collabDone(t, cancelled)
 			collabEventually(t, func() bool { return checkpointHandlers(t, f.h)[0].Physical.Settled })
 			journalFailIf(t, findOwnershipWork(t, f.h, work.WorkID).Status.terminal() || checkpointTimerRows(t, f.h)[0].Reason != "ping_limit", "retirement identity changed")
-			capturedCheckpoint(t, f.h)
+			d := checkpointPublicDocument(t, capturedCheckpoint(t, f.h))
+			fences := 0
+			for _, row := range d.Records {
+				if f := row.Fence; f != nil && f.AssignmentID == work.Assignments[0].AssignmentID && f.Epoch == work.Assignments[0].Epoch {
+					fences++
+					journalFailIf(t, !f.PhysicalSettled, "handler return left stale fence")
+				}
+			}
+			journalFailIf(t, fences != 1, "missing original settled fence")
 		})
 	}
 }
