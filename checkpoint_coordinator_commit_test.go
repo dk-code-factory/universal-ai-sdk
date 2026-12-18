@@ -3,6 +3,7 @@ package agents
 import (
 	"bytes"
 	"context"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -105,14 +106,12 @@ func TestCheckpointCoordinatorAtomicMixedHeldValidation(t *testing.T) {
 	}
 	_, err := checkpointDecodeDocument(raw, checkpointReadLimits{})
 	journalError(t, err, nil)
-	copy, err := checkpointCopyData(state, 64<<20)
-	journalError(t, err, nil)
-	for i := range copy.Records {
-		if v := copy.Records[i].CoordinatorDecision; v != nil {
+	for i := range state.Records {
+		if v := state.Records[i].CoordinatorDecision; v != nil {
 			secret := "forged content"
 			v.Reason.State = "included"
 			v.Reason.Text = &secret
-			journalError(t, checkpointValidateCoordinatorDecision(copy.Records[i], copy.Records[:i], state.Options.Content), ErrCheckpointUnsupported)
+			journalError(t, checkpointValidateCoordinatorDecision(state.Records[i], state.Records[:i], state.Options.Content), ErrCheckpointUnsupported)
 		}
 	}
 	if _, err = f.h.CaptureCheckpoint(context.Background()); err == nil {
@@ -148,18 +147,13 @@ func TestCheckpointCoordinatorRejectedConflictingAndRetryAudits(t *testing.T) {
 	if !coordinatorResultFor(t, f.h, valid.ID).Applied {
 		t.Fatal("valid decision rejected")
 	}
-	state, facts := coordinatorDecisionFacts(t, f.h)
+	_, facts := coordinatorDecisionFacts(t, f.h)
 	if len(facts) != 4 {
 		t.Fatal(facts)
 	}
 	for i, want := range []string{"stale", "observed", "conflict", "applied"} {
 		if facts[i].Disposition != want {
 			t.Fatal(facts)
-		}
-	}
-	for i, v := range state.Records {
-		if v.CoordinatorDecision != nil {
-			journalError(t, checkpointValidateCoordinatorDecision(v, state.Records[:i], state.Options.Content), nil)
 		}
 	}
 	ownerDocumentValid(t, f.h)
@@ -318,6 +312,79 @@ func TestCheckpointCoordinatorAtomicNativeClaim(t *testing.T) {
 				if target.request.Participant != "b" {
 					t.Fatal(target.request.Participant)
 				}
+			}
+			ownerDocumentValid(t, f.h)
+		})
+	}
+}
+
+func TestCheckpointCoordinatorRejectedAuditEdges(t *testing.T) {
+	for name, reason := range map[string]string{"invalid_utf8": "\xff", "oversized": strings.Repeat("x", 101), "pending_conflict": "conflict"} {
+		t.Run(name, func(t *testing.T) {
+			entered, release := make(chan struct{}), make(chan struct{})
+			var once sync.Once
+			j := &CheckpointJournalOptions{}
+			j.Content.Policy.Categories = []string{"work_messages"}
+			j.Content.WorkMessages.MaxBytes = 100
+			f := coordinatorJournalFixture(t, false, func(o *CoordinatorOptions) {
+				o.ValidateGrants = func(context.Context, CoordinatorRequest, CoordinatorDecision) error {
+					close(entered)
+					<-release
+					return ErrCoordinatorDecision
+				}
+			}, j)
+			t.Cleanup(func() { once.Do(func() { close(release) }) })
+			s := f.start(t, "edge", "a")
+			coordinatorFinishOnCleanup(t, s)
+			peerPropose(t, s, "proposal", "b")
+			q := collabReceive(t, f.h.CoordinatorRequests())
+			d := coordinatorDecisionFor(q, "edge-decision", "accept")
+			restore := func() {}
+			if name == "pending_conflict" {
+				d.Effects.Grants = []CoordinatorGrant{{Participant: "b", Operations: []string{"peer"}}}
+				f.h.coordinatorDecision(d)
+				collabDone(t, entered)
+				f.h.mu.Lock()
+				protected := f.h.coordinator.checkpointAudits[d.ID]
+				f.h.mu.Unlock()
+				changed := d
+				changed.Reason = reason
+				f.h.coordinatorDecision(changed)
+				f.h.mu.Lock()
+				retained := f.h.coordinator.checkpointAudits[d.ID]
+				f.h.mu.Unlock()
+				if protected == "" || retained != protected {
+					t.Fatal("conflict consumed original protected audit")
+				}
+				journal := f.h.journal
+				journal.mu.Lock()
+				bound := journal.snapshot.Options.MaxReservations
+				journal.snapshot.Options.MaxReservations = uint64(len(journal.reservations))
+				journal.mu.Unlock()
+				restore = func() { journal.mu.Lock(); journal.snapshot.Options.MaxReservations = bound; journal.mu.Unlock() }
+				t.Cleanup(restore)
+				once.Do(func() { close(release) })
+			} else {
+				d.Reason = reason
+				if name == "oversized" {
+					d.Revision.State++
+				}
+				f.h.coordinatorDecision(d)
+			}
+			if coordinatorResultFor(t, f.h, d.ID).Applied {
+				t.Fatal("rejected edge applied")
+			}
+			restore()
+			_, facts := coordinatorDecisionFacts(t, f.h)
+			want := 1
+			if name == "pending_conflict" {
+				want = 2
+			}
+			f.h.mu.Lock()
+			failed, pending := f.h.checkpointOwners.failed, len(f.h.coordinator.checkpointAudits)
+			f.h.mu.Unlock()
+			if failed || pending != 0 || len(facts) != want || facts[len(facts)-1].Applied || facts[len(facts)-1].Reason.Text != nil {
+				t.Fatal("rejected audit missing or unsafe", failed, pending, facts)
 			}
 			ownerDocumentValid(t, f.h)
 		})

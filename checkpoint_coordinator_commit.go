@@ -47,15 +47,18 @@ func (h *Collaboration) checkpointDecisionValue(d CoordinatorDecision, dispositi
 	if !checkpointRevisionValid(v.Expected) {
 		v.Expected = checkpointOwnerRevision{}
 	}
-	var err error
-	v.Content, err = checkpointProjectText(h.journal.snapshot.Options.Content, "work_messages", d.Content, nil, d.Content != "", true)
-	if err == nil {
-		v.Reason, err = checkpointProjectText(h.journal.snapshot.Options.Content, "work_messages", d.Reason, nil, d.Reason != "", true)
+	values := []*checkpointContentValue{&v.Content, &v.Reason, &v.Guidance}
+	for i, text := range []string{d.Content, d.Reason, d.Guidance} {
+		value, err := checkpointProjectText(h.journal.snapshot.Options.Content, "work_messages", text, nil, text != "", true)
+		if err != nil {
+			if v.Applied {
+				return v, err
+			}
+			value = checkpointOmission("work_messages", text != "", false, true)
+		}
+		*values[i] = value
 	}
-	if err == nil {
-		v.Guidance, err = checkpointProjectText(h.journal.snapshot.Options.Content, "work_messages", d.Guidance, nil, d.Guidance != "", true)
-	}
-	return v, err
+	return v, nil
 }
 func (h *Collaboration) checkpointDecisionAppend(v checkpointCoordinatorDecision, reservation ...string) error {
 	id := ""
@@ -92,7 +95,7 @@ func (h *Collaboration) checkpointDecisionAuditLocked(d CoordinatorDecision, dis
 	if err != nil {
 		return err
 	}
-	if id := h.coordinator.checkpointAudits[d.ID]; id != "" && disposition != "observed" {
+	if id := h.coordinator.checkpointAudits[d.ID]; id != "" && disposition != "observed" && h.coordinator.inFlight[d.ID].ID == "" {
 		err = h.checkpointDecisionAppend(v, id)
 		if err == nil {
 			delete(h.coordinator.checkpointAudits, d.ID)

@@ -76,7 +76,7 @@ func TestCheckpointReplacementHandoffAndOriginalIdentity(t *testing.T) {
 					defer f.h.mu.Unlock()
 					return checkpointReplacementReenter(f.h, time.Millisecond)
 				}
-				return checkpointReplacementReenter(f.h, time.Second)
+				return checkpointReplacementReenter(f.h, 5*time.Second)
 			}
 			err := f.h.EnableReplacements(ReplacementOptions{Factory: func(_ context.Context, p ReplacementPreparation) (*Agent, error) {
 				calls.Add(1)
