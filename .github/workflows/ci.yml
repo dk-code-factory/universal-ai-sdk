@@ -60,9 +60,9 @@ jobs:
           fi
       - run: go mod download
       - run: go mod verify
-      # Use Go's default package and test parallelism. Individual fixture
-      # deadlines still bound each operation.
-      - run: go test -race -count=1 -timeout=20m -skip '^TestCheckpointCapacityDefaultActual500$' ./...
+      # Each package schedules its independent tests in parallel. Keep packages
+      # serial here so the largest race suites do not compete on one runner.
+      - run: go test -race -count=1 -timeout=20m -p 1 -skip '^TestCheckpointCapacityDefaultActual500$' ./...
         env:
           # Native fixtures also run this race-instrumented test binary.
           GORACE: atexit_sleep_ms=0
