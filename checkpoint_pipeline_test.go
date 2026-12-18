@@ -306,8 +306,7 @@ func TestCheckpointPipelineHeldRetiredNative(t *testing.T) {
 	journalFailIf(t, !waited[old.request.TaskID] || !waited[fresh.request.TaskID], "lost physical obligation", waited)
 	journalError(t, f.h.Err(), nil)
 	checkpointPipelineDocument(t, f.h)
-	artifact, err := f.h.CaptureCheckpoint(context.Background())
-	journalFailIf(t, artifact != nil || !errors.Is(err, ErrCheckpointUnsupported), "capture guard", err)
+	capturedCheckpoint(t, f.h)
 }
 
 func checkpointPipelineDocument(t *testing.T, h *Collaboration) {

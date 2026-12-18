@@ -132,9 +132,7 @@ func TestCheckpointLivenessHandlerPhysicalLifecycle(t *testing.T) {
 				checkpointPipelineDocument(t, f.h)
 				raw := string(documentJSON(t, nativeDocument(t, f.h)))
 				journalFailIf(t, strings.Contains(raw, "secret handler failure"), "handler error leaked")
-				if _, err := f.h.CaptureCheckpoint(context.Background()); !errors.Is(err, ErrCheckpointUnsupported) {
-					t.Fatal(err)
-				}
+				capturedCheckpoint(t, f.h)
 			})
 		}
 	}

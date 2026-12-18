@@ -106,8 +106,7 @@ func TestCheckpointCoordinatorHeldValidatorRetainsOriginalRequest(t *testing.T) 
 				journalError(t, checkpointValidateCoordinator(copy, state.Records[:i], checkpointReadLimits{MaxRecords: 65536}, 128), ErrCheckpointInvalid, "forged physical return", i)
 				journalError(t, checkpointValidateCoordinator(r, state.Records[:i+1], checkpointReadLimits{MaxRecords: 65536}, 128), ErrCheckpointInvalid, "repeated validator phase", i)
 			}
-			c, err := h.CaptureCheckpoint(context.Background())
-			journalFailIf(t, c != nil || !errors.Is(err, ErrCheckpointUnsupported), err)
+			capturedCheckpoint(t, h)
 		})
 	}
 }

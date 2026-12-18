@@ -344,6 +344,9 @@ func (l *collaborationLiveness) invalidateLocked(r *workLivenessRecord, reason s
 	r.row.LogicalOutstanding = false
 }
 func (l *collaborationLiveness) retireLocked(r *workLivenessRecord, reason string) {
+	if r.row.Retired {
+		return
+	}
 	l.invalidateLocked(r, reason)
 	r.row.Retired = true
 	r.row.Armed = false

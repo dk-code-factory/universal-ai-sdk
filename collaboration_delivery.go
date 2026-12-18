@@ -322,6 +322,7 @@ func (h *Collaboration) enqueueNativeIntentLocked(ctx context.Context, intent co
 			h.stopLocked(err)
 			return r
 		}
+		h.checkpointTrackIntentLocked(r)
 		go h.submitNativeIntent(nil, r)
 		return r
 	}
@@ -368,6 +369,7 @@ func (h *Collaboration) enqueueNativeIntentLocked(ctx context.Context, intent co
 		h.stopLocked(err)
 		return r
 	}
+	h.checkpointTrackIntentLocked(r)
 	q := h.intentQueues[intent.lease]
 	if q == nil {
 		q = &collaborationIntentQueue{byWork: make(map[string][]*collaborationIntentRequest)}
@@ -423,6 +425,9 @@ func (h *Collaboration) rejectNativeIntentLocked(r *collaborationIntentRequest, 
 		r.work.delivery.Err = err
 	}
 	close(r.done)
+	if h.checkpointOwners != nil {
+		delete(h.checkpointOwners.native, r)
+	}
 }
 func (h *Collaboration) dispatchNativeIntentsLocked() {
 	for lease, q := range h.intentQueues {
@@ -527,6 +532,9 @@ func (h *Collaboration) finishNativeIntentLocked(q *collaborationIntentQueue, r 
 		}
 	}
 	close(r.done)
+	if h.checkpointOwners != nil {
+		delete(h.checkpointOwners.native, r)
+	}
 	h.signal()
 }
 func (h *Collaboration) nativeIntentEvent(r *collaborationIntentRequest) func(Event) {

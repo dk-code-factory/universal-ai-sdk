@@ -89,8 +89,7 @@ func TestCheckpointLifetimeClaimsRootsAndRejection(t *testing.T) {
 			final := checkpointLifetimeExact(t, f.h)
 			journalFailIf(t, final.Accepted != 1 || final.Claims != 2 || final.Work[0].Exhaustion == nil || final.Work[0].Roots[0].Deadline != repaired.Work[0].Roots[0].Deadline, final)
 			checkpointPipelineDocument(t, f.h)
-			_, err = f.h.CaptureCheckpoint(context.Background())
-			journalError(t, err, ErrCheckpointUnsupported)
+			capturedCheckpoint(t, f.h)
 		})
 	}
 }

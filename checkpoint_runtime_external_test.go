@@ -2,7 +2,6 @@ package agents_test
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
 
@@ -33,7 +32,7 @@ func TestCheckpointRuntimePublicOptInGuard(t *testing.T) {
 		}
 	})
 	c, err := h.CaptureCheckpoint(context.Background())
-	if c != nil || !errors.Is(err, agents.ErrCheckpointUnsupported) {
-		t.Fatal("incomplete public capture", c, err)
+	if c == nil || err != nil {
+		t.Fatal("public capture", c, err)
 	}
 }

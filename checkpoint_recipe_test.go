@@ -111,7 +111,7 @@ func recipeValidateGenesis(t *testing.T, h *Collaboration) {
 		t.Fatal(err)
 	}
 	if result, err := h.CaptureCheckpoint(context.Background()); result != nil || !errors.Is(err, ErrCheckpointUnsupported) {
-		t.Fatal("incomplete capture enabled", result, err)
+		t.Fatal("prepared capture accepted", result, err)
 	}
 }
 

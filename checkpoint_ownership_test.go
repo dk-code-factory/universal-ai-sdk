@@ -173,6 +173,7 @@ func TestCheckpointOwnershipHeldEffectAndHostDisposition(t *testing.T) {
 			}
 			_, fence, effect = checkpointEffectRows(t, f.h)
 			journalFailIf(t, !fence.Reconciled || fence.PhysicalSettled || effect.Settled || fence.OwnerRevision != original.Revision+1 || fence.OwnershipRevision <= effect.OwnershipRevision, fence, effect)
+			capturedCheckpoint(t, f.h)
 			reconciled := fence
 			// Logical work terminal does not fabricate old physical return.
 			f.control <- CollaborationControl{CancelWorkID: "effect"}
@@ -205,8 +206,7 @@ func TestCheckpointOwnershipHeldEffectAndHostDisposition(t *testing.T) {
 				}
 				journalFailIf(t, bytes.Contains(raw, []byte(secret)), "content-off leak", secret)
 			}
-			_, err := f.h.CaptureCheckpoint(context.Background())
-			journalError(t, err, ErrCheckpointUnsupported)
+			capturedCheckpoint(t, f.h)
 			state, _, _ := runtimeJournalState(t, f.h)
 			for i, r := range state.Records {
 				if r.Kind == "wrapped_effect" && !r.Terminal {

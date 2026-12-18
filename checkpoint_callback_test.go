@@ -120,6 +120,18 @@ func TestCheckpointCallbackHeldCancellationAndReentry(t *testing.T) {
 				if counted && (active != 1 || revision != 1) || !counted && (active != 0 || revision != 0) {
 					t.Fatal("observation changed scheduling", active, revision)
 				}
+				capturedCheckpoint(t, h)
+				h.mu.Lock()
+				owners := h.checkpointOwners.callbacks
+				h.checkpointOwners.callbacks = nil
+				h.mu.Unlock()
+				c, missing := h.CaptureCheckpoint(context.Background())
+				h.mu.Lock()
+				h.checkpointOwners.callbacks = owners
+				h.mu.Unlock()
+				if c != nil || !errors.Is(missing, ErrCheckpointUnsupported) {
+					t.Fatal("missing physical callback accepted", missing)
+				}
 				finishToolWork(t, h, s) // Native return/accounting does not return the callback.
 				if callbackLast(t, h).Physical.Returned || len(team.Ledger().Entries()) != 1 {
 					t.Fatal("native completion discharged callback")
@@ -148,9 +160,7 @@ func TestCheckpointCallbackHeldCancellationAndReentry(t *testing.T) {
 				if _, err := checkpointDecodeDocument(raw, checkpointReadLimits{}); err != nil {
 					t.Fatal(err)
 				}
-				if artifact, err := h.CaptureCheckpoint(context.Background()); artifact != nil || !errors.Is(err, ErrCheckpointUnsupported) {
-					t.Fatal("partial capture enabled", err)
-				}
+				capturedCheckpoint(t, h)
 			})
 		}
 	}

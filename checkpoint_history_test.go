@@ -327,9 +327,7 @@ func TestCheckpointHistoryActualOwnersAndInertPreparation(t *testing.T) {
 		t.Fatal("staging published output", x)
 	default:
 	}
-	if _, err := h.CaptureCheckpoint(context.Background()); err == nil {
-		t.Fatal("history staging opened public capture")
-	}
+	capturedCheckpoint(t, h)
 }
 
 func TestCheckpointHistoryActualStatusDoesNotRepublish(t *testing.T) {

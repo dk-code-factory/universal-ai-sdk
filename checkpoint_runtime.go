@@ -21,8 +21,8 @@ type CheckpointJournalContent struct {
 // CheckpointJournalOptions enables a bounded in-memory collaboration journal.
 // Zero bounds use finite SDK defaults. This does not open, own or write a store.
 // PolicyRequirements identify installed host semantics; omitted identities stay
-// unknown and cannot authorize recovery. Capture remains unsupported until all
-// runtime owners are integrated.
+// unknown and cannot authorize recovery. Capture validates every installed
+// owner before returning an immutable artifact.
 type CheckpointJournalOptions struct {
 	PolicyRequirements                                             []CheckpointPolicyRequirement
 	MaxEntries, MaxBytes, MaxHistory, MaxPhysical, MaxReservations uint64
@@ -40,7 +40,7 @@ type CheckpointCollaborationOptions struct {
 
 // NewCheckpointCollaboration constructs the common engine with optional journal
 // genesis established before intake. Nil Journal preserves ordinary behavior.
-// Stores remain independently caller-owned; complete runtime capture is guarded.
+// Stores remain independently caller-owned; capture never writes to them.
 func NewCheckpointCollaboration(ctx context.Context, options CheckpointCollaborationOptions) (*Collaboration, error) {
 	return newCollaboration(ctx, collaborationOptions{CollaborationOptions: options.CollaborationOptions, Pipeline: options.Pipeline, Journal: options.Journal})
 }
@@ -75,9 +75,7 @@ func (h *Collaboration) CaptureCheckpoint(ctx context.Context) (*Checkpoint, err
 	if h.journal == nil {
 		return nil, checkpointFailure(errCheckpointUnsupported, "capture_journal_disabled", nil)
 	}
-	// Individual producer integrations cannot certify a partial checkpoint. Keep
-	// this boundary closed until the complete owner coverage delivery (#107).
-	return nil, checkpointFailure(errCheckpointUnsupported, "capture_owner_coverage", nil)
+	return h.captureCheckpointLocked(ctx, CheckpointCaptureOptions{})
 }
 
 // Called only during allocation, after owner normalization and before intake or
@@ -257,6 +255,14 @@ func (h *Collaboration) checkpointConfiguration(identities []CheckpointPolicyReq
 		capacity("limits.repairs_per_root", o.MaxRepairsPerRoot)
 		timeout("limits.work", o.WorkTimeout)
 		timeout("limits.coordination", o.CoordinationTimeout)
+	}
+	if h.coordinator != nil && h.coordinator.replacementOptions != nil {
+		o := h.coordinator.replacementOptions
+		for i, kind := range []string{"requests", "workers", "assignments", "bytes", "artifacts"} {
+			capacity("replacement."+kind, []int{o.MaxRequests, o.MaxWorkers, o.MaxAssignments, o.MaxBytes, o.MaxArtifacts}[i])
+		}
+		timeout("replacement", o.Timeout)
+		installed["replacement_factory"], installed["replacement_validator"] = o.Factory != nil, o.Validate != nil
 	}
 	var recipeGraph *CompiledPipelineGraph
 	status := false

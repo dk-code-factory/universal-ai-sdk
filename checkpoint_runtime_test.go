@@ -116,7 +116,7 @@ func TestCheckpointRuntimeDefaultOffAndNoExtraNativeWork(t *testing.T) {
 					t.Fatal("unintegrated journal captured content")
 				}
 			}
-			if c, err := h.CaptureCheckpoint(context.Background()); c != nil || !errors.Is(err, ErrCheckpointUnsupported) {
+			if c, err := h.CaptureCheckpoint(context.Background()); (enabled && (c == nil || err != nil)) || (!enabled && (c != nil || !errors.Is(err, ErrCheckpointUnsupported))) {
 				t.Fatal("partial capture certified", c, err)
 			}
 			// Borrowed agents remain independently usable after collaboration completion.
@@ -219,8 +219,8 @@ func TestCheckpointRuntimeCopiesContentConfigurationAndConcurrentGuard(t *testin
 			defer wg.Done()
 			for k := 0; k < 20; k++ {
 				c, err := h.CaptureCheckpoint(context.Background())
-				if c != nil || !errors.Is(err, ErrCheckpointUnsupported) {
-					t.Error("capture guard", c, err)
+				if c == nil || err != nil {
+					t.Error("capture failed", c, err)
 				}
 				_, _, err = h.journal.read()
 				if err != nil {
@@ -287,10 +287,7 @@ func TestCheckpointRuntimeIndependentStoresAndMissingCapture(t *testing.T) {
 	if !errors.As(err, &detail) || detail.Operation() != "capture_journal_disabled" {
 		t.Fatal("missing journal", err)
 	}
-	_, err = h.CaptureCheckpoint(context.Background())
-	if !errors.As(err, &detail) || detail.Operation() != "capture_owner_coverage" {
-		t.Fatal("closed partial capture", err)
-	}
+	capturedCheckpoint(t, h)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if got, err := h.CaptureCheckpoint(ctx); got != nil || !errors.Is(err, context.Canceled) {

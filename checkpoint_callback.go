@@ -158,6 +158,12 @@ func (callback *collaborationCallback) checkpointAdmitLocked(inv CollaborationIn
 		return err
 	}
 	callback.checkpoint = o
+	if h.checkpointOwners != nil {
+		if h.checkpointOwners.callbacks == nil {
+			h.checkpointOwners.callbacks = map[*checkpointCallbackObserver]*collaborationCallback{}
+		}
+		h.checkpointOwners.callbacks[o] = callback
+	}
 	return nil
 }
 
@@ -199,6 +205,9 @@ func (o *checkpointCallbackObserver) observeLocked(phase string, cause error) er
 	err := o.appendLocked(phase, p, o.err != nil)
 	if phase == "returned" {
 		o.terminal = true
+		if o.h.checkpointOwners != nil {
+			delete(o.h.checkpointOwners.callbacks, o)
+		}
 	}
 	if err != nil {
 		o.err = err
