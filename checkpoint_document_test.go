@@ -39,6 +39,17 @@ func documentFixture(t *testing.T, n int) checkpointStateDocument {
 	documentRecount(t, &d)
 	return d
 }
+
+func TestCheckpointDocumentReadsLegacyCountReservation(t *testing.T) {
+	d := documentFixture(t, 3)
+	o := d.Journal.Options
+	r := checkpointJournalReservationRecord{ID: "legacy-count", Kind: "limit_claim", Normal: checkpointJournalBudget{Entries: 2, Bytes: 2 * o.MaxRecordBytes, History: 2}, Terminal: checkpointJournalBudget{Entries: 1, Bytes: o.MaxRecordBytes, History: 1}, TerminalValidation: 3*o.MaxBytes + o.MaxRecordBytes}
+	d.Journal.Reservations = append(d.Journal.Reservations, r)
+	d.Journal.Reserved, _ = checkpointBudgetAdd(r.Normal, r.Terminal)
+	d.Journal.ValidationReserved = r.TerminalValidation
+	_, err := checkpointDecodeDocument(documentJSON(t, d), checkpointReadLimits{})
+	journalError(t, err, nil)
+}
 func documentJSON(t *testing.T, v any) []byte {
 	t.Helper()
 	b, err := json.Marshal(v)

@@ -40,7 +40,7 @@ func TestCheckpointJSONReadLimitNormalization(t *testing.T) {
 	t.Parallel()
 
 	defaults, err := (checkpointReadLimits{}).normalized()
-	if err != nil || defaults.MaxBytes != 64<<20 || defaults.MaxStringBytes != 64<<10 || defaults.MaxDepth != 32 || defaults.MaxValues != 1<<20 || defaults.MaxRecords != 65536 || defaults.MaxFeatures != 64 || defaults.MaxValidationBytes != 64<<30 {
+	if err != nil || defaults.MaxBytes != 64<<20 || defaults.MaxStringBytes != 64<<10 || defaults.MaxDepth != 32 || defaults.MaxValues != 4<<20 || defaults.MaxRecords != 65536 || defaults.MaxFeatures != 64 || defaults.MaxValidationBytes != 64<<30 {
 		t.Fatal("unexpected defaults", defaults, err)
 	}
 	maximum := checkpointReadLimits{MaxBytes: 1 << 30, MaxStringBytes: 1 << 30, MaxDepth: 256, MaxValues: 1 << 30, MaxRecords: 1 << 30, MaxFeatures: 1024, MaxValidationBytes: 1 << 40}

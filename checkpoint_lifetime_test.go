@@ -206,6 +206,16 @@ func TestCheckpointLifetimeHistoryRejectsReplenishment(t *testing.T) {
 		journalError(t, checkpointLifetimeHistory(checkpointJournalChange{Before: &after, After: &copy}), ErrCheckpointInvalid)
 	}
 }
+
+func TestCheckpointLifetimeShardRevisionBindsJournalOrder(t *testing.T) {
+	s, _ := limitTestState(t, CollaborationLimits{})
+	rows, err := s.checkpointRows(nil, 1, "work")
+	journalError(t, err, nil)
+	r := checkpointJournalRecord{Before: checkpointPosition{JournalSequence: 9}, Changes: []checkpointJournalChange{{After: &rows[0]}}}
+	journalError(t, checkpointLivenessHistory(r, nil), ErrCheckpointInvalid)
+	rows[0].Limit.Lifetime.Revision = 10
+	journalError(t, checkpointLivenessHistory(r, nil), nil)
+}
 func TestCheckpointOriginalAllowancePartialAndReplacement(t *testing.T) {
 	for _, policy := range []UnknownCostPolicy{DenyUnknownCost, ReserveUnknownCost} {
 		t.Run(string(policy), func(t *testing.T) {

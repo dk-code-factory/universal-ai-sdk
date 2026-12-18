@@ -306,10 +306,10 @@ func TestCheckpointReplacementCommitAllLiveAtomicRows(t *testing.T) {
 			var f *assignedFixture
 			var pipeline chan PipelineWork
 			if mode == "pipeline" {
-				f, pipeline = pipelineFixture(t, pipelineLinearFixture(true), true, pipelinePolicy, func(o *collaborationOptions) { checkpointPipelineOptions(o); o.Journal.MaxValidationBytes = 4 << 30 })
+				f, pipeline = pipelineFixture(t, pipelineLinearFixture(true), true, pipelinePolicy, checkpointPipelineOptions)
 			} else {
 				input := make(chan AssignedWork, 4)
-				opts := collaborationOptions{Journal: &CheckpointJournalOptions{MaxValidationBytes: 4 << 30}, CollaborationOptions: CollaborationOptions{Work: legacy, AssignedWork: &AssignedWorkOptions{Work: input, StatusPolicy: rejectWorkPolicy}, Peers: &PeerOptions{}, Coordinator: &CoordinatorOptions{}, Participants: &ParticipantOptions{}}}
+				opts := collaborationOptions{Journal: &CheckpointJournalOptions{}, CollaborationOptions: CollaborationOptions{Work: legacy, AssignedWork: &AssignedWorkOptions{Work: input, StatusPolicy: rejectWorkPolicy}, Peers: &PeerOptions{}, Coordinator: &CoordinatorOptions{}, Participants: &ParticipantOptions{}}}
 				ownershipOptions(&opts.CollaborationOptions)
 				f = newPipelineAssignedFixture(t, true, 1, opts, nil)
 				f.input = input

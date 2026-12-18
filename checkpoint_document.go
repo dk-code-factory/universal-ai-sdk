@@ -175,6 +175,10 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 	// omit released allowances and admission times; each observed unfinished
 	// action proves only a minimum of one held slot until its terminal record.
 	allowances := map[string]uint64{}
+	sharded := slices.ContainsFunc(d.Records, func(r checkpointStateRecord) bool {
+		return r.Limit != nil && r.Limit.Lifetime != nil && r.Limit.Lifetime.Sharded
+	})
+	countClaims := map[string]bool{}
 	peerReservations := map[string]string{}
 	nativeReservations := map[string]bool{}
 	callbackReservations := map[string]bool{}
@@ -184,6 +188,7 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 	coordinatorReservations := map[string]string{}
 	replacementReservations := map[string]string{}
 	for _, r := range d.Journal.Reservations {
+		countClaims[r.ID] = sharded && r.Kind == "limit_claim"
 		allowances[r.ID] = max(uint64(1), r.Terminal.Entries)
 		if checkpointOneOf(r.Kind, "replacement_request", "replacement_factory", "replacement_validator") {
 			replacementReservations[r.ID] = r.Kind
@@ -417,11 +422,17 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 		}
 		if _, exists := active[r.ReservationID]; !exists {
 			allowance := max(uint64(1), allowances[r.ReservationID])
+			if countClaims[r.ReservationID] {
+				allowance++
+			}
 			if allowance > options.MaxRecordHistory-held {
 				return checkpointFailure(errCheckpointLimit, "document_terminal_history", nil)
 			}
 			active[r.ReservationID] = allowance
 			held += allowance
+		} else if countClaims[r.ReservationID] && !r.Terminal && active[r.ReservationID] > 1 {
+			active[r.ReservationID]--
+			held--
 		}
 		if !checkpointJournalHistoryFits(rows, held, options.MaxRecordHistory) {
 			return checkpointFailure(errCheckpointLimit, "document_terminal_history", nil)
@@ -447,7 +458,7 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 		for _, row := range result {
 			key := checkpointReference{row.Kind, row.ID, row.Version}
 			var size uint64
-			if old, ok := history[key]; ok && reflect.DeepEqual(old, row) {
+			if old, ok := history[key]; ok && checkpointSameRecord(old, row) {
 				size = sizes[key]
 			}
 			var err error
@@ -528,6 +539,17 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 			return checkpointFailure(errCheckpointLimit, "document_terminal_history", nil)
 		}
 		finalHeld += r.Terminal.Entries
+		expectedAcceptance := uint64(0)
+		if countClaims[r.ID] && !finished[r.ID] && r.Normal.Entries > 0 {
+			expectedAcceptance = checkpointTerminalValidation(r.Kind, options)
+			if finalHeld == options.MaxRecordHistory {
+				return checkpointFailure(errCheckpointLimit, "document_terminal_history", nil)
+			}
+			finalHeld++
+		}
+		if r.AcceptanceValidation != expectedAcceptance {
+			return checkpointFailure(errCheckpointInvalid, "document_protected_acceptance", nil)
+		}
 		normalTerminal, ok := checkpointBudgetAdd(r.Normal, r.Terminal)
 		if !ok {
 			return checkpointFailure(errCheckpointLimit, "document_reservation_budget", nil)
@@ -536,17 +558,21 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 		if !ok {
 			return checkpointFailure(errCheckpointLimit, "document_reserved", nil)
 		}
+		expectedTerminal := checkpointTerminalValidation(r.Kind, options)
+		if !sharded && r.Kind == "limit_claim" {
+			expectedTerminal = 3*options.MaxBytes + options.MaxRecordBytes
+		}
 		if finished[r.ID] {
 			if !r.Accepted || normalTerminal != (checkpointJournalBudget{}) || r.TerminalValidation != 0 {
 				return checkpointFailure(errCheckpointInvalid, "document_terminal_reservation", nil)
 			}
-		} else if r.Terminal.Entries == 0 || r.Terminal.Bytes == 0 || (r.TerminalValidation != checkpointTerminalValidation(r.Kind, options) && (ownershipHistory || r.TerminalValidation != checkpointLegacyTerminalValidation(r.Kind, options))) {
+		} else if r.Terminal.Entries == 0 || r.Terminal.Bytes == 0 || (r.TerminalValidation != expectedTerminal && (ownershipHistory || r.TerminalValidation != checkpointLegacyTerminalValidation(r.Kind, options))) {
 			return checkpointFailure(errCheckpointInvalid, "document_protected_terminal", nil)
 		}
-		if r.TerminalValidation > options.MaxValidationBytes-validationReserved {
+		if r.TerminalValidation > options.MaxValidationBytes-validationReserved || r.AcceptanceValidation > options.MaxValidationBytes-validationReserved-r.TerminalValidation {
 			return checkpointFailure(errCheckpointLimit, "document_validation_reserved", nil)
 		}
-		validationReserved += r.TerminalValidation
+		validationReserved += r.TerminalValidation + r.AcceptanceValidation
 	}
 	for id := range consumed {
 		if !seen[id] {

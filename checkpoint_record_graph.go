@@ -41,6 +41,8 @@ type checkpointValidatedCut struct {
 	bytes map[checkpointReference]uint64
 }
 
+func checkpointSameRecord(a, b checkpointStateRecord) bool { return a == b || reflect.DeepEqual(a, b) }
+
 func checkpointBuildIdentityIndex(rows []checkpointStateRecord, content checkpointContentConfiguration, limits checkpointReadLimits, trusted ...checkpointValidatedCut) (*checkpointIdentityIndex, error) {
 	limits, err := limits.normalized()
 	if err != nil {
@@ -61,7 +63,7 @@ func checkpointBuildIdentityIndex(rows []checkpointStateRecord, content checkpoi
 		known := false
 		if len(trusted) > 0 {
 			old, ok := trusted[0].rows[checkpointReference{r.Kind, r.ID, r.Version}]
-			known = ok && reflect.DeepEqual(old, r)
+			known = ok && checkpointSameRecord(old, r)
 		}
 		if !known {
 			if err := checkpointValidateStateRecord(r, content, limits); err != nil {
@@ -503,7 +505,7 @@ func checkpointValidateRecordCutCached(rows []checkpointStateRecord, content che
 	}
 	for _, r := range x.records {
 		old, known := history[checkpointReference{r.Kind, r.ID, r.Version}]
-		x.historical = known && reflect.DeepEqual(old, r)
+		x.historical = known && checkpointSameRecord(old, r)
 		if err := checkpointValidateRecordGraph(r, x); err != nil {
 			return err
 		}

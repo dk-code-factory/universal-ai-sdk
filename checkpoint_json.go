@@ -95,7 +95,7 @@ func (l checkpointReadLimits) normalized() (checkpointReadLimits, error) {
 		l.MaxDepth = 32
 	}
 	if l.MaxValues == 0 {
-		l.MaxValues = 1 << 20
+		l.MaxValues = 4 << 20
 	}
 	if l.MaxRecords == 0 {
 		l.MaxRecords = 65536

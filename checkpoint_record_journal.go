@@ -106,14 +106,15 @@ type checkpointJournalRecord struct {
 	Error                  checkpointSafeError               `json:"error"`
 }
 type checkpointJournalReservationRecord struct {
-	ID                 string                  `json:"id"`
-	Kind               string                  `json:"kind"`
-	Accepted           bool                    `json:"accepted"`
-	Cancelled          bool                    `json:"cancelled"`
-	Normal             checkpointJournalBudget `json:"normal"`
-	Terminal           checkpointJournalBudget `json:"terminal"`
-	Consumed           checkpointJournalBudget `json:"consumed"`
-	TerminalValidation uint64                  `json:"terminalValidation"`
+	AcceptanceValidation uint64                  `json:"acceptanceValidation,omitempty"`
+	ID                   string                  `json:"id"`
+	Kind                 string                  `json:"kind"`
+	Accepted             bool                    `json:"accepted"`
+	Cancelled            bool                    `json:"cancelled"`
+	Normal               checkpointJournalBudget `json:"normal"`
+	Terminal             checkpointJournalBudget `json:"terminal"`
+	Consumed             checkpointJournalBudget `json:"consumed"`
+	TerminalValidation   uint64                  `json:"terminalValidation"`
 }
 type checkpointJournalSnapshot struct {
 	ValidationUsed     uint64                               `json:"validationUsed"`

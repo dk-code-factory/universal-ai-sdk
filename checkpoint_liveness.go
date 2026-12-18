@@ -377,6 +377,9 @@ func checkpointLivenessHistory(r checkpointJournalRecord, previous []checkpointJ
 		return checkpointFailure(errCheckpointInvalid, "handler_payload", nil)
 	}
 	for _, c := range r.Changes {
+		if c.After != nil && c.After.Limit != nil && c.After.Limit.Lifetime != nil && c.After.Limit.Lifetime.Sharded && c.After.Limit.Lifetime.Revision != r.Before.JournalSequence+1 {
+			return checkpointFailure(errCheckpointInvalid, "lifetime_revision", nil)
+		}
 		if err := checkpointLifetimeHistory(c); err != nil {
 			return err
 		}

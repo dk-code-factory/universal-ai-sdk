@@ -88,6 +88,56 @@ func TestCheckpointCapacityPhysicalBoundPrecedesNativeAcceptance(t *testing.T) {
 	checkpointPipelineDocument(t, f.h)
 }
 
+func TestCheckpointCapacityCountAcceptanceUsesOriginalCredit(t *testing.T) {
+	entered, finish, backend := ownerBlockedBackend(nil)
+	defer finish()
+	f := newExecutionLimitFixture(t, backend, nil, false, &CheckpointJournalOptions{})
+	journalFailIf(t, !f.admit(t, "work").Admitted, "work rejected")
+	collabReceive(t, entered)
+	h, j := f.h, f.h.journal
+	h.mu.Lock()
+	w := h.byID["work"]
+	c, err := h.limits.reserveNativeLocked("work", collaborationLimitTarget{lease: w.lease, participant: "worker", role: "participant", purpose: "repair"}, h.limitClock.Now())
+	h.mu.Unlock()
+	journalError(t, err, nil)
+	var queuedErr error
+	task, err := f.agent.c.submitOwned(context.Background(), "follow-up", nil, MessageOptions{Correlation: w.row.Correlation}, h, func(e Event) {
+		if e.Type != "task.queued" {
+			return
+		}
+		h.mu.Lock()
+		j.mu.Lock()
+		delta := j.snapshot.Options.MaxValidationBytes - j.snapshot.ValidationReserved - j.snapshot.ValidationUsed
+		j.snapshot.ValidationUsed += delta
+		j.mu.Unlock()
+		// The controller has irreversibly accepted this real task. Only this
+		// claim's previously reserved acceptance allowance remains available.
+		queuedErr = h.limits.queuedLocked(c, e.TaskID)
+		j.mu.Lock()
+		j.snapshot.ValidationUsed -= delta
+		j.mu.Unlock()
+		h.mu.Unlock()
+	})
+	journalError(t, err, nil)
+	journalError(t, queuedErr, nil)
+	state := checkpointLifetimeExact(t, h)
+	journalFailIf(t, state.Accepted != 2 || state.Reserved != 0 || state.Work[0].Attempts[1].TaskID == "", "accepted count missing", state)
+	finish()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	result, err := task.Wait(ctx)
+	journalError(t, err, nil)
+	h.mu.Lock()
+	err = h.limits.settledLocked(c, result.TaskID)
+	h.mu.Unlock()
+	journalError(t, err, nil)
+	collabReceive(t, h.Outcomes())
+	close(f.work)
+	collabDone(t, h.Done())
+	journalFailIf(t, h.limits.checkpoint.failed.Load(), "acceptance exhausted protected observation")
+	checkpointPipelineDocument(t, h)
+}
+
 func TestCheckpointCapacityLaterAdmissionsKeepEarlierReceipt(t *testing.T) {
 	otherBridge := mustBridge(t, CollaborationPeerOperation(), CollaborationCoordinatorOperation(), CollaborationWorkOperation())
 	entered, returned := make(chan struct{}, 1), make(chan struct{})
@@ -183,11 +233,12 @@ func TestCheckpointCapacityEveryBoundPreservesAcceptedCompletion(t *testing.T) {
 			journalFailIf(t, !reflect.DeepEqual(original, countAfter), "provisional count owner leaked")
 			journalFailIf(t, before.Position != after.Position || before.Used != after.Used || before.Reserved != after.Reserved || before.ValidationUsed != after.ValidationUsed || before.ValidationReserved != after.ValidationReserved || next != nextAfter, "rejected admission leaked capacity")
 			finish()
-			collabReceive(t, h.Outcomes())
+			outcome := collabReceive(t, h.Outcomes())
 			close(f.work)
 			collabDone(t, h.Done())
 			last := nativeLast(t, h)
 			journalFailIf(t, last.Phase != "waited" || !last.Physical.Returned || !last.Physical.Settled || !last.Physical.Invoked, "lost older physical completion", last)
+			journalFailIf(t, last.Outcome == nil || last.Outcome.TaskID != outcome.Outcome.Result.TaskID || last.Outcome.AgentID != outcome.Outcome.Result.AgentID, "lost terminal outcome", last.Outcome, outcome)
 			state := checkpointLifetimeExact(t, h)
 			journalFailIf(t, state.InFlight != 0 || state.Reserved != 0 || state.Work[0].Attempts[0].State != "settled" || !state.Work[0].Retired || h.limits.checkpoint.failed.Load(), "lost protected count completion", state)
 			j.mu.Lock()

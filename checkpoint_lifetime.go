@@ -141,13 +141,16 @@ func checkpointLimitError(e *CollaborationLimitError) (*checkpointLimitExhaustio
 	d, err := checkpointTime(e.Deadline)
 	return &checkpointLimitExhaustion{e.Kind, e.Scope, e.CollaborationID, e.WorkID, e.RootID, e.Participant, e.AgentID, e.TaskID, e.Limit, e.Used, e.Reserved, d}, err
 }
-func (s *collaborationLimitState) checkpointRow() (checkpointStateRecord, error) {
+func (s *collaborationLimitState) checkpointRow(selected ...string) (checkpointStateRecord, error) {
 	v := &checkpointLifetime{CollaborationID: s.id, Effective: checkpointLifetimeEffective(s.effective), Accepted: s.accepted, Reserved: s.reserved, InFlight: s.inFlight, Claims: uint64(s.records)}
 	var err error
 	if v.Exhaustion, err = checkpointLimitError(s.exhaustion); err != nil {
 		return checkpointStateRecord{}, err
 	}
 	for _, w := range s.order {
+		if len(selected) > 0 && selected[0] != "" && w.row.WorkID != selected[0] {
+			continue
+		}
 		a, e := checkpointTime(w.row.AdmittedAt)
 		if e != nil {
 			return checkpointStateRecord{}, e
@@ -283,13 +286,13 @@ func checkpointLifetimeCut(x *checkpointIdentityIndex) error {
 // the original collaboration totals; cut validation recomputes them across all
 // shards. Later admissions therefore never enlarge an older work's receipt.
 func (s *collaborationLimitState) checkpointRows(previous *collaborationLimitState, revision uint64, work string) ([]checkpointStateRecord, error) {
-	row, err := s.checkpointRow()
+	row, err := s.checkpointRow(work)
 	if err != nil {
 		return nil, err
 	}
 	var old *checkpointLifetime
 	if previous != nil {
-		before, e := previous.checkpointRow()
+		before, e := previous.checkpointRow(work)
 		if e != nil {
 			return nil, e
 		}
@@ -311,13 +314,22 @@ func (s *collaborationLimitState) checkpointRows(previous *collaborationLimitSta
 	return rows, nil
 }
 
-// Detached count containers retain the original lease pointers but no live
-// guards. Speculation must never invalidate real authorization or charge money.
-func (s *collaborationLimitState) checkpointClone() *collaborationLimitState {
+// Affected count containers retain lease identity but no live guards. Unchanged
+// work remains read-only; speculation cannot revoke authorization or charge money.
+func (s *collaborationLimitState) checkpointClone(selected ...string) *collaborationLimitState {
 	n := *s
 	n.checkpoint = nil
 	n.works, n.tasks, n.order = make(map[string]*collaborationWorkLimitState), make(map[string]*collaborationAttemptClaim), nil
 	for _, w := range s.order {
+		if len(selected) > 0 && selected[0] != "" && w.row.WorkID != selected[0] {
+			n.works[w.row.WorkID], n.order = w, append(n.order, w)
+			for _, c := range w.claims {
+				if c.row.TaskID != "" {
+					n.tasks[c.row.TaskID] = c
+				}
+			}
+			continue
+		}
 		nw := *w
 		nw.claims, nw.roots = nil, make(map[string]*RepairRootLimitState)
 		for _, c := range w.claims {
@@ -362,6 +374,7 @@ type checkpointCountMutation struct {
 	claim    uint64
 	terminal bool
 	work     string
+	target   string
 }
 
 // Preflight a closed projection under h.mu. The actual owner mutation and
@@ -378,7 +391,7 @@ func (s *collaborationLimitState) checkpointChange(physical bool, fn func(*colla
 	}
 	claim := mutation.claim
 	protected := ""
-	if mutation.terminal {
+	if claim > 0 {
 		protected = o.claims[claim]
 	}
 	if mutation.work != "" {
@@ -400,18 +413,18 @@ func (s *collaborationLimitState) checkpointChange(physical bool, fn func(*colla
 		}
 		return checkpointFailure(errCheckpointLimit, "limit_observation_failed", nil)
 	}
-	b, err := o.h.journal.beginBatch(protected)
+	b, err := o.h.journal.beginBatch(checkpointValidationCredit{protected, claim > 0 && !mutation.terminal})
 	var reservation string
 	var terminal, admitted bool
 	if err == nil {
 		err = b.charge(s.checkpointCost())
 	}
 	if err == nil {
-		n := s.checkpointClone()
+		n := s.checkpointClone(mutation.target)
 		_ = fn(n) // Exhaustion is an owner mutation even when admission fails.
 		var rows []checkpointStateRecord
-		rows, err = n.checkpointRows(s, b.draft.snapshot.Position.JournalSequence+1, "")
-		if err == nil && protected == "" {
+		rows, err = n.checkpointRows(s, b.draft.snapshot.Position.JournalSequence+1, mutation.target)
+		if err == nil && !mutation.terminal && mutation.work == "" {
 			err = o.h.checkpointCountFits(rows...)
 		}
 		if err == nil {
@@ -473,7 +486,7 @@ func (s *collaborationLimitState) reserveNativeLocked(workID string, target coll
 		var e error
 		c, e = n.reserveNativeCoreLocked(workID, target, now)
 		return e
-	}, checkpointCountMutation{claim: s.nextClaim + 1})
+	}, checkpointCountMutation{claim: s.nextClaim + 1, target: workID})
 	return
 }
 func (s *collaborationLimitState) authorizeNativeLocked(c *collaborationAttemptClaim, target collaborationLimitTarget, now time.Time) error {
@@ -482,7 +495,7 @@ func (s *collaborationLimitState) authorizeNativeLocked(c *collaborationAttemptC
 	}
 	return s.checkpointChange(false, func(n *collaborationLimitState) error {
 		return n.authorizeNativeCoreLocked(n.checkpointClaim(c), target, now)
-	})
+	}, checkpointCountMutation{target: c.row.WorkID})
 }
 func (s *collaborationLimitState) queuedLocked(c *collaborationAttemptClaim, task string) error {
 	if !s.owns(c) {
@@ -491,7 +504,7 @@ func (s *collaborationLimitState) queuedLocked(c *collaborationAttemptClaim, tas
 	if checkpointOneOf(c.row.State, "accepted", "settled") && c.row.TaskID == task {
 		return nil
 	}
-	return s.checkpointChange(true, func(n *collaborationLimitState) error { return n.queuedCoreLocked(n.checkpointClaim(c), task) }, checkpointCountMutation{claim: c.row.ClaimID})
+	return s.checkpointChange(true, func(n *collaborationLimitState) error { return n.queuedCoreLocked(n.checkpointClaim(c), task) }, checkpointCountMutation{claim: c.row.ClaimID, target: c.row.WorkID})
 }
 func (s *collaborationLimitState) rejectedLocked(c *collaborationAttemptClaim) error {
 	if !s.owns(c) {
@@ -500,7 +513,7 @@ func (s *collaborationLimitState) rejectedLocked(c *collaborationAttemptClaim) e
 	if c.row.State == "rejected" {
 		return nil
 	}
-	return s.checkpointChange(true, func(n *collaborationLimitState) error { return n.rejectedCoreLocked(n.checkpointClaim(c)) }, checkpointCountMutation{claim: c.row.ClaimID, terminal: true})
+	return s.checkpointChange(true, func(n *collaborationLimitState) error { return n.rejectedCoreLocked(n.checkpointClaim(c)) }, checkpointCountMutation{claim: c.row.ClaimID, terminal: true, target: c.row.WorkID})
 }
 func (s *collaborationLimitState) settledLocked(c *collaborationAttemptClaim, task string) error {
 	if !s.owns(c) {
@@ -509,7 +522,7 @@ func (s *collaborationLimitState) settledLocked(c *collaborationAttemptClaim, ta
 	if c.row.State == "settled" && c.row.TaskID == task {
 		return nil
 	}
-	return s.checkpointChange(true, func(n *collaborationLimitState) error { return n.settledCoreLocked(n.checkpointClaim(c), task) }, checkpointCountMutation{claim: c.row.ClaimID, terminal: true})
+	return s.checkpointChange(true, func(n *collaborationLimitState) error { return n.settledCoreLocked(n.checkpointClaim(c), task) }, checkpointCountMutation{claim: c.row.ClaimID, terminal: true, target: c.row.WorkID})
 }
 func (s *collaborationLimitState) invalidateLeaseLocked(lease *collaborationLease) {
 	_ = s.checkpointChange(true, func(n *collaborationLimitState) error { n.invalidateLeaseCoreLocked(lease); return nil })
@@ -518,25 +531,25 @@ func (s *collaborationLimitState) retireWorkLocked(workID string) {
 	if w := s.works[workID]; w == nil || w.row.Retired {
 		return
 	}
-	_ = s.checkpointChange(true, func(n *collaborationLimitState) error { n.retireWorkCoreLocked(workID); return nil }, checkpointCountMutation{work: workID})
+	_ = s.checkpointChange(true, func(n *collaborationLimitState) error { n.retireWorkCoreLocked(workID); return nil }, checkpointCountMutation{work: workID, target: workID})
 }
 func (s *collaborationLimitState) recordRepairLocked(workID, rootID, repairID, kind string, deadline, now time.Time) error {
 	return s.checkpointChange(false, func(n *collaborationLimitState) error {
 		return n.recordRepairCoreLocked(workID, rootID, repairID, kind, deadline, now)
-	})
+	}, checkpointCountMutation{target: workID})
 }
 func (s *collaborationLimitState) waitDeadlineLocked(workID string, root, now time.Time) (deadline time.Time, err error) {
 	err = s.checkpointChange(false, func(n *collaborationLimitState) error {
 		var e error
 		deadline, e = n.waitDeadlineCoreLocked(workID, root, now)
 		return e
-	})
+	}, checkpointCountMutation{target: workID})
 	return
 }
 func (s *collaborationLimitState) exhaustionLocked(w *collaborationWorkLimitState, kind CollaborationLimitKind, scope CollaborationLimitScope, limit, used, reserved uint64, target collaborationLimitTarget) (err error) {
 	return s.checkpointChange(true, func(n *collaborationLimitState) error {
 		return n.exhaustionCoreLocked(n.works[w.row.WorkID], kind, scope, limit, used, reserved, target)
-	})
+	}, checkpointCountMutation{target: w.row.WorkID})
 }
 
 func checkpointEffectiveLimits(v checkpointLifetimeBounds) bool {

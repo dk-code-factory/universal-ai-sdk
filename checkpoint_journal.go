@@ -18,7 +18,8 @@ type checkpointJournal struct {
 	transientValidation uint64                                        // Detached batch containers, excluded from persisted usage.
 	producerMu          sync.Mutex                                    // Serializes native producer staging; never encloses host callbacks.
 	history             map[checkpointReference]checkpointStateRecord // Immutable payloads bounded by cumulative Used.History.
-	rowBytes            map[checkpointReference]uint64                // Same validated identities as history; never accepts candidate sizes.
+	rowBytes            map[checkpointReference]uint64                // Validated current-row sizes; historical misses are recomputed.
+	readers             uint64                                        // Active stage snapshots retain their immutable history maps.
 	mu                  sync.Mutex
 	snapshot            checkpointJournalSnapshot
 	rows                []checkpointStateRecord
@@ -38,10 +39,14 @@ type checkpointJournalStage struct {
 
 // Subtract transient storage after adding only the selected owner's protected
 // credit. Normal admissions cannot borrow another accepted owner's allowance.
-func (j *checkpointJournal) validationAvailable(terminal string) uint64 {
+func (j *checkpointJournal) validationAvailable(terminal string, acceptance ...bool) uint64 {
 	n := j.snapshot.Options.MaxValidationBytes - j.snapshot.ValidationUsed - j.snapshot.ValidationReserved
 	if terminal != "" {
-		n += j.reservations[terminal].TerminalValidation
+		if len(acceptance) > 0 && acceptance[0] {
+			n += j.reservations[terminal].AcceptanceValidation
+		} else {
+			n += j.reservations[terminal].TerminalValidation
+		}
 	}
 	if j.transientValidation > n {
 		return 0
@@ -101,15 +106,22 @@ func (j *checkpointJournal) reserve(kind string, normal, terminal checkpointJour
 	// Every accepted action retains enough prefix-validation capacity for one
 	// maximally sized terminal record and both complete original/candidate cuts.
 	validation := checkpointTerminalValidation(kind, j.snapshot.Options)
+	acceptance := uint64(0)
+	if kind == "limit_claim" {
+		acceptance = validation
+	}
 	terminalHistory := j.terminalHistory + terminal.Entries
-	if !ok || !ok2 || !ok3 || !checkpointBudgetFits(all, j.snapshot.Options.capacity()) || terminalHistory < j.terminalHistory || !checkpointJournalHistoryFits(j.rows, terminalHistory, j.snapshot.Options.MaxRecordHistory) || uint64(len(j.reservations)) >= j.snapshot.Options.MaxReservations || j.next == ^uint64(0) || validation > j.validationAvailable("") {
+	if acceptance > 0 {
+		terminalHistory++
+	}
+	if !ok || !ok2 || !ok3 || !checkpointBudgetFits(all, j.snapshot.Options.capacity()) || terminalHistory < j.terminalHistory || !checkpointJournalHistoryFits(j.rows, terminalHistory, j.snapshot.Options.MaxRecordHistory) || uint64(len(j.reservations)) >= j.snapshot.Options.MaxReservations || j.next == ^uint64(0) || validation+acceptance > j.validationAvailable("") {
 		return "", checkpointFailure(errCheckpointLimit, "journal_capacity", nil)
 	}
 	j.next++
 	id := "reservation-" + strconv.FormatUint(j.next, 10)
-	j.reservations[id] = checkpointJournalReservationRecord{ID: id, Kind: kind, Normal: normal, Terminal: terminal, TerminalValidation: validation}
+	j.reservations[id] = checkpointJournalReservationRecord{ID: id, Kind: kind, Normal: normal, Terminal: terminal, TerminalValidation: validation, AcceptanceValidation: acceptance}
 	j.snapshot.Reserved = reserved
-	j.snapshot.ValidationReserved += validation
+	j.snapshot.ValidationReserved += validation + acceptance
 	j.terminalHistory = terminalHistory
 	return id, nil
 }
@@ -135,8 +147,11 @@ func (j *checkpointJournal) cancel(id string) error {
 	}
 	total, _ := checkpointBudgetAdd(r.Normal, r.Terminal)
 	j.snapshot.Reserved = checkpointBudgetSubtract(j.snapshot.Reserved, total)
-	j.snapshot.ValidationReserved -= r.TerminalValidation
+	j.snapshot.ValidationReserved -= r.TerminalValidation + r.AcceptanceValidation
 	j.terminalHistory -= r.Terminal.Entries
+	if r.AcceptanceValidation > 0 {
+		j.terminalHistory--
+	}
 	// Rejected provisional actions create no accepted history or tombstone.
 	delete(j.reservations, id)
 	return nil
@@ -299,12 +314,17 @@ func (j *checkpointJournal) stage(id string, record checkpointJournalRecord) (*c
 	reservation, exists := j.reservations[id]
 	before, options, rows, terminalHistory, history := j.snapshot.Position, j.snapshot.Options, j.rows, j.terminalHistory, j.history
 	previous, historyBytes := j.snapshot.Records, j.snapshot.Used.Bytes
+	sizes := j.rowBytes
+	j.readers++
 	terminal := ""
 	if record.Terminal {
 		terminal = id
+	} else if reservation.Accepted && reservation.AcceptanceValidation > 0 {
+		terminal = id
 	}
-	validationAvailable := j.validationAvailable(terminal)
+	validationAvailable := j.validationAvailable(terminal, !record.Terminal)
 	j.mu.Unlock()
+	defer func() { j.mu.Lock(); j.readers--; j.mu.Unlock() }()
 	if !exists || reservation.Normal.Entries+reservation.Terminal.Entries == 0 || record.Before != before {
 		return nil, checkpointFailure(errCheckpointConflict, "journal_stage", nil)
 	}
@@ -357,7 +377,7 @@ func (j *checkpointJournal) stage(id string, record checkpointJournalRecord) (*c
 	// Scanner collections and strings are byte-bounded, independently of owner
 	// row history. Content policy retains its stricter depth/field/privacy limits.
 	l := checkpointReadLimits{MaxBytes: int64(options.MaxBytes), MaxStringBytes: int(options.MaxBytes), MaxDepth: 256, MaxRecords: max(options.MaxHistory, options.MaxRecordBytes), MaxValues: max(options.MaxHistory, options.MaxBytes), MaxValidationBytes: options.MaxValidationBytes}
-	trusted := checkpointValidatedCut{history, j.rowBytes}
+	trusted := checkpointValidatedCut{history, sizes}
 	x, err := checkpointBuildIdentityIndex(rows, options.Content, l, trusted)
 	if err != nil {
 		return nil, err
@@ -395,6 +415,9 @@ func (j *checkpointJournal) stage(id string, record checkpointJournalRecord) (*c
 	// Unknown future row targets require every outstanding terminal slot.
 	if record.Terminal {
 		terminalHistory -= reservation.Terminal.Entries
+	}
+	if reservation.AcceptanceValidation > 0 && (record.Terminal || reservation.Accepted) {
+		terminalHistory--
 	}
 	if !checkpointJournalHistoryFits(result, terminalHistory, options.MaxRecordHistory) {
 		return nil, checkpointFailure(errCheckpointLimit, "journal_terminal_history", nil)
@@ -521,6 +544,11 @@ func (j *checkpointJournal) transactionClaim(stage *checkpointJournalStage, clai
 		validationReserved -= r.TerminalValidation
 		terminalHistory -= r.Terminal.Entries
 	}
+	acceptance := r.AcceptanceValidation > 0 && (stage.record.Terminal || r.Accepted)
+	if acceptance {
+		validationReserved -= r.AcceptanceValidation
+		terminalHistory--
+	}
 	validation := stage.validation
 	if stage.record.Terminal && (r.Kind == "liveness" || r.Kind == "liveness_handler_ref") {
 		validation += checkpointLivenessCopyBudget(j.snapshot.Options)
@@ -528,8 +556,10 @@ func (j *checkpointJournal) transactionClaim(stage *checkpointJournalStage, clai
 	terminal := ""
 	if stage.record.Terminal {
 		terminal = r.ID
+	} else if acceptance {
+		terminal = r.ID
 	}
-	if !checkpointBudgetFits(stage.cost, remaining) || uint64(len(j.history)) > j.snapshot.Options.MaxHistory-stage.cost.History || !checkpointJournalHistoryFits(stage.rows, terminalHistory, j.snapshot.Options.MaxRecordHistory) || validation > j.validationAvailable(terminal) {
+	if !checkpointBudgetFits(stage.cost, remaining) || uint64(len(j.history)) > j.snapshot.Options.MaxHistory-stage.cost.History || !checkpointJournalHistoryFits(stage.rows, terminalHistory, j.snapshot.Options.MaxRecordHistory) || validation > j.validationAvailable(terminal, !stage.record.Terminal) {
 		return fail(errCheckpointLimit, "journal_append_capacity")
 	}
 	r.Accepted = true
@@ -547,8 +577,10 @@ func (tx *checkpointJournalTransaction) commit() {
 		return
 	}
 	j, stage, r := tx.journal, tx.stage, tx.reservation
-	history := maps.Clone(j.history)
-	sizes := maps.Clone(j.rowBytes)
+	history, sizes := j.history, j.rowBytes
+	if j.readers > 0 {
+		history, sizes = maps.Clone(history), maps.Clone(sizes)
+	}
 	for _, change := range stage.record.Changes {
 		row := *change.After
 		if change.Before != nil {
@@ -563,6 +595,11 @@ func (tx *checkpointJournalTransaction) commit() {
 	j.snapshot.Used, _ = checkpointBudgetAdd(j.snapshot.Used, stage.cost)
 	r.Consumed, _ = checkpointBudgetAdd(r.Consumed, stage.cost)
 	j.snapshot.Reserved = checkpointBudgetSubtract(j.snapshot.Reserved, stage.cost)
+	if tx.validationReserved != j.snapshot.ValidationReserved && r.AcceptanceValidation > 0 {
+		j.terminalHistory--
+		r.AcceptanceValidation = 0
+	}
+	j.snapshot.ValidationReserved = tx.validationReserved
 	if stage.record.Terminal {
 		j.terminalHistory -= r.Terminal.Entries
 		r.Terminal = checkpointBudgetSubtract(r.Terminal, stage.cost)
