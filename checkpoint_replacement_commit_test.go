@@ -30,7 +30,7 @@ func TestCheckpointReplacementCommitOriginalPhysicalOwners(t *testing.T) {
 				close(entered)
 				<-release
 				return "unresolved", errors.New("private effect error")
-			}, CheckpointJournalOptions{})
+			}, CheckpointJournalOptions{}, func(o *collaborationOptions) { o.Limits = &CollaborationLimits{}; o.Coordinator.Clock = nil })
 			t.Cleanup(func() { once.Do(func() { close(release) }) })
 			candidate := replacementCandidate(t, f, "a", true)
 			journalError(t, f.h.EnableReplacements(ReplacementOptions{Factory: func(context.Context, ReplacementPreparation) (*Agent, error) { return candidate, nil }, Validate: func(context.Context, ReplacementCandidate) error { return nil }}), nil)
@@ -52,6 +52,12 @@ func TestCheckpointReplacementCommitOriginalPhysicalOwners(t *testing.T) {
 				t.Fatal(applied)
 			}
 			v, s := checkpointCommittedReplacement(t, f.h)
+			{
+				counts := checkpointLifetimeExact(t, f.h)
+				if counts.Accepted != 1 || counts.InFlight != 1 || !counts.Work[0].Attempts[0].Invalidated {
+					t.Fatal("replacement lost accepted lifetime usage", counts)
+				}
+			}
 			f.h.mu.Lock()
 			actual := checkpointProjectRevision(f.h.coordinatorRevisionLocked())
 			f.h.mu.Unlock()

@@ -24,7 +24,7 @@ type executionLimitFixture struct {
 	bridge  *CollaborationBridge
 }
 
-func newExecutionLimitFixture(t *testing.T, backend Backend, adjust func(*CollaborationOptions, *Options), prebound bool) *executionLimitFixture {
+func newExecutionLimitFixture(t *testing.T, backend Backend, adjust func(*CollaborationOptions, *Options), prebound bool, journals ...*CheckpointJournalOptions) *executionLimitFixture {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	f := &executionLimitFixture{work: make(chan Work, 32), control: make(chan CollaborationControl, 8), cancel: cancel}
@@ -34,7 +34,11 @@ func newExecutionLimitFixture(t *testing.T, backend Backend, adjust func(*Collab
 		adjust(&o, &teamOptions)
 	}
 	var err error
-	f.h, err = NewCollaboration(ctx, o)
+	var journal *CheckpointJournalOptions
+	if len(journals) > 0 {
+		journal = journals[0]
+	}
+	f.h, err = newCollaboration(ctx, collaborationOptions{CollaborationOptions: o, Journal: journal})
 	if err != nil {
 		cancel()
 		t.Fatal(err)
@@ -853,7 +857,7 @@ func TestExecutionLimitsPinnedNativeParentChildCumulativeAccounting(t *testing.T
 		}}}}
 		limit := SpendingLimit{LimitUSD: 20, ReservationUSD: 1, Valuation: ReportedValuation, UnknownCost: DenyUnknownCost}
 		team.SpendingLimits = &SpendingLimits{Run: &limit, Agents: map[string]SpendingLimit{"worker": limit}}
-	}, true)
+	}, true, &CheckpointJournalOptions{})
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	defer cancel()
 	f.work <- Work{ID: "parent-first", Goal: "native-children", Assignee: "worker"}
@@ -907,6 +911,14 @@ func TestExecutionLimitsPinnedNativeParentChildCumulativeAccounting(t *testing.T
 	if len(f.team.Ledger().Entries()) != 2 {
 		t.Fatal("child or rejected claim invented accounting")
 	}
+	checkpointLifetimeExact(t, f.h)
+	for _, n := range nativeObservations(t, f.h) {
+		if n.Domain == nil || n.Domain.RunID != f.team.RunID() || n.Domain.Agent != "worker" {
+			t.Fatal("changed original financial domain", n)
+		}
+	}
+	checkpointPipelineDocument(t, f.h)
+
 }
 
 func TestExecutionLimitsCancellationKeepsPartialFinanceOnce(t *testing.T) {
@@ -1261,7 +1273,7 @@ func TestExecutionLimitsReplacementKeepsLifetimeAndActualNameBudget(t *testing.T
 	f := newExecutionLimitFixture(t, backendFunc(func(context.Context, Request, func(Event)) (Response, error) { return reportedLimitResponse(1), nil }), func(_ *CollaborationOptions, o *Options) {
 		limit := SpendingLimit{LimitUSD: 3, ReservationUSD: 1, Valuation: ReportedValuation, UnknownCost: DenyUnknownCost}
 		o.SpendingLimits = &SpendingLimits{Run: &limit, Agents: map[string]SpendingLimit{"worker": limit}}
-	}, false)
+	}, false, &CheckpointJournalOptions{})
 	complete := func(id string) {
 		t.Helper()
 		if a := f.admit(t, id); !a.Admitted {
@@ -1329,6 +1341,14 @@ func TestExecutionLimitsReplacementKeepsLifetimeAndActualNameBudget(t *testing.T
 	if s.Accepted != 3 || s.Work[0].Attempts[0].AgentID != old.AgentID || s.Work[2].Attempts[0].AgentID != current.AgentID || len(f.team.Ledger().Entries()) != 3 {
 		t.Fatal(s)
 	}
+	checkpointLifetimeExact(t, f.h)
+	for _, n := range nativeObservations(t, f.h) {
+		if n.Domain == nil || n.Domain.RunID != f.team.RunID() || n.Domain.Agent != "worker" {
+			t.Fatal("changed original financial domain", n)
+		}
+	}
+	checkpointPipelineDocument(t, f.h)
+
 }
 
 func TestExecutionLimitsHistoryAndAbandonedOutputRecovery(t *testing.T) {

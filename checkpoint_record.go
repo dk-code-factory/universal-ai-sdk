@@ -283,6 +283,7 @@ type checkpointTimerRecord struct {
 	Error              checkpointSafeError         `json:"error"`
 }
 type checkpointLimitRecord struct {
+	Lifetime  *checkpointLifetime `json:"lifetime,omitempty"`
 	WorkID    string              `json:"workId"`
 	RootID    string              `json:"rootId"`
 	Scope     string              `json:"scope"`

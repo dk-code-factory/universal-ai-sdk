@@ -360,6 +360,12 @@ func checkpointValidateRecordGraph(r checkpointStateRecord, x *checkpointIdentit
 	case "limit":
 		v := r.Limit
 		valid = (v.WorkID == "" || x.work(v.WorkID)) && (v.Scope != "work" || v.WorkID != "") && (v.Scope != "repair_root" || x.requestRoot(v.WorkID, v.RootID))
+		if v.Lifetime != nil {
+			for _, w := range v.Lifetime.Work {
+				owner, ok := x.works[w.WorkID]
+				valid = valid && ok && owner.Deadline == w.Deadline && owner.MaxNativeAttempts == w.Effective.MaxNativeAttempts && owner.MaxRepairsPerRoot == w.Effective.MaxRepairsPerRoot
+			}
+		}
 		for _, id := range v.ClaimIDs {
 			e, ok := x.records[[2]string{"physical", id}]
 			valid = valid && ok && (v.WorkID == "" || e.Physical.WorkID == v.WorkID)

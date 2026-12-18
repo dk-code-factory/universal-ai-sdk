@@ -16,12 +16,15 @@ import (
 	"time"
 )
 
-func checkpointEffectFixture(t *testing.T, callback func(context.Context) (string, error), journal CheckpointJournalOptions) *assignedFixture {
+func checkpointEffectFixture(t *testing.T, callback func(context.Context) (string, error), journal CheckpointJournalOptions, adjust ...func(*collaborationOptions)) *assignedFixture {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	f := &assignedFixture{input: make(chan AssignedWork, 8), control: make(chan CollaborationControl, 8), sessions: make(chan collaborationToolSession, 16), cancel: cancel}
 	opts := collaborationOptions{Journal: &journal, CollaborationOptions: CollaborationOptions{AssignedWork: &AssignedWorkOptions{Work: f.input, StatusPolicy: rejectWorkPolicy}, Control: f.control, EventCapacity: 1024, WorkTimeout: 12 * time.Second, Peers: &PeerOptions{}, Coordinator: &CoordinatorOptions{Clock: newCoordinatorClock(), ValidateGrants: func(context.Context, CoordinatorRequest, CoordinatorDecision) error { return nil }}, Participants: &ParticipantOptions{}}}
 	ownershipOptions(&opts.CollaborationOptions)
+	for _, fn := range adjust {
+		fn(&opts)
+	}
 	var err error
 	f.h, err = newCollaboration(ctx, opts)
 	journalError(t, err, nil)

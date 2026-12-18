@@ -62,7 +62,7 @@ func (h *Collaboration) checkpointRowsLocked(id string, record checkpointJournal
 		copy := row
 		changes = append(changes, checkpointJournalChange{Before: old, After: &copy})
 	}
-	if len(changes) == 0 && record.Kind != "assignment_return" && record.Kind != "liveness_settled" && record.StatusPolicy == nil && record.PeerDecision == nil && record.DeliveryEvent == nil && record.Supervisor == nil && record.ReplacementPreparation == nil {
+	if len(changes) == 0 && record.Kind != "limits_settled" && record.Kind != "assignment_return" && record.Kind != "liveness_settled" && record.StatusPolicy == nil && record.PeerDecision == nil && record.DeliveryEvent == nil && record.Supervisor == nil && record.ReplacementPreparation == nil {
 		if claim {
 			return j.cancel(id)
 		}
@@ -246,8 +246,12 @@ func (h *Collaboration) checkpointLifetimeFits(row checkpointStateRecord, additi
 // Admission projects the already created original deadline, before work becomes
 // visible or any native intent can be enqueued. No future membership is inferred.
 func (h *Collaboration) checkpointAdmitLocked(w *collaborationWork, timeout int64, revision CoordinatorRevision) error {
-	if h.journal == nil || h.liveness == nil {
+	if h.journal == nil || h.liveness == nil && h.limits == nil {
 		return h.checkpointAdmitStateLocked(w, timeout, revision)
+	}
+	var countCost uint64
+	if h.limits != nil {
+		countCost = h.limits.checkpointCost()
 	}
 	var installs []func()
 	err := h.checkpointCapabilityBatchLocked(func(s *Collaboration) error {
@@ -255,8 +259,11 @@ func (h *Collaboration) checkpointAdmitLocked(w *collaborationWork, timeout int6
 		if err := s.checkpointAdmitStateLocked(w, timeout, revision); err != nil {
 			return err
 		}
+		if h.liveness == nil {
+			return nil
+		}
 		return h.checkpointLivenessAdmit(s, w, &installs)
-	})
+	}, countCost)
 	if err == nil {
 		for _, install := range installs {
 			install()
@@ -307,6 +314,13 @@ func (h *Collaboration) checkpointAdmitStateLocked(w *collaborationWork, timeout
 		return err
 	}
 	rows := []checkpointStateRecord{row}
+	if h.limits != nil {
+		count, e := h.limits.checkpointRow()
+		if e != nil {
+			return e
+		}
+		rows = append(rows, count)
+	}
 	for _, a := range assignments {
 		snapshot := a.row
 		snapshot.Unowned = a.lease == nil
@@ -397,6 +411,9 @@ func (h *Collaboration) checkpointFailLocked(err error) {
 func (h *Collaboration) checkpointLifecycleLocked(intake, reason string, stopping, done bool, cause error) {
 	if h.journal == nil {
 		return
+	}
+	if done && h.limits != nil && h.limits.checkpoint != nil {
+		h.limits.checkpoint.finish()
 	}
 	v := checkpointLifecycleRecord{Intake: intake, Reason: reason, Stopping: stopping, Done: done, Error: checkpointClassifyError(cause)}
 	if err := h.checkpointCommitLocked(h.checkpointOwners.lifecycle, "lifecycle", done, false, checkpointStateRecord{Kind: "lifecycle", ID: "lifecycle", Lifecycle: &v}); err != nil {

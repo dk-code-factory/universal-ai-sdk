@@ -153,7 +153,7 @@ func (w *workload) accept(a *agentWork, id string, correlation Correlation, obse
 	if len(observers) > 0 {
 		observer = observers[0]
 	}
-	update, err := observer.prepare("accepted", id, false, nil, checkpointSafeError{Category: "none"})
+	update, err := w.checkpointPrepare(observer, a.status.Agent, "accepted", id, false, nil, Spending{}, checkpointSafeError{Category: "none"})
 	if err != nil {
 		return err
 	}
@@ -233,7 +233,7 @@ func (w *workload) grantLocked() {
 			i++
 			continue
 		}
-		update, err := waiter.checkpoint.prepare("running", waiter.taskID, false, nil, checkpointSafeError{Category: "none"})
+		update, err := w.checkpointPrepare(waiter.checkpoint, waiter.agent.status.Agent, "running", waiter.taskID, false, nil, Spending{}, checkpointSafeError{Category: "none"})
 		if err != nil {
 			w.removeLocked(i)
 			waiter.err = err
@@ -258,7 +258,7 @@ func (w *workload) finalize(a *agentWork, id string, admitted bool, reservation 
 	w.mu.Lock()
 	var update *checkpointNativeUpdate
 	if len(observations) > 0 {
-		update, _ = observations[0].observer.prepare("finalizing", id, invoked, nil, observations[0].safe)
+		update, _ = w.checkpointPrepare(observations[0].observer, a.status.Agent, "finalizing", id, invoked, reservation, cost, observations[0].safe)
 	}
 	// Settle before releasing capacity or granting successors. Publication may
 	// block later in Ledger.Record without exposing stale available allowance.
