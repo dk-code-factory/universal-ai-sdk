@@ -202,9 +202,16 @@ func (h *Collaboration) coordinatorCommitLocked(r *coordinatorRecord, d Coordina
 	for _, id := range ids {
 		controllers[id].mu.Lock()
 	}
+	var writeStop *replacementCommitStop
 	defer func() {
 		for i := len(ids) - 1; i >= 0; i-- {
 			controllers[ids[i]].mu.Unlock()
+		}
+		if writeStop != nil {
+			h.replacementWrite = nil
+			if writeStop.requested {
+				h.stopLocked(writeStop.err)
+			}
 		}
 	}()
 	for _, lease := range h.leases {
@@ -294,6 +301,7 @@ func (h *Collaboration) coordinatorCommitLocked(r *coordinatorRecord, d Coordina
 		waitPlan = peerCommitPlan{assignments: []*assignedAssignment{wait.route.assignment}, aliases: []string{wait.row.Request.Proposal.Participant}, leases: []*collaborationLease{wait.route.source}, content: d.Guidance}
 	}
 	var installs []func()
+	var launches []func()
 	prepareRouting := func(s *Collaboration) error {
 		if err := h.checkpointRetireRoutingLocked(s, workPlan, &installs); err != nil {
 			return err
@@ -340,9 +348,16 @@ func (h *Collaboration) coordinatorCommitLocked(r *coordinatorRecord, d Coordina
 				}
 			}
 		}
-		return nil
+		if err := h.checkpointPrepareDecisionNative(s, workPlan, &installs); err != nil {
+			return err
+		}
+		if err := h.checkpointPrepareDecisionSupervisor(s, r, d, &installs); err != nil {
+			return err
+		}
+		return checkpointPrepareDecision(s, d, observedRouting)
 	}
-	if err := h.checkpointCoordinatorCapabilitiesLocked(r, d, metadata, groups, grantMaps, newLeases, participantPlan, workPlan, prepareRouting); err != nil {
+	cut, err := h.checkpointCoordinatorCapabilitiesLocked(r, d, metadata, groups, grantMaps, newLeases, participantPlan, workPlan, prepareRouting)
+	if err != nil {
 		if wait != nil {
 			wait.route.cancel()
 		}
@@ -350,6 +365,11 @@ func (h *Collaboration) coordinatorCommitLocked(r *coordinatorRecord, d Coordina
 			lease.cancel()
 		}
 		return err
+	}
+	if cut != nil {
+		writeStop = &replacementCommitStop{}
+		h.replacementWrite = writeStop
+		cut.install()
 	}
 	for _, install := range installs {
 		install()
@@ -360,7 +380,9 @@ func (h *Collaboration) coordinatorCommitLocked(r *coordinatorRecord, d Coordina
 
 	// All potential failures precede this point. No outside callback participates
 	// in the commit, and native intent goroutines cannot run until h.mu is released.
-	h.applyWorkEffectsLocked(workPlan)
+	h.applyWorkEffectsLocked(workPlan, func(w *collaborationWork, a *assignedAssignment) {
+		launches = append(launches, func() { h.startAssignmentLocked(w, a) })
+	})
 	c.metadata = metadata
 	h.peers.groups = groups
 	if len(d.Effects.Groups) > 0 {
@@ -403,7 +425,8 @@ func (h *Collaboration) coordinatorCommitLocked(r *coordinatorRecord, d Coordina
 	switch d.Kind {
 	case "request_repair":
 		h.coordinatorEndRequestLocked(r)
-		h.installReviewRepairLocked(wait, waitPlan)
+		h.installReviewRepairLocked(wait, waitPlan, false)
+		launches = append(launches, func() { h.advanceRecipeLocked(wait.route.work) })
 		h.peerFinishLocked(r.route, "repair_requested", nil)
 	case "accept", "redirect":
 		h.coordinatorEndRequestLocked(r)
@@ -433,6 +456,19 @@ func (h *Collaboration) coordinatorCommitLocked(r *coordinatorRecord, d Coordina
 		}
 	}
 	h.checkpointCoordinatorStateLocked(r)
+	for _, launch := range launches {
+		launch()
+	}
+	if cut != nil {
+		result := CoordinatorResult{Decision: copyCoordinatorDecision(d), RequestID: d.RequestID, ProposalID: d.ProposalID, State: d.Kind, Applied: true}
+		h.coordinatorStoreDecisionLocked(r, result)
+		r.checkpointDecisionID = d.ID
+		held := make([]*controller, 0, len(ids))
+		for _, id := range ids {
+			held = append(held, controllers[id])
+		}
+		cut.bindDecision(h.coordinatorRevisionLocked(held...))
+	}
 	return nil
 }
 func minCoordinatorDeadline(a, b time.Time) time.Time {

@@ -444,7 +444,7 @@ func (h *Collaboration) prepareReviewRepairLocked(evidence, target *coordinatorR
 	route.record = wait
 	return wait
 }
-func (h *Collaboration) installReviewRepairLocked(wait *coordinatorRecord, plan peerCommitPlan) {
+func (h *Collaboration) installReviewRepairLocked(wait *coordinatorRecord, plan peerCommitPlan, advance ...bool) {
 	route, req := wait.route, wait.row.Request
 	w, target := route.work, wait.parent
 	cancel, deadline := route.cancel, req.Deadline
@@ -458,7 +458,9 @@ func (h *Collaboration) installReviewRepairLocked(wait *coordinatorRecord, plan 
 	h.coordinatorArmLocked(wait, deadline)
 	h.peerApplyLocked(route, plan)
 	route.row.State = "repair"
-	h.advanceRecipeLocked(w)
+	if len(advance) == 0 || advance[0] {
+		h.advanceRecipeLocked(w)
+	}
 	go h.peerWatch(route)
 }
 func (h *Collaboration) recipeDecisionCheckLocked(r *coordinatorRecord, d CoordinatorDecision) error {

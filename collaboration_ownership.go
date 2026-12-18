@@ -715,7 +715,7 @@ func (h *Collaboration) finalWorkEffectsLocked(p *workEffectsPlan, members map[s
 	}
 	return nil
 }
-func (h *Collaboration) applyWorkEffectsLocked(p *workEffectsPlan) {
+func (h *Collaboration) applyWorkEffectsLocked(p *workEffectsPlan, deferStart ...func(*collaborationWork, *assignedAssignment)) {
 	if p.graph == nil && len(p.changes)+len(p.reconciliations) == 0 {
 		return
 	}
@@ -784,7 +784,11 @@ func (h *Collaboration) applyWorkEffectsLocked(p *workEffectsPlan) {
 		w.assigned.row.Revision++
 	}
 	for _, v := range starts {
-		h.startAssignmentLocked(v.w, v.a)
+		if len(deferStart) != 0 {
+			deferStart[0](v.w, v.a)
+		} else {
+			h.startAssignmentLocked(v.w, v.a)
+		}
 	}
 	h.signal()
 }
@@ -800,8 +804,13 @@ func (a *assignedAssignment) retireGenerationLocked() {
 }
 
 func (h *Collaboration) startAssignmentLocked(w *collaborationWork, a *assignedAssignment) {
-	if a.initial != nil || a.lease == nil || a.blocked || a.retired || !h.pipelineEligibleLocked(w, a) {
+	if a.initial != nil || a.lease == nil || a.blocked || a.retired || !h.pipelineEligibleLocked(w, a) && a.checkpointNative == nil {
 		return
+	}
+	intent := h.assignmentIntent(w, a)
+	if a.checkpointNative != nil {
+		intent.prompt = a.checkpointPrompt
+		a.checkpointPrompt = ""
 	}
 	index := -1
 	for i, v := range w.delivery.Announcements {
@@ -811,7 +820,7 @@ func (h *Collaboration) startAssignmentLocked(w *collaborationWork, a *assignedA
 		}
 	}
 	if index < 0 {
-		i := h.assignmentIntent(w, a)
+		i := intent
 		index = len(w.delivery.Announcements)
 		w.delivery.Announcements = append(w.delivery.Announcements, WorkAnnouncement{Correlation: i.correlation, AgentID: a.row.AgentID, AssignmentID: a.row.AssignmentID, Epoch: a.row.Epoch, Content: i.prompt, State: "pending"})
 	}
@@ -822,7 +831,7 @@ func (h *Collaboration) startAssignmentLocked(w *collaborationWork, a *assignedA
 		}
 		execution = a.pipelineContext
 	}
-	a.initial = h.enqueueNativeIntentLocked(execution, h.assignmentIntent(w, a), index)
+	a.initial = h.enqueueNativeIntentLocked(execution, intent, index)
 	go h.executeAssignment(w, a)
 }
 func (h *Collaboration) prepareOwnershipIntentLocked(r *collaborationIntentRequest) error {

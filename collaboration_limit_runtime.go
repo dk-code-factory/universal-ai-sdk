@@ -200,7 +200,7 @@ func (h *Collaboration) exhaustLimitWorkLocked(w *collaborationWork, err error) 
 	h.signal()
 }
 func (h *Collaboration) prepareNativeLimitLocked(r *collaborationIntentRequest) error {
-	if h.limits == nil {
+	if h.limits == nil || r.limit != nil {
 		return nil
 	}
 	i := r.intent
@@ -235,15 +235,19 @@ func (h *Collaboration) prepareNativeLimitLocked(r *collaborationIntentRequest) 
 		}
 		return err
 	}
+	h.bindNativeLimitLocked(r, c)
+	return nil
+}
+func (h *Collaboration) bindNativeLimitLocked(r *collaborationIntentRequest, c *collaborationAttemptClaim) {
 	r.limit = c
+	i, w := r.intent, r.work
 	deadline := c.row.Deadline
-	expired := error(&CollaborationLimitError{Kind: CollaborationWorkLifetime, Scope: CollaborationLimitWork, CollaborationID: h.id, WorkID: w.row.WorkID, Participant: target.participant, AgentID: c.row.AgentID, Deadline: deadline})
+	expired := error(&CollaborationLimitError{Kind: CollaborationWorkLifetime, Scope: CollaborationLimitWork, CollaborationID: h.id, WorkID: w.row.WorkID, Participant: c.target.participant, AgentID: c.row.AgentID, Deadline: deadline})
 	if deadline.Before(w.limitDeadline) {
 		expired = context.DeadlineExceeded
 	}
 	c.guard = &nativeIntentGuard{liveness: i.ping, manual: h.limitManual, deadline: deadline, expired: expired, done: r.context.Done(), leaseDone: i.lease.context.Done()}
 	r.context = context.WithValue(r.context, nativeIntentGuardKey{}, c.guard)
-	return nil
 }
 func (h *Collaboration) finishNativeLimitLocked(r *collaborationIntentRequest) {
 	if r.limit == nil {

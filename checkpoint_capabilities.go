@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -45,30 +46,53 @@ func (h *Collaboration) checkpointCapabilityBatchLocked(build func(*Collaboratio
 	if h.journal == nil {
 		return nil
 	}
-	b, err := h.journal.beginBatch()
+	cut, err := h.checkpointPrepareCapabilityBatchLocked(build, extra...)
 	if err != nil {
 		return err
 	}
-	defer b.abort()
+	cut.commit()
+	return nil
+}
+
+type checkpointCapabilityCut struct {
+	h      *Collaboration
+	batch  *checkpointJournalBatch
+	owners checkpointRuntimeOwners
+}
+
+func (c *checkpointCapabilityCut) install() { *c.h.checkpointOwners = c.owners }
+func (c *checkpointCapabilityCut) commit()  { c.install(); c.batch.commit() }
+func (h *Collaboration) checkpointPrepareCapabilityBatchLocked(build func(*Collaboration) error, extra ...uint64) (_ *checkpointCapabilityCut, err error) {
+	return h.checkpointPrepareCapabilityCreditLocked(build, nil, extra...)
+}
+func (h *Collaboration) checkpointPrepareCapabilityCreditLocked(build func(*Collaboration) error, credit []checkpointValidationCredit, extra ...uint64) (_ *checkpointCapabilityCut, err error) {
+	b, err := h.journal.beginBatch(credit...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if err != nil {
+			b.abort()
+		}
+	}()
 	for _, cost := range extra {
-		if err := b.charge(cost); err != nil {
-			return err
+		if err = b.charge(cost); err != nil {
+			return nil, err
 		}
 	}
-	if err := b.charge(uint64(len(h.checkpointOwners.members)+len(h.checkpointOwners.works)+len(h.checkpointOwners.capabilities)) * 1024); err != nil {
-		return err
+	if err = b.charge(uint64(len(h.checkpointOwners.members)+len(h.checkpointOwners.works)+len(h.checkpointOwners.capabilities)) * 1024); err != nil {
+		return nil, err
 	}
 	owners := *h.checkpointOwners
 	owners.limitWorks = maps.Clone(owners.limitWorks)
 	owners.members, owners.works, owners.capabilities = maps.Clone(owners.members), maps.Clone(owners.works), maps.Clone(owners.capabilities)
 	shadow := &Collaboration{journal: b.draft, checkpointOwners: &owners, leases: h.leases, membershipRevision: h.membershipRevision, peers: h.peers}
-	if err := build(shadow); err != nil {
-		return err
+	if err = build(shadow); err != nil {
+		return nil, err
 	}
-	b.commit()
-	*h.checkpointOwners = owners
-	return nil
+	return &checkpointCapabilityCut{h, b, owners}, nil
 }
+
 func (h *Collaboration) checkpointCapabilityRowLocked(row checkpointStateRecord, terminal, use bool) error {
 	if h.journal == nil {
 		return nil
@@ -217,11 +241,24 @@ func (h *Collaboration) checkpointMetadataLocked(alias string, values map[string
 func (h *Collaboration) checkpointGroupLocked(name string, aliases []string, revision uint64) error {
 	return h.checkpointCapabilityRowLocked(checkpointStateRecord{Kind: "group", ID: name, Group: &checkpointGroupRecord{Name: name, Participants: slices.Clone(aliases), Revision: revision}}, false, false)
 }
-func (h *Collaboration) checkpointCoordinatorCapabilitiesLocked(r *coordinatorRecord, d CoordinatorDecision, metadata map[string]map[string]string, groups map[string][]string, grantMaps map[string]map[string]bool, newLeases map[string]*collaborationLease, plan participantCommitPlan, workPlan *workEffectsPlan, prepare ...func(*Collaboration) error) error {
-	if len(prepare) == 0 && len(d.Effects.Metadata)+len(d.Effects.Groups)+len(d.Effects.Grants)+len(d.Effects.Membership)+len(d.Effects.Patches)+len(d.Effects.Access)+len(d.Effects.SelfUpdates)+len(workPlan.changes)+len(workPlan.reconciliations) == 0 && r.selfPermit == nil {
-		return nil
+func (h *Collaboration) checkpointCoordinatorCapabilitiesLocked(r *coordinatorRecord, d CoordinatorDecision, metadata map[string]map[string]string, groups map[string][]string, grantMaps map[string]map[string]bool, newLeases map[string]*collaborationLease, plan participantCommitPlan, workPlan *workEffectsPlan, prepare ...func(*Collaboration) error) (*checkpointCapabilityCut, error) {
+	if h.journal == nil {
+		return nil, nil
 	}
-	return h.checkpointCapabilityBatchLocked(func(s *Collaboration) error {
+	if len(prepare) == 0 && len(d.Effects.Metadata)+len(d.Effects.Groups)+len(d.Effects.Grants)+len(d.Effects.Membership)+len(d.Effects.Patches)+len(d.Effects.Access)+len(d.Effects.SelfUpdates)+len(workPlan.changes)+len(workPlan.reconciliations) == 0 && r.selfPermit == nil {
+		return nil, nil
+	}
+	credit := []checkpointValidationCredit{}
+	if id := h.coordinator.checkpointAudits[d.ID]; id != "" {
+		credit = append(credit, checkpointValidationCredit{id: id})
+	}
+	routing := len(h.peers.routes)
+	for _, route := range h.peers.routes {
+		routing += len(route.deliveries)
+	}
+	return h.checkpointPrepareCapabilityCreditLocked(func(s *Collaboration) error {
+		s.coordinator = h.coordinator
+		s.journal.decisionBatch = &checkpointDecisionBatch{d.ID, uint64(len(s.journal.snapshot.Records)) + 1, strconv.FormatUint(^uint64(0), 10)}
 		s.checkpointOwners.decisionID = d.ID
 		defer func() { s.checkpointOwners.decisionID = "" }()
 		if err := s.checkpointMembershipBatchLocked(d.Effects.Membership, newLeases); err != nil {
@@ -349,5 +386,5 @@ func (h *Collaboration) checkpointCoordinatorCapabilitiesLocked(r *coordinatorRe
 			}
 		}
 		return nil
-	})
+	}, credit, uint64(routing+len(workPlan.changes)+len(workPlan.reconciliations))*1024)
 }

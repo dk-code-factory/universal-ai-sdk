@@ -648,7 +648,7 @@ func TestCoordinatorStateAttachAndAtomicInvalidMembership(t *testing.T) {
 	d.Effects.Membership = []CoordinatorMembership{{Participant: "b", Detach: true}, {Participant: "e", Agent: extra2}}
 	f.h.journal.mu.Lock()
 	limit := f.h.journal.snapshot.Options.MaxReservations
-	f.h.journal.snapshot.Options.MaxReservations = uint64(len(f.h.journal.reservations))
+	f.h.journal.snapshot.Options.MaxReservations = uint64(len(f.h.journal.reservations)) + 1
 	f.h.journal.mu.Unlock()
 	journalBefore, _, _ := runtimeJournalState(t, f.h)
 	before = f.h.Snapshot()
@@ -659,7 +659,7 @@ func TestCoordinatorStateAttachAndAtomicInvalidMembership(t *testing.T) {
 	f.h.journal.snapshot.Options.MaxReservations = limit
 	f.h.journal.mu.Unlock()
 	journalFailIf(t, r.Applied || !errors.Is(r.Err, ErrCheckpointLimit), "late membership failure accepted", r)
-	journalFailIf(t, !reflect.DeepEqual(journalBefore, journalAfter), "failed batch published journal state")
+	journalFailIf(t, len(journalAfter.Records) != len(journalBefore.Records)+1 || journalAfter.Records[len(journalAfter.Records)-1].CoordinatorDecision == nil || journalAfter.Records[len(journalAfter.Records)-1].CoordinatorDecision.Disposition != "rejected", "failed batch published journal state")
 	assertCoordinatorUnchanged(t, before, f.h.Snapshot())
 	f.work <- Work{ID: "attached", Assignee: "d", Goal: "attached work"}
 	journalFailIf(t, !collabReceive(t, f.h.Admissions()).Admitted, "coordinator member could not admit work")

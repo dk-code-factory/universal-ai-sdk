@@ -258,13 +258,22 @@ func (h *Collaboration) activateDeliveryLocked(w *collaborationWork, token bool)
 func (h *Collaboration) enqueueNativeIntentLocked(ctx context.Context, intent collaborationNativeIntent, announcement int) *collaborationIntentRequest {
 	w := h.byID[intent.correlation.WorkID]
 	r := &collaborationIntentRequest{context: ctx, intent: intent, work: w, announcement: announcement, done: make(chan struct{})}
+	if a := intent.assignment; intent.kind == "assignment" && a != nil && a.checkpointNative != nil {
+		r.checkpoint, a.checkpointNative = a.checkpointNative, nil
+		r.context = context.WithValue(r.context, checkpointNativeKey{}, r.checkpoint)
+	}
 	r.event = h.nativeIntentEvent(r)
 	if w != nil && w.pipeline != nil && intent.assignment != nil && intent.assignment.pipelineContext != nil {
-		stageContext, cancel := context.WithCancel(ctx)
+		stageContext, cancel := context.WithCancel(r.context)
 		r.context = stageContext
 		r.stageCancel = cancel
 		r.stageStop = context.AfterFunc(intent.assignment.pipelineContext, cancel)
 	}
+	if a := intent.assignment; a != nil && a.checkpointClaim != nil {
+		h.bindNativeLimitLocked(r, a.checkpointClaim)
+		a.checkpointClaim = nil
+	}
+	prepared := r.checkpoint != nil
 	if w != nil && w.pipeline != nil && intent.assignment != nil && intent.kind != "assignment" && !h.pipelineTargetEligibleLocked(w, intent.assignment) {
 		h.rejectNativeIntentLocked(r, ErrPipeline)
 		return r
@@ -317,11 +326,11 @@ func (h *Collaboration) enqueueNativeIntentLocked(ctx context.Context, intent co
 		return r
 	}
 
-	if err := ctx.Err(); err != nil {
+	if err := ctx.Err(); err != nil && !prepared {
 		h.rejectNativeIntentLocked(r, err)
 		return r
 	}
-	if intent.lease == nil || intent.lease.context.Err() != nil {
+	if !prepared && (intent.lease == nil || intent.lease.context.Err() != nil) {
 		h.rejectNativeIntentLocked(r, ErrClosed)
 		return r
 	}

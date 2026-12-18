@@ -85,6 +85,9 @@ func (h *Collaboration) checkpointSupervisorAdmitLocked(s *collaborationSupervis
 		return err
 	}
 	o := &checkpointSupervisorObserver{h: h, reservation: id}
+	if reflect.DeepEqual(v, o.row) {
+		return nil
+	}
 	if err := o.append(v); err != nil {
 		_ = j.cancel(id)
 		return err
@@ -122,6 +125,9 @@ func (h *Collaboration) checkpointSupervisorLocked(r *supervisorRequest, phase s
 	v.Incomplete = o.incomplete
 	if o.incomplete && !(v.SchedulingDone && !v.StatusPending) {
 		o.row = v
+		return nil
+	}
+	if reflect.DeepEqual(v, o.row) {
 		return nil
 	}
 	if err := o.append(v); err != nil {

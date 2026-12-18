@@ -142,6 +142,9 @@ type AssignedWorkOutcome struct{ Work AssignedWorkSnapshot }
 
 type assignmentContextKey struct{}
 type assignedAssignment struct {
+	checkpointNative   *checkpointNativeObserver
+	checkpointClaim    *collaborationAttemptClaim
+	checkpointPrompt   string
 	checkpointLiveness *workLivenessRecord
 	pipelineStage      int // graph index; interpreted only for a pipeline root
 	pipelineContext    context.Context

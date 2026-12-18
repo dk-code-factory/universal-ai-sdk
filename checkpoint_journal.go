@@ -14,6 +14,7 @@ import (
 // acquires a journal transaction under its original owner locks before mutation.
 // Commit performs no callbacks; stale stages fail before owner mutation.
 type checkpointJournal struct {
+	decisionBatch       *checkpointDecisionBatch                      // Detached coordinator cut only.
 	replacementBatch    *checkpointReplacementBatch                   // Only detached replacement staging.
 	transientValidation uint64                                        // Detached batch containers, excluded from persisted usage.
 	producerMu          sync.Mutex                                    // Serializes native producer staging; never encloses host callbacks.
@@ -334,6 +335,10 @@ func (j *checkpointJournal) stage(id string, record checkpointJournalRecord) (*c
 	}
 	// The journal owns interval metadata, including direct observer writers.
 	record.ReplacementBatch = j.replacementBatch
+	if record.DecisionBatch != nil && !reflect.DeepEqual(record.DecisionBatch, j.decisionBatch) {
+		return nil, checkpointFailure(errCheckpointInvalid, "decision_batch_owner", nil)
+	}
+	record.DecisionBatch = j.decisionBatch
 	copy, err := checkpointCopyData(record, options.MaxRecordBytes)
 	if err != nil {
 		return nil, err
@@ -361,6 +366,9 @@ func (j *checkpointJournal) stage(id string, record checkpointJournalRecord) (*c
 		return nil, err
 	}
 	if err := checkpointValidateCallback(record, previous, options.Content, checkpointReadLimits{MaxBytes: int64(options.MaxBytes), MaxRecords: options.MaxEntries}, options.MaxRecordHistory); err != nil {
+		return nil, err
+	}
+	if err := checkpointValidateCoordinatorDecision(record, previous, options.Content); err != nil {
 		return nil, err
 	}
 	if err := checkpointValidateCoordinator(record, previous, checkpointReadLimits{MaxRecords: options.MaxHistory}, options.MaxRecordHistory); err != nil {
