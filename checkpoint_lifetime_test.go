@@ -8,24 +8,21 @@ import (
 	"time"
 )
 
-func checkpointLifetimeRow(t *testing.T, h *Collaboration) checkpointStateRecord {
-	t.Helper()
-	_, rows, _ := runtimeJournalState(t, h)
-	for _, r := range rows {
-		if r.Limit != nil && r.Limit.Lifetime != nil {
-			return r
-		}
-	}
-	t.Fatal("missing lifetime owner")
-	return checkpointStateRecord{}
-}
 func checkpointLifetimeExact(t *testing.T, h *Collaboration) *checkpointLifetime {
 	t.Helper()
 	h.mu.Lock()
 	expected, err := h.limits.checkpointRow()
+	h.journal.mu.Lock()
+	var actual checkpointStateRecord
+	for _, r := range h.journal.rows {
+		if r.Limit != nil && r.Limit.Lifetime != nil {
+			actual = r
+			break
+		}
+	}
+	h.journal.mu.Unlock()
 	h.mu.Unlock()
 	journalError(t, err, nil)
-	actual := checkpointLifetimeRow(t, h)
 	journalFailIf(t, !reflect.DeepEqual(actual.Limit, expected.Limit), "projection diverged from original owner", actual.Limit, expected.Limit)
 	journalError(t, checkpointValidateStateRecord(actual, checkpointContentConfiguration{}, checkpointReadLimits{}), nil)
 	return actual.Limit.Lifetime
