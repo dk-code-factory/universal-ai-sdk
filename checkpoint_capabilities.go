@@ -59,6 +59,7 @@ func (h *Collaboration) checkpointCapabilityBatchLocked(build func(*Collaboratio
 		return err
 	}
 	owners := *h.checkpointOwners
+	owners.limitWorks = maps.Clone(owners.limitWorks)
 	owners.members, owners.works, owners.capabilities = maps.Clone(owners.members), maps.Clone(owners.works), maps.Clone(owners.capabilities)
 	shadow := &Collaboration{journal: b.draft, checkpointOwners: &owners, leases: h.leases, membershipRevision: h.membershipRevision, peers: h.peers}
 	if err := build(shadow); err != nil {

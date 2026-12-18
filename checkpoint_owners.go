@@ -17,6 +17,7 @@ type checkpointStateOwner struct {
 	row         checkpointStateRecord
 }
 type checkpointRuntimeOwners struct {
+	limitWorks   map[string]string
 	capabilities map[string]checkpointStateOwner
 	decisionID   string
 	failed       bool
@@ -315,11 +316,14 @@ func (h *Collaboration) checkpointAdmitStateLocked(w *collaborationWork, timeout
 	}
 	rows := []checkpointStateRecord{row}
 	if h.limits != nil {
-		count, e := h.limits.checkpointRow()
+		count, e := h.limits.checkpointRows(nil, h.journal.snapshot.Position.JournalSequence+1, w.row.WorkID)
 		if e != nil {
 			return e
 		}
-		rows = append(rows, count)
+		if e = h.checkpointCountFits(count...); e != nil {
+			return e
+		}
+		rows = append(rows, count...)
 	}
 	for _, a := range assignments {
 		snapshot := a.row
@@ -338,6 +342,19 @@ func (h *Collaboration) checkpointAdmitStateLocked(w *collaborationWork, timeout
 	if err != nil {
 		_ = h.journal.cancel(id)
 		return err
+	}
+	if h.limits != nil {
+		terminal, e := h.checkpointReserve("limit_work", 1, 1, 1)
+		if e != nil {
+			return e
+		}
+		if e = h.journal.accept(terminal); e != nil {
+			return e
+		}
+		if h.checkpointOwners.limitWorks == nil {
+			h.checkpointOwners.limitWorks = map[string]string{}
+		}
+		h.checkpointOwners.limitWorks[w.row.WorkID] = terminal
 	}
 	h.checkpointOwners.works[w] = checkpointStateOwner{id, row}
 	return nil

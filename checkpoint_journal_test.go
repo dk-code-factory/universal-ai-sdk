@@ -34,6 +34,24 @@ func journalFixture(t *testing.T, edit func(*checkpointJournalOptions)) *checkpo
 	journalError(t, err, nil)
 	return j
 }
+
+func TestCheckpointJournalKeepsActiveStageHistoryImmutable(t *testing.T) {
+	j := journalFixture(t, nil)
+	id := journalReserve(t, j, true)
+	first := checkpointFixture("participant")
+	journalAppend(t, j, id, journalRecord(j, "first", checkpointJournalChange{After: &first}))
+	old, oldSizes := j.history, j.rowBytes
+	before := j.rows[0]
+	after, err := checkpointCopyData(before, 1<<20)
+	journalError(t, err, nil)
+	after.Version++
+	after.Participant.MembershipRevision++
+	// Retain the same map snapshot an overlapping stage holds during validation.
+	j.readers = 1
+	journalAppend(t, j, id, journalRecord(j, "next", checkpointJournalChange{Before: &before, After: &after}))
+	j.readers = 0
+	journalFailIf(t, len(old) != 1 || len(oldSizes) != 1 || len(j.history) != 2 || len(j.rowBytes) != 1, "commit mutated an active stage snapshot")
+}
 func journalReserve(t *testing.T, j *checkpointJournal, accept bool) string {
 	t.Helper()
 	return journalReserveBudgets(t, j, "work", checkpointJournalBudget{8, 16000, 16, 4}, checkpointJournalBudget{1, 8192, 4, 2}, accept)

@@ -25,8 +25,11 @@ type executionLimitFixture struct {
 }
 
 func newExecutionLimitFixture(t *testing.T, backend Backend, adjust func(*CollaborationOptions, *Options), prebound bool, journals ...*CheckpointJournalOptions) *executionLimitFixture {
+	return newExecutionLimitFixtureTimeout(t, 15*time.Second, backend, adjust, prebound, journals...)
+}
+func newExecutionLimitFixtureTimeout(t *testing.T, timeout time.Duration, backend Backend, adjust func(*CollaborationOptions, *Options), prebound bool, journals ...*CheckpointJournalOptions) *executionLimitFixture {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	f := &executionLimitFixture{work: make(chan Work, 32), control: make(chan CollaborationControl, 8), cancel: cancel}
 	o := CollaborationOptions{Work: f.work, Control: f.control, EventCapacity: 8192, AdmissionCapacity: 1024, OutcomeCapacity: 1024, Limits: &CollaborationLimits{}}
 	teamOptions := Options{Backend: backend, Concurrency: 1, Agents: map[string]AgentConfig{"worker": {Provider: Codex}}, Prices: testPrices()}

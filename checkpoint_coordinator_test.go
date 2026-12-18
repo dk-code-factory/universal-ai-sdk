@@ -76,6 +76,11 @@ func TestCheckpointCoordinatorHeldValidatorRetainsOriginalRequest(t *testing.T) 
 			f.control <- CollaborationControl{CancelWorkID: "original"}
 			close(s.finish)
 			collabReceive(t, h.Outcomes())
+			// Request cancellation follows work publication on its own owner loop.
+			collabEventually(t, func() bool {
+				facts := coordinatorFacts(t, h)
+				return facts[len(facts)-1].Physical == nil
+			})
 			rows = coordinatorFacts(t, h)
 			journalFailIf(t, rows[len(rows)-1].Physical != nil, "logical request did not close separately", rows)
 			state, _, _ := runtimeJournalState(t, h)
@@ -246,7 +251,7 @@ func TestCheckpointCoordinatorTargetsRequireExplicitStage(t *testing.T) {
 func TestCheckpointCoordinatorActualReviewGuidance(t *testing.T) {
 	input := make(chan AssignedWork, 2)
 	cap := 1
-	o := collaborationOptions{Journal: &CheckpointJournalOptions{MaxValidationBytes: 4 << 30}, CollaborationOptions: CollaborationOptions{AssignedWork: &AssignedWorkOptions{Work: input, StatusPolicy: rejectWorkPolicy}, Connection: &CollaborationConnectionOptions{Participants: [2]string{"a", "b"}, ReviewRevise: &ReviewReviseOptions{Author: "a", Reviewer: "b", MaxRevisions: &cap, Exhaustion: "await_policy"}}, Coordinator: &CoordinatorOptions{Decisions: make(chan CoordinatorDecision, 16)}}}
+	o := collaborationOptions{Journal: &CheckpointJournalOptions{}, CollaborationOptions: CollaborationOptions{AssignedWork: &AssignedWorkOptions{Work: input, StatusPolicy: rejectWorkPolicy}, Connection: &CollaborationConnectionOptions{Participants: [2]string{"a", "b"}, ReviewRevise: &ReviewReviseOptions{Author: "a", Reviewer: "b", MaxRevisions: &cap, Exhaustion: "await_policy"}}, Coordinator: &CoordinatorOptions{Decisions: make(chan CoordinatorDecision, 16)}}}
 	f := newPipelineAssignedFixture(t, true, 2, o, nil)
 	f.input = input
 	sessions := f.start(t, "review", false)

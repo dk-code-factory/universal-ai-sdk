@@ -14,15 +14,31 @@ func checkpointLifetimeExact(t *testing.T, h *Collaboration) *checkpointLifetime
 	expected, err := h.limits.checkpointRow()
 	h.journal.mu.Lock()
 	var actual checkpointStateRecord
+	shards := map[string]checkpointLifetimeWork{}
 	for _, r := range h.journal.rows {
 		if r.Limit != nil && r.Limit.Lifetime != nil {
-			actual = r
-			break
+			v := r.Limit.Lifetime
+			if !v.Sharded {
+				actual = r
+				break
+			}
+			shards[v.Work[0].WorkID] = v.Work[0]
+			if actual.Limit == nil || v.Revision > actual.Limit.Lifetime.Revision {
+				actual = r
+			}
 		}
 	}
 	h.journal.mu.Unlock()
 	h.mu.Unlock()
 	journalError(t, err, nil)
+	if actual.Limit != nil && actual.Limit.Lifetime.Sharded {
+		v := *actual.Limit.Lifetime
+		v.Sharded, v.Revision, v.Work = false, 0, nil
+		for _, w := range expected.Limit.Lifetime.Work {
+			v.Work = append(v.Work, shards[w.WorkID])
+		}
+		actual = checkpointStateRecord{Kind: "limit", ID: "lifetime", Version: 1, Limit: &checkpointLimitRecord{Scope: "collaboration", Kind: "lifetime", Lifetime: &v}}
+	}
 	journalFailIf(t, !reflect.DeepEqual(actual.Limit, expected.Limit), "projection diverged from original owner", actual.Limit, expected.Limit)
 	journalError(t, checkpointValidateStateRecord(actual, checkpointContentConfiguration{}, checkpointReadLimits{}), nil)
 	return actual.Limit.Lifetime
@@ -141,10 +157,15 @@ func TestCheckpointLifetimeFailureAfterNativeTerminalIsInert(t *testing.T) {
 	finish()
 	collabReceive(t, f.h.Outcomes())
 	limitAwait(t, f.h, func(s CollaborationSnapshot) bool { return s.Limits.InFlight == 0 && s.Limits.Work[0].Retired })
-	// Settlement consumes the claim's existing protected reservation. A later
-	// retirement cut needs a fresh reservation and must preserve its failure.
+	// Settlement and retirement both consume their original protected slots.
+	// A later independent owner observation can still exhaust normal capacity.
 	last := nativeLast(t, f.h)
 	journalFailIf(t, !last.Physical.Settled || last.Incomplete, last)
+	f.h.mu.Lock()
+	w := f.h.limits.works["last-cut"]
+	_ = f.h.limits.exhaustionLocked(w, CollaborationNativeAttempts, CollaborationLimitWork, 64, 1, 0, collaborationLimitTarget{})
+	f.h.mu.Unlock()
+	collabDone(t, f.h.Done())
 	s, rows, _ := runtimeJournalState(t, f.h)
 	marker := false
 	for _, r := range rows {
@@ -183,6 +204,42 @@ func TestCheckpointLifetimeHistoryRejectsReplenishment(t *testing.T) {
 		journalError(t, err, nil)
 		mutate(copy.Limit.Lifetime)
 		journalError(t, checkpointLifetimeHistory(checkpointJournalChange{Before: &after, After: &copy}), ErrCheckpointInvalid)
+	}
+}
+
+func TestCheckpointLifetimeShardRevisionBindsJournalOrder(t *testing.T) {
+	s, _ := limitTestState(t, CollaborationLimits{})
+	rows, err := s.checkpointRows(nil, 1, "work")
+	journalError(t, err, nil)
+	r := checkpointJournalRecord{Before: checkpointPosition{JournalSequence: 9}, Changes: []checkpointJournalChange{{After: &rows[0]}}}
+	journalError(t, checkpointLivenessHistory(r, nil), ErrCheckpointInvalid)
+	rows[0].Limit.Lifetime.Revision = 10
+	journalError(t, checkpointLivenessHistory(r, nil), nil)
+}
+
+func TestCheckpointLifetimeSameRevisionRequiresMatchingTotals(t *testing.T) {
+	s, _ := limitTestState(t, CollaborationLimits{})
+	rows, err := s.checkpointRows(nil, 1, "work")
+	journalError(t, err, nil)
+	other, err := checkpointCopyData(rows[0], 1<<20)
+	journalError(t, err, nil)
+	other.ID, other.Limit.WorkID, other.Limit.Lifetime.Work[0].WorkID = checkpointLifetimeID("other"), "other", "other"
+	x := &checkpointIdentityIndex{works: map[string]checkpointWorkRecord{"work": {}, "other": {}}, records: map[[2]string]checkpointStateRecord{{"limit", rows[0].ID}: rows[0], {"limit", other.ID}: other}}
+	journalError(t, checkpointLifetimeCut(x), nil)
+	v := other.Limit.Lifetime
+	for _, field := range []*uint64{&v.Accepted, &v.Reserved, &v.InFlight, &v.Claims} {
+		*field = 1
+		journalFailIf(t, !checkpointLifetimeValid(v, 65536), "fixture failed individual partial validation")
+		// Neither possible map visitation order may hide a conflicting peer.
+		for range 64 {
+			journalError(t, checkpointLifetimeCut(x), ErrCheckpointInvalid)
+		}
+		*field = 0
+	}
+	v.Exhaustion = &checkpointLimitExhaustion{Kind: CollaborationNativeAttempts, Scope: CollaborationLimitHandle, CollaborationID: v.CollaborationID, WorkID: "other", Limit: v.Effective.MaxTotalNativeAttempts}
+	journalFailIf(t, !checkpointLifetimeValid(v, 65536), "fixture exhaustion invalid")
+	for range 64 {
+		journalError(t, checkpointLifetimeCut(x), ErrCheckpointInvalid)
 	}
 }
 func TestCheckpointOriginalAllowancePartialAndReplacement(t *testing.T) {

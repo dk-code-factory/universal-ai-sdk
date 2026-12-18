@@ -140,11 +140,11 @@ func (h *Collaboration) checkpointReplacementCutLocked(r *replacementRecord, lea
 		}
 		n := h.limits.checkpointClone()
 		n.invalidateLeaseCoreLocked(r.source)
-		row, e := n.checkpointRow()
+		rows, e := n.checkpointRows(h.limits, b.draft.snapshot.Position.JournalSequence+1, "")
 		if e != nil {
 			return nil, e
 		}
-		if err = s.checkpointCountRowLocked(row); err != nil {
+		if err = s.checkpointCountRowsLocked(rows...); err != nil {
 			return nil, err
 		}
 		counts = h.limits.checkpoint

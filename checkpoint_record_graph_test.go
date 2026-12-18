@@ -9,6 +9,29 @@ import (
 
 type graphRows = []checkpointStateRecord
 
+func TestCheckpointValidatedCutNeverTrustsChangedRows(t *testing.T) {
+	rows := checkpointGraphFixture()
+	journalError(t, checkpointValidateRecordCut(rows, checkpointContentConfiguration{}, checkpointReadLimits{}), nil)
+	trusted := checkpointValidatedCut{map[checkpointReference]checkpointStateRecord{}, map[checkpointReference]uint64{}}
+	for _, r := range rows {
+		copy, err := checkpointCopyData(r, 1<<20)
+		journalError(t, err, nil)
+		key := checkpointReference{r.Kind, r.ID, r.Version}
+		trusted.rows[key] = copy
+		trusted.bytes[key], err = checkpointGraphRecordBytes(copy)
+		journalError(t, err, nil)
+	}
+	x, err := checkpointBuildIdentityIndex(rows, checkpointContentConfiguration{}, checkpointReadLimits{}, trusted)
+	journalError(t, err, nil)
+	_, err = checkpointBuildIdentityIndex(rows, checkpointContentConfiguration{}, checkpointReadLimits{MaxBytes: int64(x.validationBytes - 1), MaxStringBytes: 256}, trusted)
+	journalError(t, err, ErrCheckpointLimit)
+	// An existing version cannot borrow cached validity or byte counts after
+	// its nested contents change, even when its kind and ID are untouched.
+	checkpointGraphRow(rows, "participant").Participant.Participant = ""
+	_, err = checkpointBuildIdentityIndex(rows, checkpointContentConfiguration{}, checkpointReadLimits{}, trusted)
+	journalError(t, err, ErrCheckpointInvalid)
+}
+
 func checkpointGraphFixtureRecord(kind, id string) checkpointStateRecord {
 	r := checkpointFixture(kind)
 	r.ID = id

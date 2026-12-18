@@ -233,7 +233,7 @@ func checkpointLivenessCopyBudget(o checkpointJournalOptions) uint64 {
 func (j *checkpointJournal) chargeLiveness(n uint64) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	if n > j.snapshot.Options.MaxValidationBytes-j.snapshot.ValidationUsed-j.snapshot.ValidationReserved-j.transientValidation {
+	if n > j.validationAvailable("") {
 		return checkpointFailure(errCheckpointLimit, "timer_copy_bytes", nil)
 	}
 	j.transientValidation += n
@@ -377,6 +377,9 @@ func checkpointLivenessHistory(r checkpointJournalRecord, previous []checkpointJ
 		return checkpointFailure(errCheckpointInvalid, "handler_payload", nil)
 	}
 	for _, c := range r.Changes {
+		if c.After != nil && c.After.Limit != nil && c.After.Limit.Lifetime != nil && c.After.Limit.Lifetime.Sharded && c.After.Limit.Lifetime.Revision != r.Before.JournalSequence+1 {
+			return checkpointFailure(errCheckpointInvalid, "lifetime_revision", nil)
+		}
 		if err := checkpointLifetimeHistory(c); err != nil {
 			return err
 		}

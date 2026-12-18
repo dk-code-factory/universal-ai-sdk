@@ -41,9 +41,13 @@ jobs:
           fi
       - run: go mod download
       - run: go mod verify
+      - name: Check default checkpoint capacity
+        run: go test -count=1 -run '^TestCheckpointCapacityDefaultActual500$' .
       # Each package has parallel suites and native subprocess fixtures. Run
       # packages one at a time so their bounded deadlines do not compete.
-      - run: go test -race -count=1 -p 1 ./...
+      # The actual-500 stress case runs above. Race checks retain the admission,
+      # saturation, held physical completion and concurrent owner scenarios.
+      - run: go test -race -count=1 -p 1 -skip '^TestCheckpointCapacityDefaultActual500$' ./...
         env:
           # Native fixtures also run this race-instrumented test binary.
           GORACE: atexit_sleep_ms=0

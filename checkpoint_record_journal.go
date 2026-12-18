@@ -23,7 +23,7 @@ type checkpointJournalOptions struct {
 
 func (o checkpointJournalOptions) normalized() (checkpointJournalOptions, error) {
 	if o.MaxValidationBytes == 0 {
-		o.MaxValidationBytes = 1 << 30
+		o.MaxValidationBytes = 64 << 30
 	}
 	if o.MaxValidationBytes > 1<<40 {
 		return o, checkpointFailure(errCheckpointInvalid, "journal_validation_bytes", nil)
@@ -32,7 +32,7 @@ func (o checkpointJournalOptions) normalized() (checkpointJournalOptions, error)
 		o.MaxEntries = 16384
 	}
 	if o.MaxBytes == 0 {
-		o.MaxBytes = 8 << 20
+		o.MaxBytes = 32 << 20
 	}
 	if o.MaxHistory == 0 {
 		o.MaxHistory = 65536
@@ -106,14 +106,15 @@ type checkpointJournalRecord struct {
 	Error                  checkpointSafeError               `json:"error"`
 }
 type checkpointJournalReservationRecord struct {
-	ID                 string                  `json:"id"`
-	Kind               string                  `json:"kind"`
-	Accepted           bool                    `json:"accepted"`
-	Cancelled          bool                    `json:"cancelled"`
-	Normal             checkpointJournalBudget `json:"normal"`
-	Terminal           checkpointJournalBudget `json:"terminal"`
-	Consumed           checkpointJournalBudget `json:"consumed"`
-	TerminalValidation uint64                  `json:"terminalValidation"`
+	AcceptanceValidation uint64                  `json:"acceptanceValidation,omitempty"`
+	ID                   string                  `json:"id"`
+	Kind                 string                  `json:"kind"`
+	Accepted             bool                    `json:"accepted"`
+	Cancelled            bool                    `json:"cancelled"`
+	Normal               checkpointJournalBudget `json:"normal"`
+	Terminal             checkpointJournalBudget `json:"terminal"`
+	Consumed             checkpointJournalBudget `json:"consumed"`
+	TerminalValidation   uint64                  `json:"terminalValidation"`
 }
 type checkpointJournalSnapshot struct {
 	ValidationUsed     uint64                               `json:"validationUsed"`

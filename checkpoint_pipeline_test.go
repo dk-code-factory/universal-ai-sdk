@@ -496,7 +496,8 @@ func TestCheckpointPipelineCapacityRejectsBeforeCallback(t *testing.T) {
 	}
 	f, input := pipelineFixture(t, g, true, pipelinePolicy, checkpointPipelineOptions)
 	f.h.journal.mu.Lock()
-	f.h.journal.snapshot.Options.MaxReservations = uint64(len(f.h.journal.reservations) + 1)
+	// Work admission holds both its work terminal and original count retirement.
+	f.h.journal.snapshot.Options.MaxReservations = uint64(len(f.h.journal.reservations) + 2)
 	f.h.journal.mu.Unlock()
 	pipelineSubmit(t, f, input, "no-budget")
 	close(input)
