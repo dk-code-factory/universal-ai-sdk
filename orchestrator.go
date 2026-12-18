@@ -20,25 +20,32 @@ var ErrClosed = typed(ErrUnavailable, "agent or orchestrator is closed")
 // Orchestrator owns configuration, wrapper-created agents and private controllers.
 // Call Close to cancel work and release all remaining controllers.
 type Orchestrator struct {
-	configs     map[string]AgentConfig
-	outputs     map[string]*outputValidator
-	backend     Backend
-	workspaces  WorkspaceManager
-	logs        SessionLogManager
-	work        *workload
-	prices      PriceBook
-	ledger      *Ledger
-	onEvent     func(Event)
-	runID       string
-	mu          sync.Mutex
-	closed      bool
-	controllers map[string]*controller
-	wrappers    map[string]*controller
-	starting    sync.WaitGroup
-	closeOnce   sync.Once
-	closeDone   chan struct{}
-	closeErr    error
-	releaseErr  error
+	configs       map[string]AgentConfig
+	outputs       map[string]*outputValidator
+	backend       Backend
+	workspaces    WorkspaceManager
+	logs          SessionLogManager
+	work          *workload
+	prices        PriceBook
+	ledger        *Ledger
+	onEvent       func(Event)
+	runID         string
+	mu            sync.Mutex
+	closed        bool
+	controllers   map[string]*controller
+	wrappers      map[string]*controller
+	wrapperStarts map[string]*wrapperStartup
+	starting      sync.WaitGroup
+	closeOnce     sync.Once
+	closeDone     chan struct{}
+	closeErr      error
+	releaseErr    error
+}
+
+type wrapperStartup struct {
+	done       chan struct{}
+	controller *controller
+	err        error
 }
 
 // Agent owns a conversation. Keep it alive while using its task handles.
@@ -139,7 +146,7 @@ func New(options Options) (*Orchestrator, error) {
 	}
 	o := &Orchestrator{configs: make(map[string]AgentConfig), outputs: make(map[string]*outputValidator), backend: options.Backend,
 		work: newWorkload(options.QueueCapacity, options.Concurrency, options.ProviderConcurrency), prices: clone(options.Prices), ledger: options.Ledger,
-		onEvent: options.OnEvent, runID: newID(), controllers: make(map[string]*controller), wrappers: make(map[string]*controller), closeDone: make(chan struct{})}
+		onEvent: options.OnEvent, runID: newID(), controllers: make(map[string]*controller), wrappers: make(map[string]*controller), wrapperStarts: make(map[string]*wrapperStartup), closeDone: make(chan struct{})}
 	o.logs = options.SessionLogManager
 	if o.logs == nil {
 		o.logs = DiscardSessionLogManager{}
@@ -831,39 +838,57 @@ func (c *controller) execute(m *message) {
 
 func (o *Orchestrator) wrapper(ctx context.Context, name string) (*controller, error) {
 	o.mu.Lock()
-	c := o.wrappers[name]
-	closed := o.closed
-	o.mu.Unlock()
-	if closed {
+	if o.closed {
+		o.mu.Unlock()
 		return nil, ErrClosed
 	}
-	if c != nil {
+	if c := o.wrappers[name]; c != nil {
+		o.mu.Unlock()
 		return c, nil
 	}
+	if pending := o.wrapperStarts[name]; pending != nil {
+		o.mu.Unlock()
+		select {
+		case <-pending.done:
+			return pending.controller, pending.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-o.closeDone:
+			return nil, ErrClosed
+		}
+	}
+	// Reserve initialization before releasing the lock, so concurrent first
+	// submissions cannot start extra native processes or allocate workspaces.
+	pending := &wrapperStartup{done: make(chan struct{})}
+	o.wrapperStarts[name] = pending
+	o.mu.Unlock()
 	initCtx := ctx
 	if _, ok := o.backend.(BackendStarter); !ok {
 		initCtx = context.WithoutCancel(ctx)
 	}
 	candidate, err := o.start(initCtx, name)
-	if err != nil {
-		return nil, err
+	if err == nil {
+		candidate.discardHistory = true // Set before publishing the unused controller.
 	}
-	candidate.discardHistory = true // Set before publishing the unused controller.
 	o.mu.Lock()
-	c = o.wrappers[name]
-	if c == nil && !o.closed {
+	if err == nil && o.closed {
+		err = ErrClosed
+	}
+	if err == nil {
 		o.wrappers[name] = candidate
-		c = candidate
+		pending.controller = candidate
 	}
 	o.mu.Unlock()
-	if c != candidate {
+	if err != nil && candidate != nil {
 		candidate.shutdown()
 		<-candidate.done
 	}
-	if c == nil {
-		return nil, ErrClosed
-	}
-	return c, nil
+	o.mu.Lock()
+	pending.err = err
+	delete(o.wrapperStarts, name)
+	close(pending.done)
+	o.mu.Unlock()
+	return pending.controller, pending.err
 }
 
 // Run uses an orchestrator-owned agent, preserving its conversation across calls.
