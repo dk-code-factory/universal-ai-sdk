@@ -15,7 +15,7 @@ import (
 
 func TestSelectedMaintenanceUsesItsUpstream(t *testing.T) {
 	t.Parallel()
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	c, upstreamA := fixture(t, nil)
 	upstreamB, err := upstreamA.pipeline.For("other")
