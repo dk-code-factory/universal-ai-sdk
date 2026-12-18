@@ -516,6 +516,7 @@ func (c *controller) emitNativeTool(e Event) {
 	e.TaskID, e.Correlation = "", Correlation{}
 	e.ForkLineage = c.lineage
 	e.AgentID, e.Agent, e.Provider = c.id, c.name, c.config.Provider
+	c.log.event(e)
 	if c.team.onEvent != nil {
 		c.team.onEvent(e)
 	}

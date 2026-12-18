@@ -19,7 +19,10 @@
       "native form elicitation",
       "shared native-child observation",
       "shared fork/resume"
-    ]
+    ],
+    "credentialTransfer": "packages/cli/src/commands/handlers/auth/export.ts and auth/import.ts; standalone export to memory, standalone import from stdin; persistent configuration with per-execution disk data/cache/state",
+    "executionDatabase": "packages/cli/src/database-path.ts; execution pins OPENCODE_DB to an owned private disk path; caller overrides are rejected",
+    "nativeArchive": "opencode session export <owned-session-id> --standalone against the same execution environment while ACP is alive; stream only session JSON, never database/credential store; final export before cleanup"
   },
   "tests": "opencode_test.go: deterministic subprocess conformance; separately opt-in TestOpenCodeLiveSmoke"
 }

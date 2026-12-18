@@ -29,6 +29,11 @@ type SDKRuntime struct {
 }
 
 type nativeAgent struct {
+	exportMu            sync.Mutex
+	executable          string
+	executionEnv        []string
+	executionClosed     bool
+	nativeHistoryDirty  func()
 	borrowedCodex       bool
 	codexToolsURL       string
 	config              AgentConfig
@@ -111,7 +116,7 @@ func (r *SDKRuntime) environment(p Provider, billing BillingMode) ([]string, err
 	case Antigravity:
 		fixed = append(fixed, "ANTIGRAVITY_APP_DATA_DIR="+state)
 	case OpenCode:
-		for _, key := range []string{"OPENCODE_CONFIG_DIR", "OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT", "OPENCODE_TEST_HOME"} {
+		for _, key := range []string{"OPENCODE_CONFIG_DIR", "OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT", "OPENCODE_TEST_HOME", "OPENCODE_DB"} {
 			if envValue(env, key) != "" {
 				return nil, typed(ErrOwnershipConflict, "OpenCode configuration environment conflicts with private runtime state; use project configuration and AgentConfig fields")
 			}
@@ -160,8 +165,9 @@ func (r *SDKRuntime) executable(ctx context.Context, p Provider, env []string) (
 }
 
 type nativeStartup struct {
-	cancel context.CancelFunc
-	done   chan struct{}
+	finalExport *nativeAgent // Published only during failed-startup final archive cleanup.
+	cancel      context.CancelFunc
+	done        chan struct{}
 }
 
 func (r *SDKRuntime) Start(ctx context.Context, request Request) error {
@@ -241,7 +247,26 @@ func (r *SDKRuntime) startAgent(ctx context.Context, request Request, source str
 	n := &nativeAgent{config: copyConfig(request.Agent), tools: endpoint, model: request.Agent.Model, borrowedCodex: borrowed}
 	defer func() {
 		if err != nil && n.cleanup != nil {
+			// A failed model selection can already own native history. Offer a
+			// final archive while that execution database still exists, using
+			// a fresh deadline even if startup itself was cancelled.
+			if closeLog, ok := ctx.Value(sessionLogCloseKey{}).(func(context.Context) error); ok {
+				if n.config.Provider == OpenCode && n.conversation != "" {
+					r.mu.Lock()
+					pending.finalExport = n
+					r.mu.Unlock()
+					if n.nativeHistoryDirty != nil {
+						n.nativeHistoryDirty()
+					}
+				}
+				finalCtx, finalCancel := context.WithTimeout(context.Background(), 30*time.Second)
+				_ = closeLog(finalCtx)
+				finalCancel()
+			}
+			n.exportMu.Lock()
+			n.executionClosed = true
 			n.cleanup()
+			n.exportMu.Unlock()
 		}
 	}()
 	if request.Agent.Provider == Codex {
@@ -251,12 +276,14 @@ func (r *SDKRuntime) startAgent(ctx context.Context, request Request, source str
 		}
 	}
 	if request.Agent.Provider == OpenCode {
-		env, n.cleanup, err = prepareOpenCode(env, n.config)
+		env, n.cleanup, err = prepareOpenCodeExecution(ctx, executable, env, n.config)
 		if err != nil {
 			endpoint.close()
 			return err
 		}
 	}
+	n.executable, n.executionEnv = executable, env
+	n.nativeHistoryDirty, _ = ctx.Value(sessionLogDirtyKey{}).(func())
 	n.capabilities.snapshot, _ = ReviewedCapabilities(request.Agent.Provider)
 	args := n.arguments(env)
 	if source != "" && request.Agent.Provider == Claude {
@@ -462,6 +489,9 @@ func (r *SDKRuntime) CloseAgentWithNativeChildren(ctx context.Context, id string
 	if n == nil {
 		return NativeChildSnapshot{}, nil
 	}
+	n.exportMu.Lock()
+	defer n.exportMu.Unlock()
+	n.executionClosed = true
 	n.tools.close()
 	n.conn.close()
 	if n.cleanup != nil {

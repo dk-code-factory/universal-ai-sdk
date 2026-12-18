@@ -24,6 +24,7 @@ type Orchestrator struct {
 	outputs     map[string]*outputValidator
 	backend     Backend
 	workspaces  WorkspaceManager
+	logs        SessionLogManager
 	work        *workload
 	prices      PriceBook
 	ledger      *Ledger
@@ -72,6 +73,7 @@ type message struct {
 }
 
 type controller struct {
+	log                *sessionRecorder
 	team               *Orchestrator
 	name, id           string
 	config             AgentConfig
@@ -138,6 +140,10 @@ func New(options Options) (*Orchestrator, error) {
 	o := &Orchestrator{configs: make(map[string]AgentConfig), outputs: make(map[string]*outputValidator), backend: options.Backend,
 		work: newWorkload(options.QueueCapacity, options.Concurrency, options.ProviderConcurrency), prices: clone(options.Prices), ledger: options.Ledger,
 		onEvent: options.OnEvent, runID: newID(), controllers: make(map[string]*controller), wrappers: make(map[string]*controller), closeDone: make(chan struct{})}
+	o.logs = options.SessionLogManager
+	if o.logs == nil {
+		o.logs = DiscardSessionLogManager{}
+	}
 	o.work.spending = spending
 	o.workspaces = options.WorkspaceManager
 	if o.workspaces == nil {
@@ -296,10 +302,19 @@ func (o *Orchestrator) startInstance(ctx context.Context, name, id string, linea
 		err = c.prepareCollaborationTools()
 	}
 	if err == nil {
-		c.backendInitialized = true
-		err = initialize(initCtx, Request{AgentID: c.id, Agent: copyConfig(c.config)})
+		err = c.openSessionLog(initCtx)
 	}
 	if err == nil {
+		c.backendInitialized = true
+		logCtx := initCtx
+		if _, discard := c.log.log.(discardSessionLog); !discard {
+			logCtx = context.WithValue(logCtx, sessionLogDirtyKey{}, c.log.dirty)
+			logCtx = context.WithValue(logCtx, sessionLogCloseKey{}, c.log.close)
+		}
+		err = initialize(logCtx, Request{AgentID: c.id, Agent: copyConfig(c.config)})
+	}
+	if err == nil {
+		c.log.dirty()
 		err = c.beginChildObservation()
 	}
 	if err == nil {
@@ -386,6 +401,9 @@ func (c *controller) submitOwned(ctx context.Context, prompt string, blocks []Co
 	if ownershipErr != nil {
 		return nil, ownershipErr
 	}
+	if err := c.log.err(); err != nil {
+		return nil, err
+	}
 	if err := options.Correlation.validate(); err != nil {
 		return nil, err
 	}
@@ -451,6 +469,7 @@ func (c *controller) submitOwned(ctx context.Context, prompt string, blocks []Co
 	if err := observer.observe("queued", id, false, nil, nil); err != nil {
 		cancel()
 	}
+	c.log.accepted(m)
 	c.emit(m, Event{Type: "task.queued"})
 	return h, nil
 }
@@ -551,6 +570,13 @@ func (c *controller) release() {
 	// publishing cancellation/accounting. No retirement can start after the loop
 	// observes an empty queue under c.mu.
 	c.retiring.Wait()
+	var logErr error
+	if c.log != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		logErr = c.log.close(ctx)
+		logErr = errors.Join(logErr, c.log.err())
+		cancel()
+	}
 	c.endChildObservation() // Fallback for backends without a final handoff.
 	var finalChildren NativeChildSnapshot
 	if b, ok := c.team.backend.(BackendNativeChildrenCloser); ok && c.backendInitialized {
@@ -571,6 +597,9 @@ func (c *controller) release() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		c.closeErr = c.workspace.Cleanup(ctx)
 		cancel()
+	}
+	if logErr != nil {
+		c.closeErr = errors.Join(c.closeErr, logErr)
 	}
 	c.cancel()
 	c.team.work.unregister(c.work)
@@ -641,6 +670,7 @@ func (c *controller) emit(m *message, e Event) {
 	e.ForkLineage = c.lineage
 	e.TaskID, e.AgentID, e.Agent, e.Provider = m.id, c.id, c.name, c.config.Provider
 	e.Correlation = m.correlation
+	c.log.event(e)
 	if m.event != nil {
 		m.event(e)
 	}
@@ -662,6 +692,9 @@ func (c *controller) execute(m *message) {
 	}
 	var response Response
 	runErr := m.ctx.Err()
+	if runErr == nil {
+		runErr = c.log.err()
+	}
 	var cost Spending
 	ran := false
 	invoked := false
@@ -697,6 +730,9 @@ func (c *controller) execute(m *message) {
 			if runErr = prepareSupervisorExecution(m.ctx, c, &request); runErr != nil {
 				return
 			}
+			if runErr = c.log.err(); runErr != nil {
+				return
+			}
 			c.mu.Lock()
 			if c.interruptLost {
 				runErr = typed(ErrConversationLost, "interruption left this conversation uncertain")
@@ -715,8 +751,10 @@ func (c *controller) execute(m *message) {
 			if runErr != nil {
 				return
 			}
+			c.log.dirty()
 			invoked = true
 			response, runErr = c.team.backend.Run(m.ctx, request, emit)
+			c.log.dirty()
 			c.backendReturned(m, runErr)
 			cost = estimateWithHistory(response.Accounting, c.baseline, c.ran, c.config, c.team.prices, c.lineage.Depth > 0)
 			c.baseline = nextAccountingBaseline(response.Accounting, c.baseline, c.lineage.Depth > 0)
@@ -782,6 +820,10 @@ func (c *controller) execute(m *message) {
 	emit(Event{Type: kind, Data: data})
 	if (errors.Is(runErr, context.Canceled) || errors.Is(runErr, context.DeadlineExceeded)) && !errors.Is(runErr, ErrInterrupted) {
 		runErr = errors.Join(&Error{Kind: ErrInterrupted, Provider: safeProvider(c.config.Provider), Operation: "message"}, runErr)
+	}
+	c.log.terminal(m, result, runErr)
+	if logErr := c.log.err(); logErr != nil {
+		runErr = errors.Join(runErr, logErr)
 	}
 	m.handle.outcome = Outcome{Result: result, Err: runErr}
 	c.team.work.complete(c.work, m.id, m.handle.done)

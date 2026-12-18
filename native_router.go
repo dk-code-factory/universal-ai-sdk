@@ -211,6 +211,15 @@ func (r *nativeRouter) route(f wireFrame) {
 		r.mu.Unlock()
 		return
 	}
+	// History can change between host turns. Observe owned ACP updates here,
+	// before deciding whether there is an active turn to receive the frame.
+	historyDirty := false
+	if r.n.config.Provider == OpenCode && r.n.nativeHistoryDirty != nil && f.Method == "session/update" && r.root != "" {
+		var update struct {
+			SessionID string `json:"sessionId"`
+		}
+		historyDirty = json.Unmarshal(f.Params, &update) == nil && update.SessionID == r.root
+	}
 	var updates []NativeChildEvent
 	var consumed, terminal bool
 	var err error
@@ -233,6 +242,9 @@ func (r *nativeRouter) route(f wireFrame) {
 		}
 	}
 	r.mu.Unlock()
+	if historyDirty {
+		r.n.nativeHistoryDirty()
+	}
 	r.publish(updates)
 	if err != nil {
 		r.fail(err)

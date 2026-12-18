@@ -18,7 +18,7 @@ func prepareOpenCode(env []string, config AgentConfig) ([]string, func(), error)
 	cleanup := func() {}
 	settings := map[string]any{"update": "disable", "share": "disabled", "automations": false}
 	if config.Instructions != "" {
-		root := filepath.Dir(envValue(env, "OPENCODE_CONFIG_DIR"))
+		root := filepath.Dir(envValue(env, "XDG_STATE_HOME"))
 		if err := os.MkdirAll(root, 0700); err != nil {
 			return nil, cleanup, err
 		}

@@ -75,9 +75,9 @@ go run ./examples/setup -dir .runtime -providers codex -login codex -headless
 
 Or use `PrepareRuntime(dir)`, `InstallRuntime(ctx, dir, providers...)`, and `runtime.Login(ctx, provider, LoginOptions{})`. Prepare writes private metadata without downloading; Install verifies official artifact checksums and exact versions in staging before atomic promotion. Setup serializes concurrent installers and reuses verified binaries. Interrupted stages are discarded on the next setup. Unrelated directories and old adapter directories are rejected; choose a fresh directory for migration. Running agents never install or upgrade runtimes.
 
-The reviewed bindings are **Codex 0.172.0**, **Claude Code 2.1.337**, **Antigravity CLI 1.5.28**, and **OpenCode 2.5.1**. [The manifest](bindings/manifest.json) records download URLs, checksums, protocol provenance, and capabilities. State and credentials persist under the runtime directory across workflow runs, but new agents always start new conversations. Native keyrings may remain shared by the OS user. Directory isolation is not an OS sandbox.
+The reviewed bindings are **Codex 0.172.0**, **Claude Code 2.1.337**, **Antigravity CLI 1.5.28**, and **OpenCode 2.5.1**. [The manifest](bindings/manifest.json) records download URLs, checksums, protocol provenance, and capabilities. Login/configuration state persists under the runtime directory across workflow runs, but new agents always start new conversations. OpenCode uses a disposable private disk database per execution; retain its history with an explicitly selected [session log manager](sdks/session-logs.md). Native keyrings may remain shared by the OS user. Directory isolation is not an OS sandbox.
 
-Login defaults to native subscription sign-in for Codex, Claude and Antigravity, and reuses cached credentials. OpenCode delegates authentication to its own integrations and reports unknown billing; explicit subscription/API guarantees and output schemas are rejected before model work. See [OpenCode setup and capabilities](sdks/opencode.md). Codex headless login uses device authorization; Antigravity uses its URL/code flow and needs an unlocked Linux Secret Service keyring with D-Bus. Claude's pinned login has no device-auth command: automatic mode uses native interactive login, and headless automation requires explicitly provisioning `CLAUDE_CODE_OAUTH_TOKEN` from native `setup-token`. The SDK never extracts tokens, provisions secrets, or changes shell configuration.
+Login defaults to native subscription sign-in for Codex, Claude and Antigravity, and reuses cached credentials. OpenCode delegates authentication to its own integrations and reports unknown billing; explicit subscription/API guarantees and output schemas are rejected before model work. See [OpenCode setup and capabilities](sdks/opencode.md). Codex headless login uses device authorization; Antigravity uses its URL/code flow and needs an unlocked Linux Secret Service keyring with D-Bus. Claude's pinned login has no device-auth command: automatic mode uses native interactive login, and headless automation requires explicitly provisioning `CLAUDE_CODE_OAUTH_TOKEN` from native `setup-token`. The SDK delegates secret storage to native applications and does not provision secrets or change shell configuration. OpenCode initializes isolated executions through supported credential export/import, carrying credentials only through memory.
 
 Set `AgentConfig.Billing` explicitly when choosing API billing and provide credentials through `SDKRuntime.Env` or the inherited environment. Codex, Claude and Antigravity default to subscription access. Conflicting subscription/API settings fail before work; API state is kept separately. The library never silently switches to API billing. Provider applications manage credential storage and renewal; cached authentication can still expire. See [authentication and compatibility](sdks/compatibility.md).
 
@@ -148,6 +148,17 @@ Native content delivery uses one worker per running native instance, preserving 
 Callbacks must return promptly and remain concurrency-safe. Lifecycle callbacks and HTTP Go-tool events captured during an active `Run` retain synchronous delivery. Native HTTP tool events identify the instance and available child identity, without an originating task or collaboration-work association; between-turn tool events use the asynchronous instance observer described in [Native child observation](sdks/native-children.md). Arbitrary Go callback code cannot be terminated. Cancellation releases task completion even if a content callback remains blocked; that failed native instance rejects later messages before creating another delivery worker. The one in-flight callback can finish after cancellation. Close the instance and start another only after addressing the blocked consumer. Do not synchronously close or wait on the same agent from its callback.
 
 Run `go run ./examples/streaming` for an offline append/replacement demonstration, or add `-live -runtime .runtime -provider codex` for a prepared native agent. Live mode consumes quota.
+
+## Session logs
+
+Set `Options.SessionLogManager` to store conversation content. Nil uses
+`DiscardSessionLogManager`. `NewFileSessionLogManager` writes private SDK JSONL
+logs beneath a required root; native archives are an explicit format selection
+and are currently supported for OpenCode only. Managers can be shared by several
+orchestrators. Agents close their own log handles before releasing backend state.
+
+See [formats, selection, batching and error policy](sdks/session-logs.md).
+Logging is separate from diagnostic events and does not enable resume/import.
 
 ## Structured output
 
