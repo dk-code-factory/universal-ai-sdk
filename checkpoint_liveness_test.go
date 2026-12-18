@@ -47,9 +47,17 @@ func checkpointTimerInitialDone(t *testing.T, f *assignedFixture, s collaboratio
 	t.Helper()
 	close(s.finish)
 	f.h.mu.Lock()
-	r := f.h.byID[s.request.WorkID].assigned.assignments[0].initial
+	a := f.h.byID[s.request.WorkID].assigned.assignments[0]
+	r := a.initial
 	f.h.mu.Unlock()
 	collabDone(t, r.done)
+	// The assignment observer publishes its outcome after native settlement.
+	// Replacement read sets include that publication and its revision change.
+	collabEventually(t, func() bool {
+		f.h.mu.Lock()
+		defer f.h.mu.Unlock()
+		return a.row.Outcome != nil
+	})
 }
 func TestCheckpointLivenessOriginalUpdateAndPhysical(t *testing.T) {
 	t.Parallel()
