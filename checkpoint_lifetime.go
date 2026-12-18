@@ -252,6 +252,9 @@ func checkpointLifetimeCut(x *checkpointIdentityIndex) error {
 		if latest != nil && (v.CollaborationID != latest.CollaborationID || v.Effective != latest.Effective) {
 			return fail()
 		}
+		if latest != nil && v.Revision == latest.Revision && (v.Accepted != latest.Accepted || v.Reserved != latest.Reserved || v.InFlight != latest.InFlight || v.Claims != latest.Claims || !reflect.DeepEqual(v.Exhaustion, latest.Exhaustion)) {
+			return fail()
+		}
 		if latest == nil || v.Revision > latest.Revision {
 			latest = v
 		}

@@ -216,6 +216,32 @@ func TestCheckpointLifetimeShardRevisionBindsJournalOrder(t *testing.T) {
 	rows[0].Limit.Lifetime.Revision = 10
 	journalError(t, checkpointLivenessHistory(r, nil), nil)
 }
+
+func TestCheckpointLifetimeSameRevisionRequiresMatchingTotals(t *testing.T) {
+	s, _ := limitTestState(t, CollaborationLimits{})
+	rows, err := s.checkpointRows(nil, 1, "work")
+	journalError(t, err, nil)
+	other, err := checkpointCopyData(rows[0], 1<<20)
+	journalError(t, err, nil)
+	other.ID, other.Limit.WorkID, other.Limit.Lifetime.Work[0].WorkID = checkpointLifetimeID("other"), "other", "other"
+	x := &checkpointIdentityIndex{works: map[string]checkpointWorkRecord{"work": {}, "other": {}}, records: map[[2]string]checkpointStateRecord{{"limit", rows[0].ID}: rows[0], {"limit", other.ID}: other}}
+	journalError(t, checkpointLifetimeCut(x), nil)
+	v := other.Limit.Lifetime
+	for _, field := range []*uint64{&v.Accepted, &v.Reserved, &v.InFlight, &v.Claims} {
+		*field = 1
+		journalFailIf(t, !checkpointLifetimeValid(v, 65536), "fixture failed individual partial validation")
+		// Neither possible map visitation order may hide a conflicting peer.
+		for range 64 {
+			journalError(t, checkpointLifetimeCut(x), ErrCheckpointInvalid)
+		}
+		*field = 0
+	}
+	v.Exhaustion = &checkpointLimitExhaustion{Kind: CollaborationNativeAttempts, Scope: CollaborationLimitHandle, CollaborationID: v.CollaborationID, WorkID: "other", Limit: v.Effective.MaxTotalNativeAttempts}
+	journalFailIf(t, !checkpointLifetimeValid(v, 65536), "fixture exhaustion invalid")
+	for range 64 {
+		journalError(t, checkpointLifetimeCut(x), ErrCheckpointInvalid)
+	}
+}
 func TestCheckpointOriginalAllowancePartialAndReplacement(t *testing.T) {
 	for _, policy := range []UnknownCostPolicy{DenyUnknownCost, ReserveUnknownCost} {
 		t.Run(string(policy), func(t *testing.T) {
