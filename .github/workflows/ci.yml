@@ -66,30 +66,3 @@ jobs:
         run: |
           go mod tidy
           git diff --exit-code -- go.mod go.sum
-
-  antigravity-live:
-    name: Antigravity live
-    # Subscription credentials are available only to main pushes and explicit
-    # manual runs. Pull-request workflows retain credential-free coverage.
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: stable
-          cache: true
-      - name: Install keyring dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y dbus gnome-keyring python3-dbus
-      - name: Install pinned Antigravity runtime
-        run: go run ./examples/setup --dir "$RUNNER_TEMP/antigravity-runtime" --providers antigravity
-      - name: Run authenticated Antigravity integration test
-        env:
-          ANTIGRAVITY_KEYRING_B64: ${{ secrets.ANTIGRAVITY_KEYRING_B64 }}
-          UNIVERSAL_LIVE_DIR: ${{ runner.temp }}/antigravity-runtime
-        run: dbus-run-session -- bash scripts/check-antigravity-live.sh

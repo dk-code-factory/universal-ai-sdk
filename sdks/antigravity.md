@@ -22,7 +22,7 @@ Linux subscription authentication needs a running D-Bus session and an accessibl
 
 ## Live CI
 
-The `Antigravity live` CI job runs `TestLiveAntigravity` on main pushes and manual workflow runs. It installs the checksum-pinned CLI, restores the native login into a temporary Linux keyring, and verifies actual model replies, a Go tool call, conversation recall, an approved native file operation, accounting and cleanup. Missing or invalid authentication fails the job; the test must execute and pass rather than skip. Pull-request runs never receive this credential.
+The release workflow runs `TestLiveAntigravity` in its `Antigravity live` integration job after the verification stage and before publication. This job runs only for version-tag releases; ordinary push, pull-request, and manual CI runs do not execute it or receive its credential. It installs the checksum-pinned CLI, restores the native login into a temporary Linux keyring, and verifies actual model replies, a Go tool call, conversation recall, an approved native file operation, accounting and cleanup. Missing or invalid authentication blocks publication; the test must execute and pass rather than skip.
 
 To provision or renew the secret after native browser sign-in, run this command from a Linux D-Bus session with the keyring unlocked and `gh` authenticated for the repository:
 
