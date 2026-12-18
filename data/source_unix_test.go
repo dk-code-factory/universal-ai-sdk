@@ -15,6 +15,7 @@ import (
 )
 
 func TestFileSourceRejectsFIFOWithoutWriter(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "fifo")
 	if err := unix.Mkfifo(path, 0600); err != nil {
 		t.Fatal(err)
@@ -41,6 +42,7 @@ func TestFileSourceRejectsFIFOWithoutWriter(t *testing.T) {
 	}
 }
 func TestSourceFileUsesNonblockingDescriptor(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "regular")
 	const content = "source content"
 	if err := os.WriteFile(path, []byte(content), 0600); err != nil {

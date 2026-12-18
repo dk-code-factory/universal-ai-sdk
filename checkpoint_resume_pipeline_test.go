@@ -12,6 +12,7 @@ import (
 )
 
 func TestCheckpointResumeCanonicalPipeline(t *testing.T) {
+	t.Parallel()
 	for _, generic := range []bool{false, true} {
 		for _, mode := range []string{"inflight", "completed", "pending_transform", "lost_evidence"} {
 			t.Run(fmt.Sprint(generic, "/", mode), func(t *testing.T) {
@@ -119,6 +120,7 @@ func TestCheckpointResumeCanonicalPipeline(t *testing.T) {
 }
 
 func TestCheckpointResumePipelineSelectionEvidenceLoss(t *testing.T) {
+	t.Parallel()
 	for _, generic := range []bool{false, true} {
 		for _, join := range []bool{false, true} {
 			t.Run(fmt.Sprint(generic, "/join=", join), func(t *testing.T) {

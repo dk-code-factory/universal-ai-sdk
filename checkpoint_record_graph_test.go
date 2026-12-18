@@ -10,6 +10,7 @@ import (
 type graphRows = []checkpointStateRecord
 
 func TestCheckpointValidatedCutNeverTrustsChangedRows(t *testing.T) {
+	t.Parallel()
 	rows := checkpointGraphFixture()
 	journalError(t, checkpointValidateRecordCut(rows, checkpointContentConfiguration{}, checkpointReadLimits{}), nil)
 	trusted := checkpointValidatedCut{map[checkpointReference]checkpointStateRecord{}, map[checkpointReference]uint64{}}
@@ -107,6 +108,7 @@ func checkpointGraphMutations(t *testing.T, fixture func() graphRows, tests map[
 	}
 }
 func TestCheckpointGraphCompleteCutLineageAndCopy(t *testing.T) {
+	t.Parallel()
 	rows := checkpointGraphFixture()
 	checkpointGraphCheck(t, rows, true)
 	d, root := checkpointGraphRow(rows, "decision-record").Decision, checkpointGraphRow(rows, "other-root").Decision
@@ -143,6 +145,7 @@ func TestCheckpointGraphCompleteCutLineageAndCopy(t *testing.T) {
 	}
 }
 func TestCheckpointGraphInvalidReferences(t *testing.T) {
+	t.Parallel()
 	row := checkpointGraphRow
 	checkpointGraphMutations(t, checkpointGraphFixture, map[string]func(graphRows){
 		"assignment_work":          func(r graphRows) { row(r, "assignment").Assignment.WorkID = "absent" },
@@ -208,6 +211,7 @@ func TestCheckpointGraphInvalidReferences(t *testing.T) {
 	})
 }
 func TestCheckpointGraphCompoundIdentityAndDuplicates(t *testing.T) {
+	t.Parallel()
 	rows := graphRows{}
 	for i, pair := range [][2]string{{"work:a", "b"}, {"work", "a:b"}} {
 		w := checkpointGraphFixtureRecord("work", fmt.Sprintf("w%d", i))
@@ -235,6 +239,7 @@ func TestCheckpointGraphCompoundIdentityAndDuplicates(t *testing.T) {
 	}
 }
 func TestCheckpointGraphHistoricalCutReferences(t *testing.T) {
+	t.Parallel()
 	original := checkpointGraphFixture()
 	x, err := checkpointBuildIdentityIndex(original, checkpointContentConfiguration{}, checkpointReadLimits{})
 	if err != nil {
@@ -266,6 +271,7 @@ func TestCheckpointGraphHistoricalCutReferences(t *testing.T) {
 	}
 }
 func TestCheckpointGraphToolTurnBinding(t *testing.T) {
+	t.Parallel()
 	rows := checkpointGraphFixture()
 	d := checkpointGraphRow(rows, "delivery").Delivery
 	d.Mode, d.State, d.TaskID, d.Settled = "tool", "delivered", "task-b", true
@@ -305,6 +311,7 @@ func checkpointGraphPipelineFixture() graphRows {
 	return keep
 }
 func TestCheckpointGraphDependencyDAGAndBounds(t *testing.T) {
+	t.Parallel()
 	rows := graphRows{}
 	for _, id := range []string{"a", "b", "c"} {
 		r := checkpointGraphFixtureRecord("work", id)
@@ -330,6 +337,7 @@ func TestCheckpointGraphDependencyDAGAndBounds(t *testing.T) {
 	}
 }
 func TestCheckpointGraphParticipantAncestryAndRetainedEpochs(t *testing.T) {
+	t.Parallel()
 	rows := checkpointGraphFixture()
 	p := checkpointGraphFixtureRecord("participant", "child")
 	p.Participant = &checkpointParticipantRecord{Ancestry: "recorded", Participant: "child-alias", AgentID: "child-agent", SourceAgentID: "agent-a", RootAgentID: "agent-a", Depth: 1, Current: true}
@@ -348,6 +356,7 @@ func TestCheckpointGraphParticipantAncestryAndRetainedEpochs(t *testing.T) {
 	checkpointGraphCheck(t, append(rows, old), true)
 }
 func TestCheckpointGraphPipelineEvidence(t *testing.T) {
+	t.Parallel()
 	rows := checkpointGraphFixture()
 	checkpointGraphRow(rows, "work").Work.Mode = "pipeline"
 	checkpointGraphRow(rows, "aa").Assignment.PipelineStageID = "first"
@@ -405,6 +414,7 @@ func TestCheckpointGraphPipelineEvidence(t *testing.T) {
 	checkpointGraphCheck(t, rows, true)
 }
 func TestCheckpointGraphDeliveryObligation(t *testing.T) {
+	t.Parallel()
 	rows := checkpointGraphFixture()
 	d := checkpointGraphRow(rows, "delivery").Delivery
 	d.Mode, d.State, d.Claimed, d.TaskID, d.ObligationID = "turn", "running", true, "task-b", "physical-b"
@@ -456,6 +466,7 @@ func checkpointGraphReplacementFixture(committed bool) graphRows {
 	return rows
 }
 func TestCheckpointGraphReplacementCuts(t *testing.T) {
+	t.Parallel()
 	pending := checkpointGraphReplacementFixture(false)
 	checkpointGraphCheck(t, pending, true)
 	d := checkpointGraphRow(pending, "replacement-decision").Decision
@@ -488,6 +499,7 @@ func TestCheckpointGraphReplacementCuts(t *testing.T) {
 	})
 }
 func TestCheckpointGraphDeliveryAuthorization(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		owner, kind, state, purpose string
 		applied, want               bool
@@ -541,6 +553,7 @@ func TestCheckpointGraphDeliveryAuthorization(t *testing.T) {
 	}
 }
 func TestCheckpointGraphRetainedTimerGenerations(t *testing.T) {
+	t.Parallel()
 	for i, kind := range []string{"ping", "handler"} {
 		rows := checkpointGraphFixture()
 		v := checkpointGraphRow(rows, "timer").Timer

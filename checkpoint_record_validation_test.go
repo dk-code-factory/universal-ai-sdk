@@ -58,6 +58,7 @@ func checkpointCheck(t *testing.T, r checkpointStateRecord, want bool) {
 	}
 }
 func TestCheckpointValidationEveryVariant(t *testing.T) {
+	t.Parallel()
 	rows := checkpointValidationFixtures()
 	if len(rows) != 24 {
 		t.Fatal("variant coverage")
@@ -84,6 +85,7 @@ func TestCheckpointValidationEveryVariant(t *testing.T) {
 	}
 }
 func TestCheckpointValidationOwnerEnums(t *testing.T) {
+	t.Parallel()
 	for _, status := range []WorkStatus{WorkPending, WorkInProgress, WorkCompleted, WorkFailed, WorkCancelled} {
 		r := checkpointFixture("work")
 		r.Work.State = string(status)
@@ -137,6 +139,7 @@ func TestCheckpointValidationOwnerEnums(t *testing.T) {
 	}
 }
 func TestCheckpointValidationMoneyEvidence(t *testing.T) {
+	t.Parallel()
 	source := Spending{AgentID: "agent-a", TaskID: "task-a", RunID: "run-a", Agent: "configured-a", Provider: Claude, Billing: API, Status: "failed", KnownEstimatedUSD: 7, Models: []ModelUsage{{Input: USD(12), Output: nil}}}
 	partial, err := checkpointProjectSpending(source, "observed", "partial", "failed")
 	if err != nil || partial.EstimatedUSD != nil || partial.KnownEstimatedUSD != 7 || partial.Models[0].Output != nil {
@@ -204,6 +207,7 @@ func TestCheckpointValidationMoneyEvidence(t *testing.T) {
 	}
 }
 func TestCheckpointValidationBoundsAndContent(t *testing.T) {
+	t.Parallel()
 	for _, limits := range []checkpointReadLimits{{MaxBytes: 1, MaxStringBytes: 1}, {MaxBytes: 1024, MaxStringBytes: 2}, {MaxDepth: 1}, {MaxValues: 1, MaxRecords: 1}, {MaxBytes: -1}} {
 		if checkpointValidateStateRecord(checkpointFixture("group"), checkpointContentConfiguration{}, limits) == nil {
 			t.Fatal("bound accepted", limits)
@@ -280,6 +284,7 @@ func TestCheckpointValidationBoundsAndContent(t *testing.T) {
 	checkpointCheck(t, r, false)
 }
 func TestCheckpointValidationOwnerProjections(t *testing.T) {
+	t.Parallel()
 	c, _ := (checkpointContentConfiguration{}).normalized()
 	a := WorkAssignmentSnapshot{PipelineStageID: "stage-b", Unowned: true, ContinuationBlocked: true, Retired: true, AssignmentID: "slot-a", Epoch: 3, WorkAssignment: WorkAssignment{Candidates: []string{"alice"}, Responsibility: string([]byte{255})}}
 	projected, err := checkpointProjectAssignment(c, "work-a", a, string([]byte{255}))
@@ -344,6 +349,7 @@ func TestCheckpointValidationOwnerProjections(t *testing.T) {
 	}
 }
 func TestCheckpointValidationReplacementProjection(t *testing.T) {
+	t.Parallel()
 	c, _ := (checkpointContentConfiguration{}).normalized()
 	row := ReplacementRecord{Preparation: ReplacementPreparation{RequestID: "request-a", Digest: "PRIVATE-DIGEST", Request: ReplacementRequest{ID: "original-a", Participant: "alice", AgentID: "old-agent", Profile: "profile-a", Reason: "reason-a", Assignments: []ReplacementAssignment{{"work-a", "slot-a", 3, 2}}, Material: HandoffMaterial{Summary: "summary", Artifacts: []HandoffArtifact{{ID: "artifact-a", Reference: "file:///does-not-exist"}}}}}, CandidateAgentID: "new-agent", DecisionID: "decision-a", State: "committed", Applied: true, FactoryReturned: true, Validated: true, Catalog: []ReplacementOperation{{Name: "op-a", Description: "SECRET-DESCRIPTION", InputSchema: map[string]any{"private": make(chan int)}}}}
 	projected, err := checkpointProjectReplacement(c, row, checkpointSafeError{Category: "none"}, checkpointSafeError{Category: "none"})
@@ -371,6 +377,7 @@ func TestCheckpointValidationReplacementProjection(t *testing.T) {
 	}
 }
 func TestCheckpointValidationRecordEnums(t *testing.T) {
+	t.Parallel()
 	// These spellings are taken from the producing owner contracts, independently
 	// of the validator's choice of implementation and closed-union declarations.
 	for kind, fields := range map[string]map[string][]string{
@@ -413,6 +420,7 @@ func TestCheckpointValidationRecordEnums(t *testing.T) {
 }
 
 func TestCheckpointValidationAllowanceOwners(t *testing.T) {
+	t.Parallel()
 	for _, available := range []float64{3, 10} {
 		r := checkpointFixture("allowance")
 		r.Allowance.KnownSpentUSD, r.Allowance.SpentUSD, r.Allowance.AvailableUSD = 7, USD(7), available

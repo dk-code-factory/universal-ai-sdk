@@ -19,6 +19,7 @@ func checkpointAssignmentFixture(t *testing.T, prebound bool, backend ...Backend
 }
 
 func TestCheckpointReplacementOutcomeOnly(t *testing.T) {
+	t.Parallel()
 	for _, prebound := range []bool{false, true} {
 		t.Run(fmt.Sprint(prebound), func(t *testing.T) {
 			f := checkpointAssignmentFixture(t, prebound)
@@ -69,6 +70,7 @@ func TestCheckpointReplacementOutcomeOnly(t *testing.T) {
 }
 
 func TestCheckpointAssignmentReturnProtected(t *testing.T) {
+	t.Parallel()
 	for _, bound := range []string{"entries", "bytes", "history", "validation", "reservations", "terminal"} {
 		t.Run(bound, func(t *testing.T) {
 			gate := &limitPublicationBarrierError{entered: make(chan struct{}), release: make(chan struct{})}
@@ -154,6 +156,7 @@ func TestCheckpointAssignmentReturnProtected(t *testing.T) {
 }
 
 func TestCheckpointAssignmentReturnAdmissionRollback(t *testing.T) {
+	t.Parallel()
 	f := checkpointEffectFixture(t, nil, CheckpointJournalOptions{})
 	admitOwnershipWork(t, f, ownershipWork("admission", "a"))
 	session := collabReceive(t, f.sessions)

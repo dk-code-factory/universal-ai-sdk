@@ -140,6 +140,7 @@ func checkpointCrashRun(t *testing.T, path, mode, phase string) {
 func TestCheckpointCrashHelper(t *testing.T) {
 	mode := os.Getenv("UNIVERSAL_CHECKPOINT_CRASH_HELPER")
 	if mode == "" {
+		t.Parallel()
 		return
 	}
 	path := os.Getenv("UNIVERSAL_CHECKPOINT_CRASH_PATH")
@@ -239,6 +240,7 @@ func checkpointCrashOrphans(t *testing.T, path string) map[string]string {
 }
 
 func TestCheckpointCrashCommitBoundaries(t *testing.T) {
+	t.Parallel()
 	for _, replacement := range []bool{false, true} {
 		for _, phase := range []string{"create", "write", "file-sync", "file-close", "rename", "directory-sync", "partial-write", "receipt-loss"} {
 			t.Run(fmt.Sprintf("replacement=%t/%s", replacement, phase), func(t *testing.T) {
@@ -285,6 +287,7 @@ func TestCheckpointCrashCommitBoundaries(t *testing.T) {
 }
 
 func TestCheckpointCrashCrossProcessExclusion(t *testing.T) {
+	t.Parallel()
 	path := checkpointCrashPath(t)
 	s, _ := checkpointCrashOpen(t, path)
 	checkpointCrashRun(t, path, "probe-busy", "")
@@ -297,6 +300,7 @@ func TestCheckpointCrashCrossProcessExclusion(t *testing.T) {
 }
 
 func TestCheckpointCrashCorruptionNeverFallsBackToTemporary(t *testing.T) {
+	t.Parallel()
 	for _, truncated := range []bool{false, true} {
 		t.Run(fmt.Sprint(truncated), func(t *testing.T) {
 			path := checkpointCrashPath(t)
@@ -343,6 +347,7 @@ func TestCheckpointCrashCorruptionNeverFallsBackToTemporary(t *testing.T) {
 }
 
 func TestCheckpointCrashCancellationAfterActualPublication(t *testing.T) {
+	t.Parallel()
 	path := checkpointCrashPath(t)
 	old := checkpointCrashSeed(t, path)
 	s, files := checkpointCrashOpen(t, path)
@@ -374,6 +379,7 @@ func TestCheckpointCrashCancellationAfterActualPublication(t *testing.T) {
 }
 
 func TestCheckpointCrashCloseRetainsPhysicalFilesystemOwner(t *testing.T) {
+	t.Parallel()
 	path := checkpointCrashPath(t)
 	s, files := checkpointCrashOpen(t, path)
 	entered, release := make(chan struct{}), make(chan struct{})

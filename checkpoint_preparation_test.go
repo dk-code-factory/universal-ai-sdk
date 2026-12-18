@@ -43,6 +43,7 @@ func preparationRequest(t *testing.T, source *Checkpoint) CheckpointPreparationR
 }
 
 func TestCheckpointPreparationConfirmedIdentityAndPausedLifetime(t *testing.T) {
+	t.Parallel()
 	req := preparationRequest(t, preparationSource(t, documentFixture(t, 2)))
 	var p CheckpointPreparation
 	ctx, cancel := context.WithCancel(context.Background())
@@ -95,6 +96,7 @@ func TestCheckpointPreparationConfirmedIdentityAndPausedLifetime(t *testing.T) {
 }
 
 func TestCheckpointPreparationDurabilityIsExactAndFrozen(t *testing.T) {
+	t.Parallel()
 	source := preparationSource(t, documentFixture(t, 2))
 	files := &checkpointStoreFake{id: checkpointFileIdentity{1, 1}}
 	s, err := newCheckpointStore(files, documentCodec(t, checkpointReadLimits{}), checkpointStoreLimits{})
@@ -147,6 +149,7 @@ func TestCheckpointPreparationDurabilityIsExactAndFrozen(t *testing.T) {
 }
 
 func TestCheckpointPreparationBoundsAndZeroRequests(t *testing.T) {
+	t.Parallel()
 	good := preparationRequest(t, preparationSource(t, documentFixture(t, 2)))
 	for _, tc := range []struct {
 		name   string
@@ -201,6 +204,7 @@ func TestCheckpointPreparationBoundsAndZeroRequests(t *testing.T) {
 }
 
 func TestCheckpointPreparationRequiresKnownSourcePolicy(t *testing.T) {
+	t.Parallel()
 	for _, identity := range []string{"known", "unknown"} {
 		for _, supplied := range []string{"missing", "wrong", "matching"} {
 			t.Run(identity+"/"+supplied, func(t *testing.T) {
@@ -234,6 +238,7 @@ func TestCheckpointPreparationRequiresKnownSourcePolicy(t *testing.T) {
 }
 
 func TestCheckpointPreparationCallerIdentityCannotFillUnknownSourceSemantics(t *testing.T) {
+	t.Parallel()
 	for _, state := range []string{"required", "active"} {
 		for _, storedVersion := range []string{"", "2"} {
 			t.Run(state+"/"+storedVersion, func(t *testing.T) {
@@ -268,6 +273,7 @@ func TestCheckpointPreparationCallerIdentityCannotFillUnknownSourceSemantics(t *
 }
 
 func TestCheckpointPreparationBindingsRemainDescriptiveAndNativeOff(t *testing.T) {
+	t.Parallel()
 	source := preparationSource(t, documentFixture(t, 4))
 	for _, mode := range []string{"absent", "unknown", "unsupported", "advertised", "fork-only"} {
 		t.Run(mode, func(t *testing.T) {
@@ -343,6 +349,7 @@ func TestCheckpointPreparationBindingsRemainDescriptiveAndNativeOff(t *testing.T
 }
 
 func TestCheckpointPreparationStrictPublicSourceReads(t *testing.T) {
+	t.Parallel()
 	d := documentFixture(t, 3)
 	c, err := documentCodec(t, checkpointReadLimits{}).encode(documentHeader(d), documentJSON(t, d))
 	if err != nil {
@@ -391,6 +398,7 @@ func TestCheckpointPreparationStrictPublicSourceReads(t *testing.T) {
 }
 
 func TestCheckpointPreparationAcceptedAtomicJournalAndApprovedContent(t *testing.T) {
+	t.Parallel()
 	for _, included := range []bool{false, true} {
 		t.Run(map[bool]string{false: "atomic-rows", true: "approved-content"}[included], func(t *testing.T) {
 			o := checkpointJournalOptions{MaxEntries: 2, MaxBytes: 1 << 20, MaxHistory: 8, MaxPhysical: 1, MaxReservations: 1, MaxRecordBytes: 512 << 10, MaxRecordHistory: 2, MaxValidationBytes: 1 << 24}

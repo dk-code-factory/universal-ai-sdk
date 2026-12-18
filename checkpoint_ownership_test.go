@@ -112,6 +112,7 @@ func checkpointEffectRows(t *testing.T, h *Collaboration) ([]checkpointStateReco
 	return rows, fence, effect
 }
 func TestCheckpointOwnershipHeldEffectAndHostDisposition(t *testing.T) {
+	t.Parallel()
 	for _, coordinator := range []bool{false, true} {
 		t.Run(map[bool]string{false: "direct", true: "coordinator"}[coordinator], func(t *testing.T) {
 			entered, release := make(chan struct{}), make(chan struct{})
@@ -240,6 +241,7 @@ func TestCheckpointOwnershipHeldEffectAndHostDisposition(t *testing.T) {
 	}
 }
 func TestCheckpointOwnershipProtectedEffectReturn(t *testing.T) {
+	t.Parallel()
 	entered, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
 	f := checkpointEffectFixture(t, func(context.Context) (string, error) { close(entered); <-release; return "completed", nil }, CheckpointJournalOptions{})
@@ -272,6 +274,7 @@ func TestCheckpointOwnershipProtectedEffectReturn(t *testing.T) {
 	checkpointPipelineDocument(t, f.h)
 }
 func TestCheckpointOwnershipRejectsBeforeEffectCallback(t *testing.T) {
+	t.Parallel()
 	var calls atomic.Int32
 	f := checkpointEffectFixture(t, func(context.Context) (string, error) { calls.Add(1); return "completed", nil }, CheckpointJournalOptions{})
 	admitOwnershipWork(t, f, ownershipWork("capacity", "a"))
@@ -296,6 +299,7 @@ func TestCheckpointOwnershipRejectsBeforeEffectCallback(t *testing.T) {
 	close(s.finish)
 }
 func TestCheckpointOwnershipHistoryGuards(t *testing.T) {
+	t.Parallel()
 	reason := checkpointContentValue{Category: "work_messages", State: "omitted"}
 	a := checkpointStateRecord{Kind: "fence", ID: "f", Fence: &checkpointFenceRecord{OwnerRevision: 1, OwnershipRevision: 2, WorkID: "w", AssignmentID: "a", Participant: "p", AgentID: "g", Epoch: 1, Reason: reason}}
 	b, _ := checkpointCopyData(a, 1<<20)
@@ -337,6 +341,7 @@ func checkpointOwnershipFreezeEntries(h *Collaboration) func() {
 	return func() { h.mu.Lock(); j.mu.Lock(); j.snapshot.Options.MaxEntries = limit; j.mu.Unlock(); h.mu.Unlock() }
 }
 func TestCheckpointOwnershipLateQueuedTaskAndRejectedCut(t *testing.T) {
+	t.Parallel()
 	f := checkpointEffectFixture(t, func(context.Context) (string, error) { return "completed", nil }, CheckpointJournalOptions{MaxRecordBytes: 32 << 10, Content: CheckpointJournalContent{Policy: CheckpointContentPolicy{Categories: []string{"work_messages"}}}})
 	admitOwnershipWork(t, f, ownershipWork("occupier", "a"))
 	first := collabReceive(t, f.sessions)
@@ -456,6 +461,7 @@ func TestCheckpointOwnershipLateQueuedTaskAndRejectedCut(t *testing.T) {
 	journalError(t, f.h.Err(), nil)
 }
 func TestCheckpointOwnershipRejectsOversizedFenceBeforeProjection(t *testing.T) {
+	t.Parallel()
 	h := &Collaboration{journal: &checkpointJournal{snapshot: checkpointJournalSnapshot{Options: checkpointJournalOptions{MaxRecordBytes: 1024}}}}
 	f := &ownershipFence{assignment: &assignedAssignment{intents: make([]*collaborationIntentRequest, 5)}}
 	// No work exists to project: the identifier storage bound must reject first.
@@ -465,6 +471,7 @@ func TestCheckpointOwnershipRejectsOversizedFenceBeforeProjection(t *testing.T) 
 }
 
 func TestCheckpointOwnershipBoundsHistoricalTaskIndex(t *testing.T) {
+	t.Parallel()
 	rows := checkpointGraphFixture()
 	checkpointGraphRow(rows, "effect").Effect.OwnershipRevision = 2
 	history := map[checkpointReference]checkpointStateRecord{}
@@ -480,6 +487,7 @@ func TestCheckpointOwnershipBoundsHistoricalTaskIndex(t *testing.T) {
 }
 
 func TestCheckpointOwnershipIntermediateAcceptedReplacement(t *testing.T) {
+	t.Parallel()
 	clock := newCoordinatorClock()
 	input, sessions := make(chan AssignedWork, 8), make(chan collaborationToolSession, 8)
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
@@ -533,6 +541,7 @@ func TestCheckpointOwnershipIntermediateAcceptedReplacement(t *testing.T) {
 }
 
 func TestCheckpointOwnershipLegacyTerminalAllowance(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"work", "native"} {
 		d := documentFixture(t, 2)
 		budget := checkpointJournalBudget{Entries: 1, Bytes: 1}

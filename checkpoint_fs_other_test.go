@@ -10,6 +10,7 @@ import (
 )
 
 func TestCheckpointFSPlatformUnsupported(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	fs, err := openCheckpointFileOperations(filepath.Join(dir, "state"))
 	if fs != nil || !errors.Is(err, errCheckpointUnsupported) {

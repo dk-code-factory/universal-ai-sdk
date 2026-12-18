@@ -11,6 +11,7 @@ import (
 )
 
 func TestStoreAdmissionAllowsProposalClaim(t *testing.T) {
+	t.Parallel()
 	const maximum = 16 << 10
 	fixture := func(padding int, wait bool) bool {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -80,6 +81,7 @@ func TestStoreAdmissionAllowsProposalClaim(t *testing.T) {
 }
 
 func TestStoreReservesClaimCapacityAcrossManifestGrowth(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	store, err := NewMemoryStore(StoreOptions{MaxBytes: 64 << 10, MaxTransactionBytes: 4096})
@@ -145,6 +147,7 @@ func TestStoreReservesClaimCapacityAcrossManifestGrowth(t *testing.T) {
 }
 
 func TestStoreLifecycleCapacityAtByteBoundary(t *testing.T) {
+	t.Parallel()
 	stamp := time.Date(2000, 1, 1, 0, 0, 0, 999999999, time.FixedZone("wide", 3600))
 	cases := []struct {
 		name          string

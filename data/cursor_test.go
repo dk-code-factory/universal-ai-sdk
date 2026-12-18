@@ -43,6 +43,7 @@ func cursorWithDeadline(t *testing.T, view *ReadView[testValue], token string, e
 }
 
 func TestHostViewStartsPaginationAfterOriginalCursorDeadline(t *testing.T) {
+	t.Parallel()
 	_, instance := fixture(t, nil)
 	publish(t, instance, "records", put("a", "A", 0), put("b", "B", 0))
 	ctx := context.Background()
@@ -65,6 +66,7 @@ func TestHostViewStartsPaginationAfterOriginalCursorDeadline(t *testing.T) {
 }
 
 func TestHostViewPaginationKeepsIndependentFixedDeadlines(t *testing.T) {
+	t.Parallel()
 	_, instance := fixture(t, nil)
 	publish(t, instance, "records", put("a", "A", 0), put("b", "B", 0), put("c", "C", 0))
 	ctx := context.Background()

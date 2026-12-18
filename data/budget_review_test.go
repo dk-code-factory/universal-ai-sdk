@@ -10,6 +10,7 @@ import (
 )
 
 func TestGuardFeedbackRespectsRetentionBudget(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []ReviewKind{Accept, Reject, RequestChanges, ReportConflict} {
 		t.Run(string(kind), func(t *testing.T) {
 			const budget = 32 << 10
@@ -86,6 +87,7 @@ func TestGuardFeedbackRespectsRetentionBudget(t *testing.T) {
 }
 
 func TestTerminalFeedbackRespectsStoreTransactionLimit(t *testing.T) {
+	t.Parallel()
 	for name, options := range map[string]StoreOptions{"transaction": {MaxTransactionBytes: 16 << 10}, "store": {MaxBytes: 16 << 10}} {
 		t.Run(name, func(t *testing.T) {
 			store, err := NewMemoryStore(options)
@@ -131,6 +133,7 @@ func TestTerminalFeedbackRespectsStoreTransactionLimit(t *testing.T) {
 }
 
 func TestCompactOutcomePreservesCancellationAndInterruption(t *testing.T) {
+	t.Parallel()
 	for _, status := range []ProposalStatus{Cancelled, Interrupted} {
 		t.Run(string(status), func(t *testing.T) {
 			entered, release := make(chan struct{}), make(chan struct{})
@@ -183,6 +186,7 @@ func TestCompactOutcomePreservesCancellationAndInterruption(t *testing.T) {
 }
 
 func TestOutcomeBudgetPreservesPublishedApprovals(t *testing.T) {
+	t.Parallel()
 	catalog, instance := fixture(t, func(spec *PipelineSpec[string, testValue]) {
 		policy := defaultRetention()
 		policy.Budget.MaxBytes = 32 << 10

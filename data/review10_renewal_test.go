@@ -14,6 +14,7 @@ import (
 )
 
 func TestActiveWorkersRenewWithinTransactionLimit(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	store, err := NewMemoryStore(StoreOptions{MaxTransactionBytes: 16 << 10})
@@ -103,6 +104,7 @@ func (l *renewalObservedLocker) acquire(ctx context.Context, write bool) error {
 	return l.fileLocker.acquire(ctx, write)
 }
 func TestRenewalDoesNotReviveExpiredPinAfterFileLockWait(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS != "linux" {
 		t.Skip("local file store requires Linux")
 	}
@@ -208,6 +210,7 @@ func TestRenewalDoesNotReviveExpiredPinAfterFileLockWait(t *testing.T) {
 }
 
 func TestLivePinRenewalCapacitySurvivesCachedRequests(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	store, err := NewMemoryStore(StoreOptions{MaxTransactionBytes: 8 << 10})

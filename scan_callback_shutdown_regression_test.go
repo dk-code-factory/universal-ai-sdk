@@ -10,7 +10,11 @@ import (
 )
 
 func TestConnectionFailureSchedulingIsBounded(t *testing.T) {
-	// Deliberately sequential: other parallel tests must not affect the resource count.
+	if isolatedTestProcess(t) {
+		return
+	}
+
+	// The subprocess keeps unrelated tests out of the process-wide resource count.
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	c := &connection{ctx: ctx, cancel: cancel, callbacks: make(map[string]context.CancelFunc), closeDone: make(chan struct{})}

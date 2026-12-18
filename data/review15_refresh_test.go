@@ -10,6 +10,7 @@ import (
 )
 
 func TestCaptureAdmissionSurvivesCollectedBase(t *testing.T) {
+	t.Parallel()
 	for _, partial := range []bool{false, true} {
 		t.Run(fmt.Sprintf("partial=%t", partial), func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)

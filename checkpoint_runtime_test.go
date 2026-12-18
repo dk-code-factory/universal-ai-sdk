@@ -62,6 +62,7 @@ func runtimeTimeout(c checkpointOwnerConfiguration, kind string) time.Duration {
 }
 
 func TestCheckpointRuntimeDefaultOffAndNoExtraNativeWork(t *testing.T) {
+	t.Parallel()
 	for _, enabled := range []bool{false, true} {
 		t.Run(map[bool]string{false: "off", true: "on"}[enabled], func(t *testing.T) {
 			var runs atomic.Int32
@@ -128,6 +129,7 @@ func TestCheckpointRuntimeDefaultOffAndNoExtraNativeWork(t *testing.T) {
 }
 
 func TestCheckpointRuntimeGenesisOriginalNormalizedOwners(t *testing.T) {
+	t.Parallel()
 	var callbacks atomic.Int32
 	journal := &CheckpointJournalOptions{PolicyRequirements: []CheckpointPolicyRequirement{{Kind: "status_policy", HostID: "host-status", Version: "v2"}}}
 	o := CollaborationOptions{
@@ -183,6 +185,7 @@ func TestCheckpointRuntimeGenesisOriginalNormalizedOwners(t *testing.T) {
 }
 
 func TestCheckpointRuntimeBoundsPoliciesAndDisabledLiveness(t *testing.T) {
+	t.Parallel()
 	for _, o := range []CheckpointJournalOptions{
 		{MaxEntries: 1}, {MaxBytes: 1024}, {MaxHistory: 1}, {MaxValidationBytes: 1},
 		{PolicyRequirements: []CheckpointPolicyRequirement{{Kind: "status_policy", HostID: "absent", Version: "1"}}},
@@ -204,6 +207,7 @@ func TestCheckpointRuntimeBoundsPoliciesAndDisabledLiveness(t *testing.T) {
 }
 
 func TestCheckpointRuntimeCopiesContentConfigurationAndConcurrentCapture(t *testing.T) {
+	t.Parallel()
 	o := &CheckpointJournalOptions{Content: CheckpointJournalContent{Policy: CheckpointContentPolicy{Categories: []string{"metadata"}, MetadataKeys: []string{"allowed"}}, Metadata: CheckpointContentBounds{MaxBytes: 1024}}}
 	h := newRuntimeJournalTest(t, CollaborationOptions{}, o)
 	o.Content.Policy.Categories[0] = "reports"
@@ -243,6 +247,7 @@ func TestCheckpointRuntimeCopiesContentConfigurationAndConcurrentCapture(t *test
 }
 
 func TestCheckpointRuntimeIndependentStoresAndMissingCapture(t *testing.T) {
+	t.Parallel()
 	h := newRuntimeJournalTest(t, CollaborationOptions{}, &CheckpointJournalOptions{})
 	other := newRuntimeJournalTest(t, CollaborationOptions{}, &CheckpointJournalOptions{})
 	a, _, _ := runtimeJournalState(t, h)

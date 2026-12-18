@@ -10,6 +10,7 @@ import (
 )
 
 func TestPendingIngestionProposalRetainsRunUntilResolution(t *testing.T) {
+	t.Parallel()
 	for _, pressure := range []string{"history-ttl", "pipeline-budget"} {
 		t.Run(pressure, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)

@@ -78,6 +78,7 @@ func runtimeStoreCapture(t *testing.T, h *agents.Collaboration, options agents.C
 }
 
 func TestCheckpointRuntimeStoreConstructionAndPostDone(t *testing.T) {
+	t.Parallel()
 	for _, agentFirst := range []bool{false, true} {
 		t.Run(map[bool]string{false: "collaboration-first", true: "agent-first"}[agentFirst], func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)

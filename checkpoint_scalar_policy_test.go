@@ -9,6 +9,7 @@ import (
 )
 
 func TestCheckpointScalarPolicyDescriptorsSurviveContentOffWithoutAuthority(t *testing.T) {
+	t.Parallel()
 	c := checkpointOwnerConfiguration{Version: 1, OwnershipRevision: 3, ParticipantPolicyRevision: 4,
 		Capacities: []checkpointOwnerCapacity{{"coordinator.repairs", 0}, {"work.pending", 32}},
 		Timeouts:   []checkpointOwnerTimeout{{"work", int64(time.Second)}},
@@ -43,6 +44,7 @@ func TestCheckpointScalarPolicyDescriptorsSurviveContentOffWithoutAuthority(t *t
 }
 
 func TestCheckpointScalarPolicyConfigurationIsClosedAndBounded(t *testing.T) {
+	t.Parallel()
 	for _, c := range []checkpointOwnerConfiguration{
 		{}, {Version: 2}, {Version: 1, Capacities: make([]checkpointOwnerCapacity, 129)},
 		{Version: 1, Timeouts: make([]checkpointOwnerTimeout, 33)}, {Version: 1, Requirements: make([]checkpointSemanticRequirement, 17)},
@@ -76,6 +78,7 @@ func TestCheckpointScalarPolicyConfigurationIsClosedAndBounded(t *testing.T) {
 }
 
 func TestCheckpointScalarPolicyRequirementsNormalizeIndependentCopies(t *testing.T) {
+	t.Parallel()
 	input := []CheckpointPolicyRequirement{{Kind: "status_policy", HostID: "host.status", Version: "2"}, {Kind: "grant_validator", HostID: "host.grants", Version: "1"}}
 	out, err := checkpointNormalizeRequirements(input)
 	if err != nil || len(out) != 2 || out[0].Kind != "grant_validator" || input[0].Kind != "status_policy" {

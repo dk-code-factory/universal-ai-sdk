@@ -29,7 +29,7 @@ Run from the repository root with supported Go and Linux filesystem storage:
 
 ```sh
 go test -count=1 ./...
-GORACE=atexit_sleep_ms=0 go test -race -count=1 -p 1 -skip '^TestCheckpointCapacityDefaultActual500$' ./...
+GORACE=atexit_sleep_ms=0 go test -race -count=1 -skip '^TestCheckpointCapacityDefaultActual500$' ./...
 go vet ./...
 ./scripts/check-downstream.sh
 ./scripts/check-data-downstream.sh
@@ -39,9 +39,9 @@ COLLAB_EXAMPLE_RACE=1 GORACE=atexit_sleep_ms=0 ./scripts/check-collaboration-exa
 ```
 
 The normal command includes `TestCheckpointCapacityDefaultActual500`. CI runs
-that unchanged capacity test separately before its race suite. Splitting it from
-the race command avoids multiplying a capacity stress workload by race overhead;
-the other checkpoint tests still run under the race detector. `GORACE` matches
+that unchanged capacity test in a separate job alongside its race suite.
+Splitting it from the race command avoids multiplying a capacity stress workload
+by race overhead; the other checkpoint tests still run under the race detector. `GORACE` matches
 CI and removes the race runtime's process-exit sleep from native subprocess
 fixtures; race detection remains enabled. Offline examples
 use finite process/context deadlines and cooperative fake backends. No
@@ -60,7 +60,7 @@ journal validation and explicit storage. Explicit recovery remains tracked in #4
 | Check on the merged tree | Result |
 | --- | --- |
 | Full normal suite, including actual-500 | Passed; root 82.334s, collab 9.360s, data 14.093s |
-| Full race suite with the command above | Passed; root 148.682s, collab 36.909s, data 33.418s |
+| Full race suite (packages serialized in this historical run) | Passed; root 148.682s, collab 36.909s, data 33.418s |
 | Vet | Passed |
 | Both downstream compilation scripts | Passed |
 | Data example checker | Passed, six actual mains |

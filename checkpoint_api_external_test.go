@@ -48,6 +48,7 @@ func publicArtifact(t *testing.T) ([]byte, *agents.Checkpoint) {
 }
 
 func TestCheckpointPublicReadData(t *testing.T) {
+	t.Parallel()
 	data, c := publicArtifact(t)
 	h := c.Header()
 	if h.Profile != "collaboration-state-v1" || h.CheckpointID != "checkpoint-a" || h.StoreID != "store-a" || h.Generation != 1 || h.ParentGeneration != 0 || h.Records != 4 || len(c.ArtifactDigest()) != 64 || h.Position.JournalSequence != 2 {
@@ -75,6 +76,7 @@ func TestCheckpointPublicReadData(t *testing.T) {
 }
 
 func TestCheckpointPublicStoreOwnershipAndInertness(t *testing.T) {
+	t.Parallel()
 	backend := &inertCheckpointBackend{}
 	var callbacks atomic.Int32
 	team, err := agents.New(agents.Options{

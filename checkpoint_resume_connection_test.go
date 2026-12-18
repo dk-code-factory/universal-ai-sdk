@@ -7,6 +7,7 @@ import (
 )
 
 func TestCheckpointResumeConnectionHistory(t *testing.T) {
+	t.Parallel()
 	for _, generic := range []bool{false, true} {
 		for _, review := range []bool{false, true} {
 			t.Run(fmt.Sprint(generic, "/review=", review), func(t *testing.T) {

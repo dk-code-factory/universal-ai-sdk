@@ -69,6 +69,7 @@ func checkpointPipelineReject(t *testing.T, h *Collaboration, row checkpointStat
 	journalFailIf(t, checkpointValidateStateRecord(copy, s.Options.Content, checkpointReadLimits{MaxRecords: 10000}) == nil && checkpointValidateRecordGraph(copy, x) == nil, "accepted corrupt graph", copy.Profile)
 }
 func TestCheckpointPipelineDependenciesAndRevisionDomains(t *testing.T) {
+	t.Parallel()
 	f, input := pipelineFixture(t, pipelineLinearFixture(false), true, pipelinePolicy, checkpointPipelineOptions)
 	pipelineSubmit(t, f, input, "lineage")
 	first := collabReceive(t, f.sessions)
@@ -201,6 +202,7 @@ func TestCheckpointPipelineDependenciesAndRevisionDomains(t *testing.T) {
 	journalFailIf(t, branches != 2 || foreign != 1, "missing self/foreign-assignment cases", branches, foreign)
 }
 func TestCheckpointPipelinePendingRetiredClaim(t *testing.T) {
+	t.Parallel()
 	g := checkpointPipelineSingleStage()
 	entered, release := checkpointPipelineHold(&g.Stages[0].Input, false, func(PipelineTransformInput) (PipelineValue, error) { return PipelineValue{}, context.Canceled })
 	defer release()
@@ -252,6 +254,7 @@ func TestCheckpointPipelinePendingRetiredClaim(t *testing.T) {
 	checkpointPipelineDocument(t, f.h)
 }
 func TestCheckpointPipelineHeldRetiredNative(t *testing.T) {
+	t.Parallel()
 	g := checkpointPipelineSingleStage()
 	heldSessions := make(chan collaborationToolSession, 4)
 	backend := backendFunc(func(ctx context.Context, r Request, _ func(Event)) (Response, error) {
@@ -324,6 +327,7 @@ func checkpointPipelineDocument(t *testing.T, h *Collaboration) {
 }
 
 func TestCheckpointPipelineCoordinatorEpochCut(t *testing.T) {
+	t.Parallel()
 	g := pipelineLinearFixture(false)
 	g.Edges = nil
 	g.Stages[1].Dependencies = nil
@@ -366,6 +370,7 @@ func TestCheckpointPipelineCoordinatorEpochCut(t *testing.T) {
 }
 
 func TestCheckpointPipelineBoundedClaimReturn(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"capacity", "failed-owner", "category", "record"} {
 		t.Run(mode, func(t *testing.T) { checkpointPipelineBoundedClaimReturn(t, mode) })
 	}
@@ -438,6 +443,7 @@ func checkpointPipelineBoundedClaimReturn(t *testing.T, mode string) {
 }
 
 func TestCheckpointPipelineCallbackDependencies(t *testing.T) {
+	t.Parallel()
 	g := pipelineLinearFixture(false)
 	g.Stages[0].Branch = PipelineBranchPolicy{Mode: PipelineBranchSelect, MaxSelected: 1, Empty: PipelineEmptyReject, OnError: PipelineCancelWork, Select: func(context.Context, PipelineBranchInput) ([]string, error) { return []string{"data"}, nil }}
 	g.Stages[1].Join.Mode = PipelinePartial
@@ -489,6 +495,7 @@ func TestCheckpointPipelineCallbackDependencies(t *testing.T) {
 }
 
 func TestCheckpointPipelineCapacityRejectsBeforeCallback(t *testing.T) {
+	t.Parallel()
 	g := checkpointPipelineSingleStage()
 	g.Stages[0].Input.Mode = PipelineTransform
 	invoked := make(chan struct{}, 1)
@@ -520,6 +527,7 @@ func TestCheckpointPipelineCapacityRejectsBeforeCallback(t *testing.T) {
 }
 
 func TestCheckpointPipelineCancellationCertificates(t *testing.T) {
+	t.Parallel()
 	f, input := pipelineFixture(t, pipelineLinearFixture(false), true, pipelinePolicy, checkpointPipelineOptions)
 	pipelineSubmit(t, f, input, "cancel-certificates")
 	close(input)

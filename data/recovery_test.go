@@ -18,6 +18,7 @@ import (
 )
 
 func TestLateBuildNeverMovesDesiredHeadBackward(t *testing.T) {
+	t.Parallel()
 	file := filepath.Join(t.TempDir(), "rules")
 	_ = os.WriteFile(file, []byte("old"), 0600)
 	entered := make(chan struct{})
@@ -72,6 +73,7 @@ func TestLateBuildNeverMovesDesiredHeadBackward(t *testing.T) {
 	}
 }
 func TestFencedReviewCannotPublishOrReplay(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	entered := make(chan struct{})
@@ -120,6 +122,7 @@ func TestFencedReviewCannotPublishOrReplay(t *testing.T) {
 	}
 }
 func TestRecoveryMarksExpiredWorkersInterrupted(t *testing.T) {
+	t.Parallel()
 	c, i := fixture(t, nil)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -157,6 +160,7 @@ func TestRecoveryMarksExpiredWorkersInterrupted(t *testing.T) {
 	}
 }
 func TestFileStoreLostReceiptAndImmutableObjects(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS != "linux" {
 		t.Skip("Linux local file store")
 	}
@@ -207,6 +211,7 @@ func TestFileStoreLostReceiptAndImmutableObjects(t *testing.T) {
 	}
 }
 func TestTransactionLimitCountsNewObjects(t *testing.T) {
+	t.Parallel()
 	store, e := NewMemoryStore(StoreOptions{MaxTransactionBytes: 12 << 10})
 	if e != nil {
 		t.Fatal(e)
@@ -228,6 +233,7 @@ func TestTransactionLimitCountsNewObjects(t *testing.T) {
 	}
 }
 func TestConditionsSeeCapturedManifestAndEvidenceMode(t *testing.T) {
+	t.Parallel()
 	file := filepath.Join(t.TempDir(), "rules")
 	_ = os.WriteFile(file, []byte("evidence"), 0600)
 	var observed atomic.Bool
@@ -271,6 +277,7 @@ func TestConditionsSeeCapturedManifestAndEvidenceMode(t *testing.T) {
 }
 
 func TestPaginationCanContinueBeyondCursorPinCount(t *testing.T) {
+	t.Parallel()
 	_, i := fixture(t, func(spec *PipelineSpec[string, testValue]) { spec.Limits.MaxCursorPins = 1 })
 	changes := []Change[testValue]{}
 	for n := 0; n < 25; n++ {
@@ -304,6 +311,7 @@ func TestPaginationCanContinueBeyondCursorPinCount(t *testing.T) {
 	}
 }
 func TestResolverReplacementAndRetainedReceipts(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_, i := fixture(t, func(spec *PipelineSpec[string, testValue]) {
@@ -333,6 +341,7 @@ func TestResolverReplacementAndRetainedReceipts(t *testing.T) {
 	}
 }
 func TestManagedRepairsAndFreshConversationAccounting(t *testing.T) {
+	t.Parallel()
 	file := filepath.Join(t.TempDir(), "rules")
 	_ = os.WriteFile(file, []byte("rule"), 0600)
 	store, _ := NewMemoryStore(StoreOptions{})
@@ -387,6 +396,7 @@ func TestManagedRepairsAndFreshConversationAccounting(t *testing.T) {
 }
 
 func TestUncertainCommitReconcilesPublishedRoot(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS != "linux" {
 		t.Skip("Linux local file store")
 	}
@@ -431,6 +441,7 @@ func TestUncertainCommitReconcilesPublishedRoot(t *testing.T) {
 	}
 }
 func TestFileStoreProcessCrashLeavesWholeGeneration(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS != "linux" {
 		t.Skip("Linux local file store")
 	}
@@ -498,6 +509,7 @@ func TestFileStoreProcessCrashLeavesWholeGeneration(t *testing.T) {
 	}
 }
 func TestMaintenanceProtectsCacheAndAgeCollection(t *testing.T) {
+	t.Parallel()
 	c, i := fixture(t, func(spec *PipelineSpec[string, testValue]) {
 		spec.Mode = Cache
 		policy := defaultRetention()
@@ -534,6 +546,7 @@ func TestMaintenanceProtectsCacheAndAgeCollection(t *testing.T) {
 }
 
 func TestFileStoreBuildDedupProcesses(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS != "linux" {
 		t.Skip("Linux local file store")
 	}
@@ -615,6 +628,7 @@ func TestFileStoreBuildDedupProcesses(t *testing.T) {
 }
 
 func TestFencedRunCannotPublishThroughReviewWorker(t *testing.T) {
+	t.Parallel()
 	file := filepath.Join(t.TempDir(), "source")
 	_ = os.WriteFile(file, []byte("value"), 0600)
 	entered := make(chan struct{})
@@ -670,6 +684,7 @@ func TestFencedRunCannotPublishThroughReviewWorker(t *testing.T) {
 	}
 }
 func TestDecisionReceiptsOutliveProposalHistory(t *testing.T) {
+	t.Parallel()
 	c, i := fixture(t, func(spec *PipelineSpec[string, testValue]) {
 		policy := defaultRetention()
 		policy.Snapshots.KeepLast = 0

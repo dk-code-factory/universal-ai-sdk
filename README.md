@@ -252,6 +252,12 @@ go vet ./...
 go run ./cmd/bindings -report compatibility-report.json
 ```
 
+Top-level tests run in parallel, with Go's default limits for concurrent tests
+and packages. Tests that measure process-wide allocation or goroutine counts
+run in isolated subprocesses. Subtests that share a fixture retain their ordering.
+CI runs the 500-work checkpoint capacity test in a separate job alongside the
+race suite, on both supported Go versions.
+
 The [collaboration guide](docs/collaboration.md) explains channel ownership,
 host work completion and borrowed-agent lifetime. The [offline collaboration
 recipes](examples/collaboration/README.md) show Rooms, Connections and Pipelines

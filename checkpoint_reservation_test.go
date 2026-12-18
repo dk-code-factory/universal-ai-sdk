@@ -98,6 +98,7 @@ func reservationGates(f *reservationFixture) []bool {
 	return out
 }
 func TestCheckpointReservationCompletePublicCandidatesAndNoAuthority(t *testing.T) {
+	t.Parallel()
 	for _, generic := range []bool{false, true} {
 		t.Run(map[bool]string{false: "tools", true: "bridge"}[generic], func(t *testing.T) {
 			f := newReservationFixture(t, generic, true)
@@ -211,6 +212,7 @@ func TestCheckpointReservationCompletePublicCandidatesAndNoAuthority(t *testing.
 	}
 }
 func TestCheckpointReservationRejectsCompleteSetAtomically(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"missing", "extra", "duplicate", "duplicate-id", "wrong-old", "wrong-handle", "wrong-catalog", "wrong-alias", "closed", "lost", "busy", "busy-turn", "leased", "nil", "receipt", "callbacks", "bound", "timeout", "catalog-version", "supervisor-schema", "original-binding"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newReservationFixture(t, true, mode == "supervisor-schema")
@@ -308,6 +310,7 @@ func TestCheckpointReservationRejectsCompleteSetAtomically(t *testing.T) {
 	}
 }
 func TestCheckpointReservationActualReturnAndStaleReadset(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"reject", "cancel", "timeout", "core-close", "candidate-close", "policy", "resource", "grant", "bind"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newReservationFixture(t, true, false)
@@ -406,6 +409,7 @@ func TestCheckpointReservationActualReturnAndStaleReadset(t *testing.T) {
 	}
 }
 func TestCheckpointReservationSourceRolesAndHistoricalReadCompatibility(t *testing.T) {
+	t.Parallel()
 	old := preparationSource(t, documentFixture(t, 3))
 	var p CheckpointPreparation
 	h, receipt, err := p.Prepare(context.Background(), preparationRequest(t, old))
@@ -454,6 +458,7 @@ func TestCheckpointReservationSourceRolesAndHistoricalReadCompatibility(t *testi
 	}
 }
 func TestCheckpointRoleHistoryRequiresOriginalLeaseEvidence(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name                   string
 		retire, current, valid bool

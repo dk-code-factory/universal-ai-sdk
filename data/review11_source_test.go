@@ -14,6 +14,7 @@ import (
 )
 
 func TestGitWatchRefreshesLooseSelectedRefsWithoutPolling(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS != "linux" {
 		t.Skip("native Linux watcher regression")
 	}
@@ -95,6 +96,7 @@ func TestGitWatchRefreshesLooseSelectedRefsWithoutPolling(t *testing.T) {
 }
 
 func TestPipelineMaintenanceObservesSelectedUpstreamHead(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	var a atomic.Value

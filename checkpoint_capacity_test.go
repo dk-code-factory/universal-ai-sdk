@@ -60,6 +60,7 @@ func TestCheckpointCapacityDefaultActual500(t *testing.T) {
 }
 
 func TestCheckpointCapacityPhysicalBoundPrecedesNativeAcceptance(t *testing.T) {
+	t.Parallel()
 	entered, finish, backend := ownerBlockedBackend(nil)
 	defer finish()
 	f := newExecutionLimitFixture(t, backend, nil, false, &CheckpointJournalOptions{})
@@ -89,6 +90,7 @@ func TestCheckpointCapacityPhysicalBoundPrecedesNativeAcceptance(t *testing.T) {
 }
 
 func TestCheckpointCapacityCountAcceptanceUsesOriginalCredit(t *testing.T) {
+	t.Parallel()
 	entered, finish, backend := ownerBlockedBackend(nil)
 	defer finish()
 	f := newExecutionLimitFixture(t, backend, nil, false, &CheckpointJournalOptions{})
@@ -139,6 +141,7 @@ func TestCheckpointCapacityCountAcceptanceUsesOriginalCredit(t *testing.T) {
 }
 
 func TestCheckpointCapacityLaterAdmissionsKeepEarlierReceipt(t *testing.T) {
+	t.Parallel()
 	otherBridge := mustBridge(t, CollaborationPeerOperation(), CollaborationCoordinatorOperation(), CollaborationWorkOperation())
 	entered, returned := make(chan struct{}, 1), make(chan struct{})
 	var once sync.Once
@@ -181,6 +184,7 @@ func TestCheckpointCapacityLaterAdmissionsKeepEarlierReceipt(t *testing.T) {
 }
 
 func TestCheckpointCapacityEveryBoundPreservesAcceptedCompletion(t *testing.T) {
+	t.Parallel()
 	for _, bound := range []string{"entries", "bytes", "history", "reservations", "record_history", "validation"} {
 		t.Run(bound, func(t *testing.T) {
 			entered, finish, backend := ownerBlockedBackend(nil)
@@ -256,6 +260,7 @@ func TestCheckpointCapacityEveryBoundPreservesAcceptedCompletion(t *testing.T) {
 }
 
 func TestCheckpointCapacityRecordBytesRejectsThenRecovers(t *testing.T) {
+	t.Parallel()
 	input := make(chan Work, 1)
 	h, _, _ := ownerJournalFixture(t, CollaborationOptions{Work: input}, &CheckpointJournalOptions{MaxRecordBytes: 8192, Content: CheckpointJournalContent{Policy: CheckpointContentPolicy{Categories: []string{"work_messages"}}}}, backendFunc(func(context.Context, Request, func(Event)) (Response, error) {
 		return Response{Accounting: testAccounting()}, nil

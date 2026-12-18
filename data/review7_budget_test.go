@@ -11,6 +11,7 @@ import (
 )
 
 func TestRefreshRequestReceiptsConsumePipelineBudget(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	var ingests atomic.Int32
@@ -69,6 +70,7 @@ func TestRefreshRequestReceiptsConsumePipelineBudget(t *testing.T) {
 }
 
 func TestResolverReplacementAdmissionRespectsPipelineBudget(t *testing.T) {
+	t.Parallel()
 	for _, size := range []int{8, 64 << 10} {
 		name := "small"
 		if size > 32<<10 {
@@ -176,6 +178,7 @@ func TestResolverReplacementAdmissionRespectsPipelineBudget(t *testing.T) {
 }
 
 func TestInstanceAdmissionRejectsOversizedDurableMetadata(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []StorageMode{Durable, Cache, Ephemeral} {
 		for _, refresh := range []bool{false, true} {
 			name := string(mode) + "/acquire"
@@ -232,6 +235,7 @@ func TestInstanceAdmissionRejectsOversizedDurableMetadata(t *testing.T) {
 }
 
 func TestTinyCacheBudgetCannotReturnCollectedAdmissionHead(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []StorageMode{Cache, Ephemeral} {
 		t.Run(string(mode), func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

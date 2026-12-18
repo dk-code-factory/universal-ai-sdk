@@ -153,6 +153,7 @@ func checkpointStoreWait[T any](t *testing.T, ch <-chan T) T {
 }
 
 func TestCheckpointStoreCommitCASAndImmutableReceipts(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s, f, c := checkpointStoreFixture(t, checkpointStoreLimits{})
 	f.partial = 37
@@ -194,6 +195,7 @@ func TestCheckpointStoreCommitCASAndImmutableReceipts(t *testing.T) {
 }
 
 func TestCheckpointStorePrepublicationFailuresPreserveConfirmed(t *testing.T) {
+	t.Parallel()
 	for _, phase := range []string{"read", "create", "write", "file-sync", "file-close", "verify"} {
 		t.Run(phase, func(t *testing.T) {
 			s, f, c := checkpointStoreFixture(t, checkpointStoreLimits{})
@@ -226,6 +228,7 @@ func TestCheckpointStorePrepublicationFailuresPreserveConfirmed(t *testing.T) {
 }
 
 func TestCheckpointStoreUncertainPublicationExactConfirmation(t *testing.T) {
+	t.Parallel()
 	for _, phase := range []string{"rename", "directory-sync", "published-cancel", "readback"} {
 		t.Run(phase, func(t *testing.T) {
 			s, f, c := checkpointStoreFixture(t, checkpointStoreLimits{})
@@ -279,6 +282,7 @@ func TestCheckpointStoreUncertainPublicationExactConfirmation(t *testing.T) {
 }
 
 func TestCheckpointStoreRenameFailureCannotConfirmOldBytes(t *testing.T) {
+	t.Parallel()
 	for _, state := range []string{"absent", "old-visible"} {
 		t.Run(state, func(t *testing.T) {
 			s, f, c := checkpointStoreFixture(t, checkpointStoreLimits{})
@@ -319,6 +323,7 @@ func TestCheckpointStoreRenameFailureCannotConfirmOldBytes(t *testing.T) {
 }
 
 func TestCheckpointStoreConfirmationFailuresRemainPending(t *testing.T) {
+	t.Parallel()
 	for _, phase := range []string{"read", "target-sync", "directory-sync", "readback", "replace-inode"} {
 		t.Run(phase, func(t *testing.T) {
 			s, f, c := checkpointStoreFixture(t, checkpointStoreLimits{})
@@ -354,6 +359,7 @@ func TestCheckpointStoreConfirmationFailuresRemainPending(t *testing.T) {
 }
 
 func TestCheckpointStoreReopenIsUnconfirmedAndStrict(t *testing.T) {
+	t.Parallel()
 	c := checkpointTestCandidate(t)
 	ctx := context.Background()
 	for _, corrupt := range []bool{false, true} {
@@ -382,6 +388,7 @@ func TestCheckpointStoreReopenIsUnconfirmedAndStrict(t *testing.T) {
 }
 
 func TestCheckpointStoreBoundsAndCancellation(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	s, f, c := checkpointStoreFixture(t, checkpointStoreLimits{MaxOperations: 2, MaxTotalBytes: 1})
 	if _, err := s.commit(ctx, c); !errors.Is(err, errCheckpointLimit) || len(f.events) != 1 {
@@ -419,6 +426,7 @@ func TestCheckpointStoreBoundsAndCancellation(t *testing.T) {
 }
 
 func TestCheckpointStoreCloseJoinsPhysicalOwnerAndRejectsBusy(t *testing.T) {
+	t.Parallel()
 	s, f, c := checkpointStoreFixture(t, checkpointStoreLimits{})
 	entered, release := make(chan struct{}), make(chan struct{})
 	defer func() {

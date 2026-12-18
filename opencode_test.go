@@ -538,6 +538,7 @@ func TestOpenCodeCostGapAndNegotiation(t *testing.T) {
 // Explicit opt-in: this test sends model work using already-provisioned native
 // credentials. Installation and login are always separate caller operations.
 func TestOpenCodeLiveSmoke(t *testing.T) {
+	t.Parallel()
 	if os.Getenv("UNIVERSAL_OPENCODE_LIVE") != "1" {
 		t.Skip("set UNIVERSAL_OPENCODE_LIVE=1 and UNIVERSAL_OPENCODE_RUNTIME to run pinned live smoke")
 	}
