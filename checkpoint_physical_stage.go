@@ -163,6 +163,15 @@ func checkpointPhysicalOwners(d checkpointStateDocument, limits checkpointReadLi
 	for _, r := range d.Records {
 		id := "historical-" + checkpointDigest([]byte(sourceDigest+"\x00"+r.Kind+"\x00"+r.ID))
 		switch {
+		case r.Physical != nil && r.Physical.WorkID == "" && r.Physical.Participant == "":
+			v := r.Physical
+			row := WorkExecutionFence{ID: id, AgentID: v.AgentID, Revision: 1, PhysicalSettled: v.Settled}
+			if v.TaskID != "" {
+				row.TaskIDs = []string{v.TaskID}
+			}
+			if !add(r, row, &ownershipHistorical{}) {
+				return limit()
+			}
 		case r.Fence != nil:
 			v := r.Fence
 			row := WorkExecutionFence{ID: r.ID, WorkID: v.WorkID, AssignmentID: v.AssignmentID, Participant: v.Participant, AgentID: v.AgentID, Epoch: v.Epoch, Revision: v.OwnerRevision, TaskIDs: v.TaskIDs, EffectIDs: v.EffectIDs, PhysicalSettled: v.PhysicalSettled, Reconciled: v.Reconciled, Outcome: v.Outcome}
@@ -209,6 +218,9 @@ func checkpointPhysicalOwners(d checkpointStateDocument, limits checkpointReadLi
 	attach := func(fact checkpointHistoricalFact, work, assignment, participant, agent, task string, epoch uint64) bool {
 		seen := map[*ownershipFence]bool{}
 		groups := [][]*ownershipFence{byWork[work], byAssignment[checkpointPhysicalKey{work, assignment, epoch}], byMember[checkpointMemberKey{participant, agent}]}
+		if owner := bySource[[2]string{fact.Source.Kind, fact.Source.ID}]; owner != nil {
+			groups = append(groups, []*ownershipFence{owner})
+		}
 		if assignment == "" && task != "" {
 			groups = append(groups, byTask[checkpointPhysicalTaskKey{work, agent, task}])
 		}

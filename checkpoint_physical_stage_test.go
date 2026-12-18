@@ -259,6 +259,33 @@ func TestCheckpointPhysicalExactEpochAndPostCutUnknown(t *testing.T) {
 	}
 }
 
+func TestCheckpointPhysicalUnattributedObligation(t *testing.T) {
+	for _, settled := range []bool{false, true} {
+		t.Run(map[bool]string{false: "unsettled", true: "settled"}[settled], func(t *testing.T) {
+			d := documentFixture(t, 2)
+			row := checkpointFixture("physical")
+			row.ID = "unattributed-original"
+			if settled {
+				row.Physical.Phase, row.Physical.Settled, row.Physical.Accounting = "settled", true, "observed"
+			}
+			historyAppend(t, &d, row)
+			plan, o := physicalStage(t, d)
+			if len(o.fences) != 1 {
+				t.Fatal("reader-valid physical obligation disappeared", len(o.fences))
+			}
+			f := physicalFence(t, o, "physical", row.ID)
+			if f.historical.Source.Version != 1 || f.historical.Work != nil || f.row.WorkID != "" || f.row.AgentID != "" || f.historicalSettled() != settled || len(f.historical.Facts) != 1 {
+				t.Fatal("unattributed physical owner changed", f.historical)
+			}
+			fact := f.historical.Facts[0]
+			if fact.Row == nil || !reflect.DeepEqual(fact.Row.Physical, row.Physical) || fact.EffectDisposition != "unknown" || f.row.Reconciled {
+				t.Fatal("unattributed evidence or uncertainty changed", fact)
+			}
+			physicalInertClose(t, plan)
+		})
+	}
+}
+
 func TestCheckpointPhysicalActualRetiredEffect(t *testing.T) {
 	entered, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
