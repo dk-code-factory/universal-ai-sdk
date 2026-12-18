@@ -94,6 +94,7 @@ type workLivenessPing struct {
 	acceptance atomic.Uint32 // 0 pending, 1 dispatch claimed, 2 invalid
 }
 type workLivenessEscalation struct {
+	checkpointPhysical *checkpointHandlerObserver
 	checkpoint         string
 	record             *workLivenessRecord
 	index              int
@@ -592,11 +593,12 @@ func (l *collaborationLiveness) escalateLocked(r *workLivenessRecord, now time.T
 		r.row.Escalations[e.index].State = "running"
 		l.workers++
 		l.handlers[e] = struct{}{}
-		if !l.checkpointHandlerLocked(e, false) {
+		if !l.checkpointHandlerLocked(e, false) || !l.checkpointHandlerAdmitLocked(e) {
 			e.cancel()
 			e.returned = true
 			delete(l.handlers, e)
 			l.workers--
+			l.checkpointHandlerObserveLocked(e, "returned", false, ErrCheckpointLimit)
 			l.checkpointHandlerLocked(e, true)
 			return
 		}
@@ -616,12 +618,18 @@ func (l *collaborationLiveness) finishEscalationLocked(e *workLivenessEscalation
 	row := &e.record.row.Escalations[e.index]
 	row.Err = err
 	row.State = state
+	if !e.returned {
+		l.checkpointHandlerObserveLocked(e, "disposition", false, err)
+	}
 	l.publishEscalationLocked(*row)
 }
 func (l *collaborationLiveness) runHandler(e *workLivenessEscalation, input WorkEscalation) {
 	// Waiting for this lock ensures admission committed before host code runs.
 	l.owner.mu.Lock()
 	valid := l.escalationCurrentLocked(e)
+	if valid {
+		valid = l.checkpointHandlerObserveLocked(e, "invoked", true, nil)
+	}
 	l.owner.mu.Unlock()
 	var err error
 	if valid {
@@ -629,6 +637,7 @@ func (l *collaborationLiveness) runHandler(e *workLivenessEscalation, input Work
 	} else {
 		err = ErrWorkStatusStale
 	}
+	returnedErr := err
 	e.cancel()
 	l.owner.mu.Lock()
 	defer l.owner.mu.Unlock()
@@ -636,7 +645,6 @@ func (l *collaborationLiveness) runHandler(e *workLivenessEscalation, input Work
 	e.returned = true
 	delete(l.handlers, e)
 	l.workers--
-	l.checkpointHandlerLocked(e, true)
 	if !e.timedOut {
 		state := "handled"
 		if !ok || !l.escalationCurrentLocked(e) {
@@ -650,6 +658,8 @@ func (l *collaborationLiveness) runHandler(e *workLivenessEscalation, input Work
 		}
 		l.finishEscalationLocked(e, err, state)
 	}
+	l.checkpointHandlerObserveLocked(e, "returned", valid, returnedErr)
+	l.checkpointHandlerLocked(e, true)
 	l.owner.signal()
 }
 func (l *collaborationLiveness) workWorkersLocked(w *collaborationWork) int {

@@ -304,6 +304,9 @@ func (j *checkpointJournal) stage(id string, record checkpointJournalRecord) (*c
 		return nil, err
 	}
 	record = copy
+	if (reservation.Kind == "liveness_handler") != (record.Kind == "liveness_handler") {
+		return nil, checkpointFailure(errCheckpointInvalid, "handler_reservation", nil)
+	}
 	if !checkpointOptionalLabel(record.CapabilityDecisionID) || !checkpointRecordLabel(record.ID) || !checkpointRecordLabel(record.TransactionID) || !checkpointRecordLabel(record.Owner) || !checkpointRecordLabel(record.Kind) || !checkpointOptionalLabel(record.RequestID) || !checkpointOptionalLabel(record.RootID) || !checkpointOptionalLabel(record.ParentID) || !record.Error.valid() || !checkpointOneOf(record.Disposition, "applied", "rejected", "stale", "conflict", "observed") || record.Mutation == "audit" && len(record.Changes) != 0 {
 		return nil, checkpointFailure(errCheckpointInvalid, "journal_record", nil)
 	}

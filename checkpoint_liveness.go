@@ -373,7 +373,13 @@ func checkpointStampBefore(a, b checkpointTimestamp) bool {
 	return a.Seconds < b.Seconds || a.Seconds == b.Seconds && a.Nanoseconds < b.Nanoseconds
 }
 func checkpointLivenessHistory(r checkpointJournalRecord, previous []checkpointJournalRecord) error {
+	if r.Kind == "liveness_handler" && (len(r.Changes) != 1 || r.Changes[0].After == nil || r.Changes[0].After.Physical == nil || r.Changes[0].After.Physical.Handler == nil) {
+		return checkpointFailure(errCheckpointInvalid, "handler_payload", nil)
+	}
 	for _, c := range r.Changes {
+		if err := checkpointHandlerHistory(r, c, previous); err != nil {
+			return err
+		}
 		if c.After == nil || c.After.Timer == nil || c.After.Timer.OriginalEpoch == 0 {
 			continue
 		}
