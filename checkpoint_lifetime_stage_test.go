@@ -366,34 +366,51 @@ func TestCheckpointLifetimeStageOverflowAndFeatureContract(t *testing.T) {
 }
 
 func TestCheckpointLifetimeStageRoomElapsedAndOrder(t *testing.T) {
-	clock := manualClockForTest(t, manualClockTestTime)
-	input := make(chan AssignedWork, 2)
-	opts := collaborationOptions{Journal: &CheckpointJournalOptions{}, CollaborationOptions: CollaborationOptions{AssignedWork: &AssignedWorkOptions{Work: input, StatusPolicy: rejectWorkPolicy}, Coordinator: &CoordinatorOptions{Decisions: make(chan CoordinatorDecision)}, Peers: &PeerOptions{}, Participants: &ParticipantOptions{}, Limits: &CollaborationLimits{Clock: clock}, Room: &CollaborationRoomOptions{Required: []RoomParticipantRequirement{{Participant: "a"}, {Participant: "b"}}, MaxAdmittedWork: 2, MaxElapsed: 4 * time.Second}}}
-	f := newPipelineAssignedFixture(t, false, 2, opts, nil)
-	input <- roomOne("one")
-	admission := collabReceive(t, f.h.AssignedAdmissions())
-	journalFailIf(t, !admission.Admitted, admission, f.h.Snapshot().Room)
-	one := collabReceive(t, f.sessions)
-	secondWork := roomOne("two")
-	secondWork.Assignments[0].Participant = "b"
-	input <- secondWork
-	admission = collabReceive(t, f.h.AssignedAdmissions())
-	journalFailIf(t, !admission.Admitted, admission, f.h.Snapshot().Room)
-	two := collabReceive(t, f.sessions)
-	d := lifetimeCaptured(t, f.h)
-	_, v := lifetimeStaged(t, d, clock.Now().Add(3*time.Second), checkpointRecoveryBounds{Timeouts: []checkpointOwnerTimeout{{"room.elapsed", int64(2 * time.Second)}}})
-	journalFailIf(t, d.Time.RoomAccepted != 2 || len(v.Work) != 2 || v.Work[0].WorkID != "one" || v.Work[1].WorkID != "two" || v.AdmissionSequence != 2 || v.ActivationSequence != 2 || !v.Work[0].TokenHeld || !v.Work[1].TokenHeld || !lifetimeDeadline(t, v, "room", d.CollaborationID).Expired, "room lifetime/order restarted", v.Work, d.Time)
-	_, e := checkpointStageLifetime(documentJSON(t, d), checkpointReadLimits{}, d.Time.Captured, checkpointRecoveryBounds{Capacities: []checkpointOwnerCapacity{{"delivery.active", 1}}})
-	journalError(t, e, ErrCheckpointLimit)
-	copy, e := checkpointCopyData(d, 4<<20)
-	journalError(t, e, nil)
-	copy.Time.RoomAccepted = 1
-	_, e = checkpointStageLifetime(documentJSON(t, copy), checkpointReadLimits{}, d.Time.Captured, checkpointRecoveryBounds{})
-	journalError(t, e, ErrCheckpointInvalid)
-	close(one.finish)
-	close(two.finish)
-	f.control <- CollaborationControl{CancelWorkID: "one"}
-	f.control <- CollaborationControl{CancelWorkID: "two"}
-	collabReceive(t, f.h.AssignedOutcomes())
-	collabReceive(t, f.h.AssignedOutcomes())
+	for _, persistent := range []bool{false, true} {
+		t.Run(map[bool]string{false: "bounded", true: "persistent"}[persistent], func(t *testing.T) {
+			clock := manualClockForTest(t, manualClockTestTime)
+			input := make(chan AssignedWork, 2)
+			room := &CollaborationRoomOptions{Required: []RoomParticipantRequirement{{Participant: "a"}, {Participant: "b"}}, MaxAdmittedWork: 2, MaxElapsed: 4 * time.Second}
+			if persistent {
+				room.MaxAdmittedWork = 0
+				room.MaxElapsed = 0
+			}
+			opts := collaborationOptions{Journal: &CheckpointJournalOptions{}, CollaborationOptions: CollaborationOptions{AssignedWork: &AssignedWorkOptions{Work: input, StatusPolicy: rejectWorkPolicy}, Coordinator: &CoordinatorOptions{Decisions: make(chan CoordinatorDecision)}, Peers: &PeerOptions{}, Participants: &ParticipantOptions{}, Limits: &CollaborationLimits{Clock: clock}, Room: room}}
+			f := newPipelineAssignedFixture(t, false, 2, opts, nil)
+			input <- roomOne("one")
+			admission := collabReceive(t, f.h.AssignedAdmissions())
+			journalFailIf(t, !admission.Admitted, admission)
+			one := collabReceive(t, f.sessions)
+			secondWork := roomOne("two")
+			secondWork.Assignments[0].Participant = "b"
+			input <- secondWork
+			admission = collabReceive(t, f.h.AssignedAdmissions())
+			journalFailIf(t, !admission.Admitted, admission)
+			two := collabReceive(t, f.sessions)
+			d := lifetimeCaptured(t, f.h)
+			t.Run("elapsed", func(t *testing.T) {
+				_, v := lifetimeStaged(t, d, clock.Now().Add(3*time.Second), checkpointRecoveryBounds{Timeouts: []checkpointOwnerTimeout{{"room.elapsed", int64(2 * time.Second)}}})
+				cutoff := lifetimeDeadline(t, v, "room", d.CollaborationID)
+				journalFailIf(t, d.Time.RoomDeadline.Present == persistent || cutoff.Original != d.Time.RoomDeadline || !cutoff.Effective.Present || !cutoff.Expired || cutoff.RemainingNanoseconds != 0, "room elapsed reset", cutoff, d.Time)
+				journalFailIf(t, d.Time.RoomAccepted != 2 || len(v.Work) != 2 || v.Work[0].WorkID != "one" || v.Work[1].WorkID != "two" || v.AdmissionSequence != 2 || v.ActivationSequence != 2 || !v.Work[0].TokenHeld || !v.Work[1].TokenHeld, "room lifetime/order restarted", v.Work)
+			})
+			for _, kind := range []string{"room.admitted_work", "delivery.active"} {
+				t.Run(kind, func(t *testing.T) {
+					_, e := checkpointStageLifetime(documentJSON(t, d), checkpointReadLimits{}, d.Time.Captured, checkpointRecoveryBounds{Capacities: []checkpointOwnerCapacity{{kind, 1}}})
+					journalError(t, e, ErrCheckpointLimit)
+				})
+			}
+			copy, e := checkpointCopyData(d, 4<<20)
+			journalError(t, e, nil)
+			copy.Time.RoomAccepted = 1
+			_, e = checkpointStageLifetime(documentJSON(t, copy), checkpointReadLimits{}, d.Time.Captured, checkpointRecoveryBounds{})
+			journalError(t, e, ErrCheckpointInvalid)
+			close(one.finish)
+			close(two.finish)
+			f.control <- CollaborationControl{CancelWorkID: "one"}
+			f.control <- CollaborationControl{CancelWorkID: "two"}
+			collabReceive(t, f.h.AssignedOutcomes())
+			collabReceive(t, f.h.AssignedOutcomes())
+		})
+	}
 }

@@ -182,6 +182,9 @@ func checkpointStageLifetime(raw json.RawMessage, limits checkpointReadLimits, a
 					return fail(errCheckpointInvalid, "lifetime_capacity")
 				}
 				v.Configuration.Capacities[i].Value = min(a.Value, b.Value)
+				if a.Kind == "room.admitted_work" && a.Value == 0 {
+					v.Configuration.Capacities[i].Value = b.Value
+				}
 			}
 		}
 		if !found {
@@ -199,6 +202,9 @@ func checkpointStageLifetime(raw json.RawMessage, limits checkpointReadLimits, a
 					return fail(errCheckpointInvalid, "lifetime_timeout")
 				}
 				v.Configuration.Timeouts[i].Nanoseconds = min(a.Nanoseconds, b.Nanoseconds)
+				if a.Kind == "room.elapsed" && a.Nanoseconds == 0 {
+					v.Configuration.Timeouts[i].Nanoseconds = b.Nanoseconds
+				}
 			}
 		}
 		if !found {
@@ -208,7 +214,7 @@ func checkpointStageLifetime(raw json.RawMessage, limits checkpointReadLimits, a
 	}
 	// Deadline arithmetic checks duration saturation; a past cutoff remains expired.
 	deadline := func(kind, id string, original, effective checkpointTimestamp) error {
-		if !original.Present {
+		if !effective.Present {
 			return nil
 		}
 		end := checkpointStampTime(effective)
@@ -396,14 +402,14 @@ func checkpointStageLifetime(raw json.RawMessage, limits checkpointReadLimits, a
 		}
 	}
 	roomEnd := d.Time.RoomDeadline
-	if roomEnd.Present {
+	if d.Time.RoomStarted.Present {
 		if n := timeValue("room.elapsed"); n > 0 {
 			end, e := limitDeadline(checkpointStampTime(d.Time.RoomStarted), time.Duration(n))
 			if e != nil {
 				return fail(errCheckpointInvalid, "lifetime_room_deadline")
 			}
 			cut, _ := checkpointTime(end)
-			if checkpointStampBefore(cut, roomEnd) {
+			if !roomEnd.Present || checkpointStampBefore(cut, roomEnd) {
 				roomEnd = cut
 			}
 		}
