@@ -76,6 +76,46 @@ var roomCanonicalOperations = sync.OnceValue(func() map[string]CollaborationOper
 	return canonical
 })
 
+// Canonical and installed schemas are private JSON round-trip copies. Compare
+// their acyclic JSON values without reflection's cycle-tracking allocations.
+func roomSchemaEqual(a, b any) bool {
+	switch a := a.(type) {
+	case map[string]any:
+		other, ok := b.(map[string]any)
+		if !ok || (a == nil) != (other == nil) || len(a) != len(other) {
+			return false
+		}
+		for key, value := range a {
+			if otherValue, ok := other[key]; !ok || !roomSchemaEqual(value, otherValue) {
+				return false
+			}
+		}
+		return true
+	case []any:
+		other, ok := b.([]any)
+		if !ok || (a == nil) != (other == nil) || len(a) != len(other) {
+			return false
+		}
+		for i, value := range a {
+			if !roomSchemaEqual(value, other[i]) {
+				return false
+			}
+		}
+		return true
+	case string:
+		other, ok := b.(string)
+		return ok && a == other
+	case float64:
+		other, ok := b.(float64)
+		return ok && a == other
+	case bool:
+		other, ok := b.(bool)
+		return ok && a == other
+	default:
+		return reflect.DeepEqual(a, b)
+	}
+}
+
 func normalizeRoomOptions(o *CollaborationOptions) error {
 	if o.Room == nil {
 		return nil
@@ -333,7 +373,7 @@ func (h *Collaboration) roomReadinessLocked(input *AssignedWork) (func(), []Room
 		for _, name := range ops {
 			op, ok := state.catalog.operations[name]
 			expected := canonical[name]
-			if !ok || !op.definition.protocolOwned() || reflect.ValueOf(op.definition.Execute).Pointer() != reflect.ValueOf(expected.Execute).Pointer() || !reflect.DeepEqual(op.definition.InputSchema, expected.InputSchema) || !state.grants[name] {
+			if !ok || !op.definition.protocolOwned() || reflect.ValueOf(op.definition.Execute).Pointer() != reflect.ValueOf(expected.Execute).Pointer() || !roomSchemaEqual(op.definition.InputSchema, expected.InputSchema) || !state.grants[name] {
 				add(alias, name, "not_authorized")
 			}
 		}
