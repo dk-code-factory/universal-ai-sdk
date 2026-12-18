@@ -12,23 +12,25 @@ import (
 // They deliberately do not manufacture the work/membership state owned by the
 // other producers. Complete capture must bind these identities to that graph.
 type checkpointNativeRecord struct {
-	PipelineClaim       *checkpointReference     `json:"pipelineClaim,omitempty"`
-	SupervisorRequestID string                   `json:"supervisorRequestId,omitempty"`
-	SupervisorAttempt   uint64                   `json:"supervisorAttempt,omitempty"`
-	DeliveryID          string                   `json:"deliveryId,omitempty"`
-	Supervisor          *checkpointRecipient     `json:"supervisor,omitempty"`
-	InitialAssignment   bool                     `json:"initialAssignment,omitempty"`
-	Outcome             *checkpointOutcomeRecord `json:"outcome,omitempty"`
-	Incomplete          bool                     `json:"incomplete,omitempty"`
-	LedgerRecorded      bool                     `json:"ledgerRecorded,omitempty"`
-	IntentID            string                   `json:"intentId"`
-	Phase               string                   `json:"phase"`
-	Physical            checkpointPhysicalRecord `json:"physical"`
-	Money               *checkpointMoneyRecord   `json:"money,omitempty"`
+	Liveness            *checkpointLivenessNative `json:"liveness,omitempty"`
+	PipelineClaim       *checkpointReference      `json:"pipelineClaim,omitempty"`
+	SupervisorRequestID string                    `json:"supervisorRequestId,omitempty"`
+	SupervisorAttempt   uint64                    `json:"supervisorAttempt,omitempty"`
+	DeliveryID          string                    `json:"deliveryId,omitempty"`
+	Supervisor          *checkpointRecipient      `json:"supervisor,omitempty"`
+	InitialAssignment   bool                      `json:"initialAssignment,omitempty"`
+	Outcome             *checkpointOutcomeRecord  `json:"outcome,omitempty"`
+	Incomplete          bool                      `json:"incomplete,omitempty"`
+	LedgerRecorded      bool                      `json:"ledgerRecorded,omitempty"`
+	IntentID            string                    `json:"intentId"`
+	Phase               string                    `json:"phase"`
+	Physical            checkpointPhysicalRecord  `json:"physical"`
+	Money               *checkpointMoneyRecord    `json:"money,omitempty"`
 }
 
 type checkpointNativeKey struct{}
 type checkpointNativeObserver struct {
+	liveness            *checkpointLivenessNative
 	pipelineClaim       *checkpointReference
 	supervisorRequestID string
 	supervisorAttempt   uint64
@@ -97,7 +99,7 @@ func checkpointValidateNative(r checkpointJournalRecord, previous []checkpointJo
 		return nil
 	}
 	fail := func() error { return checkpointFailure(errCheckpointInvalid, "native_history", nil) }
-	if !checkpointPipelineNative(v, previous) || !checkpointDeliveryNative(v, previous) || !checkpointSupervisorNative(v, previous) {
+	if strings.HasPrefix(v.IntentID, "ping-") != (v.Liveness != nil) || !checkpointValidateLivenessNative(v, previous) || !checkpointPipelineNative(v, previous) || !checkpointDeliveryNative(v, previous) || !checkpointSupervisorNative(v, previous) {
 		return fail()
 	}
 	if !checkpointRecordLabel(v.IntentID) || r.Owner != "controller" || r.Kind != "native" || r.Mutation != "physical" || r.Disposition != "observed" || r.Terminal != (v.Phase == "waited") || len(r.Changes) != 0 || len(r.References) != 0 || r.RequestID != "" || r.RootID != "" || r.ParentID != "" || r.Attempt != 0 || v.Phase != "waited" && r.Error != (checkpointSafeError{Category: "none"}) {
@@ -139,7 +141,7 @@ func checkpointValidateNative(r checkpointJournalRecord, previous []checkpointJo
 	before := checkpointPhysicalRecord{WorkID: p.WorkID, AssignmentID: p.AssignmentID, Epoch: p.Epoch, Participant: p.Participant, AgentID: p.AgentID, Owner: "controller", Kind: "native", Phase: "reserved", Acceptance: "not_accepted", Effects: "not_started", Accounting: "not_applicable", Error: checkpointSafeError{Category: "none"}}
 	allowed := v.Phase == "intent"
 	if prior != nil {
-		if !checkpointPipelineSameClaim(prior.PipelineClaim, v.PipelineClaim) || prior.InitialAssignment != v.InitialAssignment || !reflect.DeepEqual(prior.Supervisor, v.Supervisor) || prior.SupervisorRequestID != v.SupervisorRequestID || prior.SupervisorAttempt != v.SupervisorAttempt {
+		if !reflect.DeepEqual(prior.Liveness, v.Liveness) || !checkpointPipelineSameClaim(prior.PipelineClaim, v.PipelineClaim) || prior.InitialAssignment != v.InitialAssignment || !reflect.DeepEqual(prior.Supervisor, v.Supervisor) || prior.SupervisorRequestID != v.SupervisorRequestID || prior.SupervisorAttempt != v.SupervisorAttempt {
 			return fail()
 		}
 		before = prior.Physical
@@ -247,6 +249,10 @@ func (h *Collaboration) checkpointNativeIntentLocked(r *collaborationIntentReque
 		ref := h.checkpointPipelineRef(transform.row.ID)
 		pipelineClaim = &ref
 	}
+	liveness := h.checkpointLivenessNativeRef(r.intent.ping)
+	if r.intent.ping != nil && liveness == nil {
+		return checkpointFailure(errCheckpointInvalid, "liveness_native_claim", nil)
+	}
 	j := h.journal
 	var b *checkpointJournalBatch
 	if r.intent.kind == "assignment" {
@@ -277,7 +283,7 @@ func (h *Collaboration) checkpointNativeIntentLocked(r *collaborationIntentReque
 	if s := h.supervisor; s != nil && s.lease == r.intent.lease && checkpointOneOf(r.intent.kind, "supervisor", "schema_repair") {
 		supervisor = &checkpointRecipient{s.alias, s.lease.agent.c.id, s.roleID, s.lease.revision}
 	}
-	observer := &checkpointNativeObserver{pipelineClaim: pipelineClaim, deliveryID: r.intent.deliveryID, content: j.snapshot.Options.Content, supervisor: supervisor, initialAssignment: r.intent.kind == "assignment", journal: j, reservation: reservation, id: newID(), physical: p, collaboration: h, correlation: r.intent.correlation, agentID: r.intent.lease.agent.c.id}
+	observer := &checkpointNativeObserver{liveness: liveness, pipelineClaim: pipelineClaim, deliveryID: r.intent.deliveryID, content: j.snapshot.Options.Content, supervisor: supervisor, initialAssignment: r.intent.kind == "assignment", journal: j, reservation: reservation, id: newID(), physical: p, collaboration: h, correlation: r.intent.correlation, agentID: r.intent.lease.agent.c.id}
 	if observer.initialAssignment {
 		observer.assignmentReturn, err = (&Collaboration{journal: j}).checkpointReserve("assignment_return", 1, 1, 1)
 		if err != nil {
@@ -289,6 +295,10 @@ func (h *Collaboration) checkpointNativeIntentLocked(r *collaborationIntentReque
 	}
 	if s := r.intent.supervisor; s != nil && s.checkpoint != nil {
 		observer.supervisorRequestID, observer.supervisorAttempt = s.record.RequestID, uint64(s.request.Repair)
+	}
+
+	if r.intent.ping != nil {
+		observer.id = "ping-" + observer.liveness.PingID
 	}
 	if b != nil {
 		if err = observer.observe("intent", "", false, nil, nil); err != nil {
@@ -363,7 +373,7 @@ func (o *checkpointNativeObserver) prepare(phase, task string, invoked bool, mon
 	position := j.snapshot.Position
 	j.mu.Unlock()
 	id := o.id + "-" + strconv.FormatUint(o.sequence+1, 10)
-	record := checkpointJournalRecord{ID: id, TransactionID: id, Owner: "controller", Kind: "native", Mutation: "physical", Disposition: "observed", Terminal: phase == "waited", Before: position, Native: &checkpointNativeRecord{PipelineClaim: o.pipelineClaim, SupervisorRequestID: o.supervisorRequestID, SupervisorAttempt: o.supervisorAttempt, DeliveryID: o.deliveryID, Supervisor: o.supervisor, InitialAssignment: o.initialAssignment, Incomplete: poisoned, IntentID: o.id, Phase: phase, Physical: p, Money: money, LedgerRecorded: (phase == "accounted" || poisoned && phase == "waited") && o.ledgerRecorded}, Error: checkpointSafeError{Category: "none"}}
+	record := checkpointJournalRecord{ID: id, TransactionID: id, Owner: "controller", Kind: "native", Mutation: "physical", Disposition: "observed", Terminal: phase == "waited", Before: position, Native: &checkpointNativeRecord{Liveness: o.liveness, PipelineClaim: o.pipelineClaim, SupervisorRequestID: o.supervisorRequestID, SupervisorAttempt: o.supervisorAttempt, DeliveryID: o.deliveryID, Supervisor: o.supervisor, InitialAssignment: o.initialAssignment, Incomplete: poisoned, IntentID: o.id, Phase: phase, Physical: p, Money: money, LedgerRecorded: (phase == "accounted" || poisoned && phase == "waited") && o.ledgerRecorded}, Error: checkpointSafeError{Category: "none"}}
 	if phase == "waited" {
 		record.Native.Outcome = o.outcomeRecord
 		record.Error = safe
@@ -436,11 +446,14 @@ func (o *checkpointNativeObserver) accounting(cost Spending, invoked bool, ledge
 	return o.observe("accounted", cost.TaskID, invoked, &money, nil)
 }
 
-func checkpointTerminalValidation(_ string, options checkpointJournalOptions) uint64 {
+func checkpointTerminalValidation(kind string, options checkpointJournalOptions) uint64 {
+	if kind == "liveness" || kind == "liveness_handler_ref" {
+		return 3*options.MaxBytes + options.MaxRecordBytes + checkpointLivenessCopyBudget(options)
+	}
 	return 3*options.MaxBytes + options.MaxRecordBytes
 }
 func checkpointLegacyTerminalValidation(kind string, options checkpointJournalOptions) uint64 {
-	if checkpointOneOf(kind, "replacement_request", "replacement_factory", "replacement_validator") || kind == "delivery" || kind == "supervisor" || kind == "status_policy" || kind == "native" || kind == "callback" || kind == "coordinator_request" || kind == "coordinator_validator" || kind == "wrapped_effect" || kind == "ownership_fence" {
+	if checkpointOneOf(kind, "replacement_request", "replacement_factory", "replacement_validator", "liveness", "liveness_handler_ref") || kind == "delivery" || kind == "supervisor" || kind == "status_policy" || kind == "native" || kind == "callback" || kind == "coordinator_request" || kind == "coordinator_validator" || kind == "wrapped_effect" || kind == "ownership_fence" {
 		return 3*options.MaxBytes + options.MaxRecordBytes
 	}
 	return 2*options.MaxBytes + options.MaxRecordBytes

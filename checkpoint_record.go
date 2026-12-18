@@ -255,25 +255,31 @@ type checkpointDependencyRecord struct {
 	Condition    uint64 `json:"condition"`
 }
 type checkpointTimerRecord struct {
-	WorkID            string              `json:"workId"`
-	AssignmentID      string              `json:"assignmentId"`
-	Participant       string              `json:"participant"`
-	AgentID           string              `json:"agentId"`
-	Epoch             uint64              `json:"epoch"`
-	Generation        uint64              `json:"generation"`
-	UpdateSequence    uint64              `json:"updateSequence"`
-	PingsIssued       uint64              `json:"pingsIssued"`
-	EscalationsIssued uint64              `json:"escalationsIssued"`
-	Armed             bool                `json:"armed"`
-	Retired           bool                `json:"retired"`
-	Logical           bool                `json:"logical"`
-	Physical          bool                `json:"physical"`
-	LastUpdate        checkpointTimestamp `json:"lastUpdate"`
-	NextDeadline      checkpointTimestamp `json:"nextDeadline"`
-	Deadline          checkpointTimestamp `json:"deadline"`
-	PingIDs           []string            `json:"pingIds"`
-	EscalationIDs     []string            `json:"escalationIds"`
-	Error             checkpointSafeError `json:"error"`
+	OriginalEpoch      uint64                      `json:"originalEpoch,omitempty"`
+	LastReportID       string                      `json:"lastReportId,omitempty"`
+	AnnouncementTaskID string                      `json:"announcementTaskId,omitempty"`
+	Reason             string                      `json:"reason,omitempty"`
+	Pings              []checkpointLivenessPing    `json:"pings,omitempty"`
+	Handlers           []checkpointLivenessHandler `json:"handlers,omitempty"`
+	WorkID             string                      `json:"workId"`
+	AssignmentID       string                      `json:"assignmentId"`
+	Participant        string                      `json:"participant"`
+	AgentID            string                      `json:"agentId"`
+	Epoch              uint64                      `json:"epoch"`
+	Generation         uint64                      `json:"generation"`
+	UpdateSequence     uint64                      `json:"updateSequence"`
+	PingsIssued        uint64                      `json:"pingsIssued"`
+	EscalationsIssued  uint64                      `json:"escalationsIssued"`
+	Armed              bool                        `json:"armed"`
+	Retired            bool                        `json:"retired"`
+	Logical            bool                        `json:"logical"`
+	Physical           bool                        `json:"physical"`
+	LastUpdate         checkpointTimestamp         `json:"lastUpdate"`
+	NextDeadline       checkpointTimestamp         `json:"nextDeadline"`
+	Deadline           checkpointTimestamp         `json:"deadline"`
+	PingIDs            []string                    `json:"pingIds"`
+	EscalationIDs      []string                    `json:"escalationIds"`
+	Error              checkpointSafeError         `json:"error"`
 }
 type checkpointLimitRecord struct {
 	WorkID    string              `json:"workId"`

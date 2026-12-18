@@ -155,7 +155,7 @@ func checkpointTerminalCompatible(before, after checkpointStateRecord) bool {
 	if before.Kind != after.Kind || !checkpointRecordVariantValid(before) || !checkpointRecordVariantValid(after) {
 		return false
 	}
-	if !checkpointOwnershipCompatible(before, after) {
+	if !checkpointLivenessCompatible(before.Timer, after.Timer) || !checkpointOwnershipCompatible(before, after) {
 		return false
 	}
 	// Participant and supervisor lease revisions have independent namespaces.
@@ -306,6 +306,9 @@ func (j *checkpointJournal) stage(id string, record checkpointJournalRecord) (*c
 	record = copy
 	if !checkpointOptionalLabel(record.CapabilityDecisionID) || !checkpointRecordLabel(record.ID) || !checkpointRecordLabel(record.TransactionID) || !checkpointRecordLabel(record.Owner) || !checkpointRecordLabel(record.Kind) || !checkpointOptionalLabel(record.RequestID) || !checkpointOptionalLabel(record.RootID) || !checkpointOptionalLabel(record.ParentID) || !record.Error.valid() || !checkpointOneOf(record.Disposition, "applied", "rejected", "stale", "conflict", "observed") || record.Mutation == "audit" && len(record.Changes) != 0 {
 		return nil, checkpointFailure(errCheckpointInvalid, "journal_record", nil)
+	}
+	if err := checkpointLivenessHistory(record, previous); err != nil {
+		return nil, err
 	}
 	if err := checkpointValidateReplacementPreparation(record, previous, options.Content, checkpointReadLimits{MaxRecords: options.MaxHistory}, options.MaxRecordHistory); err != nil {
 		return nil, err
@@ -499,7 +502,11 @@ func (j *checkpointJournal) transactionClaim(stage *checkpointJournalStage, clai
 		validationReserved -= r.TerminalValidation
 		terminalHistory -= r.Terminal.Entries
 	}
-	if !checkpointBudgetFits(stage.cost, remaining) || uint64(len(j.history)) > j.snapshot.Options.MaxHistory-stage.cost.History || !checkpointJournalHistoryFits(stage.rows, terminalHistory, j.snapshot.Options.MaxRecordHistory) || stage.validation > j.snapshot.Options.MaxValidationBytes-j.snapshot.ValidationUsed-validationReserved-j.transientValidation {
+	validation := stage.validation
+	if stage.record.Terminal && (r.Kind == "liveness" || r.Kind == "liveness_handler_ref") {
+		validation += checkpointLivenessCopyBudget(j.snapshot.Options)
+	}
+	if !checkpointBudgetFits(stage.cost, remaining) || uint64(len(j.history)) > j.snapshot.Options.MaxHistory-stage.cost.History || !checkpointJournalHistoryFits(stage.rows, terminalHistory, j.snapshot.Options.MaxRecordHistory) || validation > j.snapshot.Options.MaxValidationBytes-j.snapshot.ValidationUsed-validationReserved-j.transientValidation {
 		return fail(errCheckpointLimit, "journal_append_capacity")
 	}
 	r.Accepted = true
