@@ -317,6 +317,15 @@ func (h *Collaboration) checkpointCoverageLocked(snapshot checkpointJournalSnaps
 			v := a.row
 			v.Unowned, v.Retired, v.ContinuationBlocked = a.lease == nil, a.retired, a.blocked
 			p, err := checkpointProjectAssignment(snapshot.Options.Content, w.row.WorkID, v, a.content)
+			// Fence observations bind the last physical intent, which can be a
+			// reminder distinct from the assignment's announcement task.
+			if h.ownership != nil {
+				for _, f := range h.ownership.fences {
+					if f.assignment == a && len(f.row.TaskIDs) > 0 {
+						p.TaskID = f.row.TaskIDs[len(f.row.TaskIDs)-1]
+					}
+				}
+			}
 			if actual := index["assignment:"+v.AssignmentID+"-"+strconv.FormatUint(v.Epoch, 10)].Assignment; actual != nil && actual.TaskID == "" && p.TaskID != "" {
 				proven := slices.ContainsFunc(snapshot.Records, func(r checkpointJournalRecord) bool {
 					return r.Native != nil && r.Native.Physical.TaskID == p.TaskID && r.Native.Physical.WorkID == p.WorkID && r.Native.Physical.AssignmentID == p.AssignmentID && r.Native.Physical.Epoch == p.Epoch
