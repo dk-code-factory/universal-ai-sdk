@@ -205,7 +205,9 @@ func (h *Collaboration) checkpointLivenessTransfer(s *Collaboration, p *workEffe
 			}
 			copy := *old
 			copy.row.Retired, copy.row.Armed, copy.row.LogicalOutstanding = true, false, false
-			copy.row.Reason = "reassigned"
+			if !old.row.Retired {
+				copy.row.Reason = "reassigned"
+			}
 			copy.row.NextDeadline = time.Time{}
 			copy.row.Pings = append([]WorkPingReceipt(nil), old.row.Pings...)
 			for i := range copy.row.Pings {

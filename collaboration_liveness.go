@@ -346,6 +346,7 @@ func (l *collaborationLiveness) invalidateLocked(r *workLivenessRecord, reason s
 func (l *collaborationLiveness) retireLocked(r *workLivenessRecord, reason string) {
 	l.invalidateLocked(r, reason)
 	if r.row.Retired {
+		l.checkpointLocked(r)
 		return
 	}
 	r.row.Retired = true

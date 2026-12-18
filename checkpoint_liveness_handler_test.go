@@ -59,6 +59,63 @@ func TestCheckpointLivenessRetiredHandlerReassignment(t *testing.T) {
 		})
 	}
 }
+func TestCheckpointLivenessRetiredPhysicalReassignment(t *testing.T) {
+	for _, prebound := range []bool{false, true} {
+		t.Run(map[bool]string{false: "generic", true: "prebound"}[prebound], func(t *testing.T) {
+			entered := make(chan struct{}, 1)
+			f, clock := checkpointTimerFixture(t, prebound, func(o *collaborationOptions) {
+				o.WorkLiveness.MaxWorkers, o.WorkLiveness.HandlerTimeout = 1, time.Second
+				o.WorkLiveness.Handler = func(ctx context.Context, _ WorkEscalation) error {
+					entered <- struct{}{}
+					<-ctx.Done()
+					return ctx.Err()
+				}
+			})
+			first := checkpointTimerStart(t, f, "held-handler")
+			second := assignedInput("physical-retirement", false)
+			second.Assignments = second.Assignments[1:]
+			f.input <- second
+			journalFailIf(t, !collabReceive(t, f.h.AssignedAdmissions()).Admitted, "second admission")
+			other := collabReceive(t, f.sessions)
+			close(first.finish)
+			close(other.finish)
+			collabEventually(t, func() bool { f.h.mu.Lock(); defer f.h.mu.Unlock(); return f.h.nativeActive == 0 })
+			livenessTick(f.h, clock, 100*time.Millisecond)
+			pings := map[string]collaborationToolSession{}
+			for range 2 {
+				s := collabReceive(t, f.sessions)
+				pings[s.request.Participant] = s
+			}
+			livenessTick(f.h, clock, 50*time.Millisecond)
+			collabReceive(t, entered)
+			var retired checkpointTimerRecord
+			for _, row := range checkpointTimerRows(t, f.h) {
+				if row.Reason == "worker_limit" {
+					retired = row
+				}
+			}
+			journalFailIf(t, !retired.Retired || !retired.Physical, "missing physical retirement", retired)
+			capturedCheckpoint(t, f.h)
+			work := findOwnershipWork(t, f.h, "physical-retirement")
+			for _, a := range work.Assignments {
+				if a.AssignmentID == retired.AssignmentID {
+					applyOwnership(t, f.h, "move-physical", WorkOwnershipChange{WorkID: work.WorkID, AssignmentID: a.AssignmentID, Kind: "reassign", Participant: "a", Content: "new owner", Revision: work.Revision, Epoch: a.Epoch})
+				}
+			}
+			capturedCheckpoint(t, f.h)
+			close(pings[retired.Participant].finish)
+			collabEventually(t, func() bool {
+				for _, row := range checkpointTimerRows(t, f.h) {
+					if row.AssignmentID == retired.AssignmentID {
+						return !row.Physical && row.Reason == "worker_limit"
+					}
+				}
+				return false
+			})
+			capturedCheckpoint(t, f.h)
+		})
+	}
+}
 func TestCheckpointLivenessHandlerPhysicalLifecycle(t *testing.T) {
 	for _, prebound := range []bool{false, true} {
 		for _, mode := range []string{"handled", "error", "timeout", "updated", "cancelled", "close"} {
