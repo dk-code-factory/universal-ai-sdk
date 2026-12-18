@@ -163,7 +163,6 @@ func TestCheckpointLivenessAcceptedBeforeQueuedAndRejectedPermit(t *testing.T) {
 				f.h.mu.Lock()
 				f.h.liveness.pingSettledLocked(p, Result{}, e)
 				f.h.mu.Unlock()
-				close(initial.finish)
 			} else {
 				journalError(t, e, nil)
 				session := collabReceive(t, f.sessions)
@@ -181,6 +180,11 @@ func TestCheckpointLivenessAcceptedBeforeQueuedAndRejectedPermit(t *testing.T) {
 			journalFailIf(t, !got.Retired || got.Physical || len(got.Pings) != 1, got)
 			n := nativeLast(t, f.h)
 			journalFailIf(t, n.Liveness == nil || n.Physical.Accepted == reject || !n.Physical.Settled, n)
+			if reject {
+				// Keep the original native return from superseding the rejected
+				// ping's last observation until that observation has been checked.
+				close(initial.finish)
+			}
 			checkpointPipelineDocument(t, f.h)
 		})
 	}
