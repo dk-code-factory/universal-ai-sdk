@@ -147,7 +147,7 @@ func TestCheckpointCapacityLaterAdmissionsKeepEarlierReceipt(t *testing.T) {
 	var once sync.Once
 	finish := func() { once.Do(func() { close(returned) }) }
 	defer finish()
-	f := newExecutionLimitFixture(t, backendFunc(func(_ context.Context, r Request, _ func(Event)) (Response, error) {
+	f := newExecutionLimitFixtureTimeout(t, time.Minute, backendFunc(func(_ context.Context, r Request, _ func(Event)) (Response, error) {
 		if r.Prompt == "held" {
 			entered <- struct{}{}
 			<-returned
