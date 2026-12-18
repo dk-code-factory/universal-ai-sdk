@@ -250,7 +250,11 @@ func (h *Collaboration) checkpointCoverageLocked(snapshot checkpointJournalSnaps
 	if err != nil {
 		return false
 	}
-	configuration.Recipes, err = h.checkpointRecipes(snapshot.Options.Content)
+	held := make([]*controller, 0, len(controllers))
+	for _, c := range controllers {
+		held = append(held, c)
+	}
+	configuration.Recipes, err = h.checkpointRecipes(snapshot.Options.Content, held...)
 	if configuration.Recipes != nil && policy.Configuration.Recipes != nil {
 		configuration.Recipes.Revision = policy.Configuration.Recipes.Revision
 	}

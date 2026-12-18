@@ -261,11 +261,11 @@ func checkpointRecipeProjectContract(c checkpointContentConfiguration, v Pipelin
 	out.Schema, err = checkpointProjectText(c, "work_messages", text, nil, v.Schema != nil, true)
 	return out, err
 }
-func (h *Collaboration) checkpointRecipes(c checkpointContentConfiguration) (*checkpointInstalledRecipes, error) {
+func (h *Collaboration) checkpointRecipes(c checkpointContentConfiguration, held ...*controller) (*checkpointInstalledRecipes, error) {
 	if h.room == nil && h.options.Connection == nil && h.pipeline == nil {
 		return nil, nil
 	}
-	rev := CoordinatorRevision{Peer: h.peerRevisionLocked(), Work: h.workReadSetLocked()}
+	rev := CoordinatorRevision{Peer: h.peerRevisionLocked(held...), Work: h.workReadSetLocked()}
 	if h.coordinator != nil {
 		rev.State = h.coordinator.revision
 	}

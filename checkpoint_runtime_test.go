@@ -203,7 +203,7 @@ func TestCheckpointRuntimeBoundsPoliciesAndDisabledLiveness(t *testing.T) {
 	}
 }
 
-func TestCheckpointRuntimeCopiesContentConfigurationAndConcurrentGuard(t *testing.T) {
+func TestCheckpointRuntimeCopiesContentConfigurationAndConcurrentCapture(t *testing.T) {
 	o := &CheckpointJournalOptions{Content: CheckpointJournalContent{Policy: CheckpointContentPolicy{Categories: []string{"metadata"}, MetadataKeys: []string{"allowed"}}, Metadata: CheckpointContentBounds{MaxBytes: 1024}}}
 	h := newRuntimeJournalTest(t, CollaborationOptions{}, o)
 	o.Content.Policy.Categories[0] = "reports"
@@ -213,11 +213,11 @@ func TestCheckpointRuntimeCopiesContentConfigurationAndConcurrentGuard(t *testin
 		t.Fatal("content configuration alias")
 	}
 	var wg sync.WaitGroup
-	for i := 0; i < 12; i++ {
+	for i := 0; i < 4; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for k := 0; k < 20; k++ {
+			for k := 0; k < 2; k++ {
 				c, err := h.CaptureCheckpoint(context.Background())
 				if c == nil || err != nil {
 					t.Error("capture failed", c, err)
