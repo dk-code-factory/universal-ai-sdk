@@ -130,6 +130,35 @@ func TestCheckpointLifetimeAdmissionFailureKeepsOriginalCounts(t *testing.T) {
 	journalFailIf(t, !last.Incomplete || !last.Physical.Settled || !last.Physical.Returned, "observation failure hid physical completion", last)
 	journalError(t, f.h.Err(), ErrCheckpointLimit)
 }
+func TestCheckpointLifetimeFailureAfterNativeTerminalIsInert(t *testing.T) {
+	entered, finish, backend := ownerBlockedBackend(nil)
+	defer finish()
+	f := newExecutionLimitFixture(t, backend, nil, false, &CheckpointJournalOptions{})
+	journalFailIf(t, !f.admit(t, "last-cut").Admitted, "not admitted")
+	collabReceive(t, entered)
+	f.h.mu.Lock()
+	f.h.journal.mu.Lock()
+	f.h.journal.snapshot.Options.MaxReservations = uint64(len(f.h.journal.reservations))
+	f.h.journal.mu.Unlock()
+	f.h.mu.Unlock()
+	finish()
+	collabReceive(t, f.h.Outcomes())
+	limitAwait(t, f.h, func(s CollaborationSnapshot) bool { return s.Limits.InFlight == 0 && s.Limits.Work[0].Retired })
+	// Settlement consumes the claim's existing protected reservation. A later
+	// retirement cut needs a fresh reservation and must preserve its failure.
+	last := nativeLast(t, f.h)
+	journalFailIf(t, !last.Physical.Settled || last.Incomplete, last)
+	s, rows, _ := runtimeJournalState(t, f.h)
+	marker := false
+	for _, r := range rows {
+		marker = marker || r.Limit != nil && r.Limit.Kind == "observation_failure"
+	}
+	journalFailIf(t, !marker || !f.h.limits.checkpoint.failed.Load(), "late owner failure lost protected marker")
+	journalError(t, checkpointValidateDocument(nativeDocument(t, f.h), checkpointReadLimits{MaxBytes: 64 << 20}), ErrCheckpointInvalid)
+	_, err := checkpointDecodeDocument(documentJSON(t, nativeDocument(t, f.h)), checkpointReadLimits{MaxBytes: 64 << 20})
+	journalError(t, err, ErrCheckpointInvalid)
+	journalFailIf(t, s.Reserved != (checkpointJournalBudget{}) || s.ValidationReserved != 0, "terminal reservations stranded", s.Reserved, s.ValidationReserved)
+}
 func TestCheckpointLifetimeHistoryRejectsReplenishment(t *testing.T) {
 	s, target := limitTestState(t, CollaborationLimits{})
 	before, err := s.checkpointRow()
@@ -218,4 +247,17 @@ func TestCheckpointLifetimeCloneDoesNotInvalidateAuthorization(t *testing.T) {
 	c.guard = &nativeIntentGuard{}
 	s.checkpointClone().invalidateLeaseCoreLocked(target.lease)
 	journalFailIf(t, c.row.Invalidated || c.guard.authorization().Load() == 2, "speculation changed live authorization")
+}
+func TestCheckpointAllowanceRequiresCanonicalExactAmounts(t *testing.T) {
+	s, err := newSpendingScope(partialLimitPolicy(ReserveUnknownCost))
+	journalError(t, err, nil)
+	value, err := checkpointProjectAllowance("run", "", "run", *s.snapshot())
+	journalError(t, err, nil)
+	state := checkpointAllowanceState{Value: value, Known: "0", Reserved: "0", Retained: "0"}
+	journalFailIf(t, checkpointAllowanceExact(state) == nil, "valid zero rejected")
+	for _, text := range []string{"1e3", "1.0", "+1", "-1", "01", "1/0", "1//2", "2/2", "NaN"} {
+		copy := state
+		copy.Known = text
+		journalFailIf(t, checkpointAllowanceExact(copy) != nil, "noncanonical exact amount accepted", text)
+	}
 }

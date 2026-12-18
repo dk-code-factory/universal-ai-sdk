@@ -236,6 +236,9 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 			return checkpointFailure(errCheckpointInvalid, "handler_reservation", nil)
 		}
 		for _, c := range r.Changes {
+			if c.After != nil && c.After.Limit != nil && c.After.Limit.Kind == "observation_failure" {
+				return checkpointFailure(errCheckpointInvalid, "lifetime_incomplete", nil)
+			}
 			if c.After != nil && c.After.Physical != nil && c.After.Physical.Handler != nil && c.After.Physical.Handler.Incomplete {
 				return checkpointFailure(errCheckpointInvalid, "handler_incomplete", nil)
 			}

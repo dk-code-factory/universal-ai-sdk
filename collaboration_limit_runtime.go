@@ -241,17 +241,6 @@ func (h *Collaboration) prepareNativeLimitLocked(r *collaborationIntentRequest) 
 	if deadline.Before(w.limitDeadline) {
 		expired = context.DeadlineExceeded
 	}
-	if !i.deadline.IsZero() && i.deadline.Before(deadline) {
-		deadline = i.deadline
-		expired = context.DeadlineExceeded
-	}
-	if i.ping != nil {
-		d := i.ping.record.row.Pings[i.ping.index].ResponseDeadline
-		if d.Before(deadline) {
-			deadline = d
-			expired = context.DeadlineExceeded
-		}
-	}
 	c.guard = &nativeIntentGuard{liveness: i.ping, manual: h.limitManual, deadline: deadline, expired: expired, done: r.context.Done(), leaseDone: i.lease.context.Done()}
 	r.context = context.WithValue(r.context, nativeIntentGuardKey{}, c.guard)
 	return nil

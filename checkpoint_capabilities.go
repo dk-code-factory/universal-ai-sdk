@@ -41,7 +41,7 @@ func checkpointPermit(s *participantSelfPermit) (checkpointStateRecord, error) {
 
 // All fallible projections and admissions occur on detached containers. Caller
 // holds h.mu and every controller needed by its original final read set.
-func (h *Collaboration) checkpointCapabilityBatchLocked(build func(*Collaboration) error) error {
+func (h *Collaboration) checkpointCapabilityBatchLocked(build func(*Collaboration) error, extra ...uint64) error {
 	if h.journal == nil {
 		return nil
 	}
@@ -50,6 +50,11 @@ func (h *Collaboration) checkpointCapabilityBatchLocked(build func(*Collaboratio
 		return err
 	}
 	defer b.abort()
+	for _, cost := range extra {
+		if err := b.charge(cost); err != nil {
+			return err
+		}
+	}
 	if err := b.charge(uint64(len(h.checkpointOwners.members)+len(h.checkpointOwners.works)+len(h.checkpointOwners.capabilities)) * 1024); err != nil {
 		return err
 	}

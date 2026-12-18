@@ -89,7 +89,7 @@ func checkpointAllowanceExact(v checkpointAllowanceState) *spendingScope {
 		return nil
 	}
 	for i, text := range []string{v.Known, v.Reserved, v.Retained} {
-		if len(text) > 4096 {
+		if !checkpointRationalText(text) {
 			return nil
 		}
 		r, ok := new(big.Rat).SetString(text)
@@ -104,6 +104,22 @@ func checkpointAllowanceExact(v checkpointAllowanceState) *spendingScope {
 		return nil
 	}
 	return s
+}
+func checkpointRationalText(text string) bool {
+	if len(text) == 0 || len(text) > 4096 {
+		return false
+	}
+	slash := false
+	for i, c := range text {
+		if c == '/' && !slash && i > 0 && i < len(text)-1 {
+			slash = true
+			continue
+		}
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
 }
 func checkpointNativeAllowance(v *checkpointNativeRecord, previous []checkpointJournalRecord) bool {
 	if v.Domain == nil {

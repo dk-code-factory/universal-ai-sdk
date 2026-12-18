@@ -177,7 +177,7 @@ func TestCheckpointRuntimeGenesisOriginalNormalizedOwners(t *testing.T) {
 	if err := checkpointValidateDocument(d, checkpointReadLimits{}); err != nil {
 		t.Fatal("genesis history invalid", err)
 	}
-	if s.ValidationReserved == 0 || len(s.Reservations) != 2 || !s.Reservations[0].Accepted || !s.Records[0].Terminal {
+	if s.ValidationReserved == 0 || len(s.Reservations) != 3 || !s.Reservations[0].Accepted || !s.Records[0].Terminal || s.Reservations[2].Kind != "limit_observation" || !s.Reservations[2].Accepted || s.Reservations[2].Terminal.Entries != 1 {
 		t.Fatal("genesis reservation not settled", s)
 	}
 }

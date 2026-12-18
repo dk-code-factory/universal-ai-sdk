@@ -144,7 +144,14 @@ func (h *Collaboration) initCheckpointJournal(options *CheckpointJournalOptions)
 	}
 	h.checkpointOwners = &checkpointRuntimeOwners{lifecycle: life, members: map[*collaborationLease]checkpointStateOwner{}, works: map[*collaborationWork]checkpointStateOwner{}, capabilities: map[string]checkpointStateOwner{}}
 	if h.limits != nil {
-		h.limits.checkpoint = &checkpointCountOwner{h: h}
+		failure, err := h.checkpointReserve("limit_observation", 1, 1, 1)
+		if err != nil {
+			return err
+		}
+		if err = j.accept(failure); err != nil {
+			return err
+		}
+		h.limits.checkpoint = &checkpointCountOwner{h: h, failure: failure, claims: map[uint64]string{}}
 	}
 	return nil
 }

@@ -777,6 +777,7 @@ func (h *Collaboration) replacementCommitLocked(r *replacementRecord) error {
 	source.lease, source.membership = nil, nil
 	source.collaborationTools.grantCancel()
 	h.participantRevokeLeaseLocked(r.source)
+	h.invalidateLimitLeaseLocked(r.source)
 	target.forkReserved = false
 	r.reserved = false
 	target.lease, target.membership = h, lease
