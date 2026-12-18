@@ -8,6 +8,7 @@ import (
 	"io"
 	"reflect"
 	"runtime"
+	"sync"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
 )
@@ -142,6 +143,43 @@ type collaborationCatalog struct {
 	generic     bool
 }
 
+type canonicalOperationSchema struct {
+	json    string
+	compile func() (*jsonschema.Schema, error)
+}
+
+// Only the six fixed SDK definitions are retained. Compile each lazily, and
+// share the same immutable schema already used by concurrent catalog calls.
+var canonicalOperationSchemas = sync.OnceValue(func() map[string]canonicalOperationSchema {
+	schemas := make(map[string]canonicalOperationSchema)
+	for name, operation := range roomCanonicalOperations() {
+		data, err := json.Marshal(operation.InputSchema)
+		schemas[name] = canonicalOperationSchema{string(data), sync.OnceValues(func() (*jsonschema.Schema, error) {
+			if err != nil {
+				return nil, err
+			}
+			return compileToolJSON(data)
+		})}
+	}
+	return schemas
+})
+
+func compileCollaborationSchema(operation CollaborationOperation) (*jsonschema.Schema, error) {
+	if operation.protocolOwned() {
+		if canonical, ok := canonicalOperationSchemas()[operation.Name]; ok {
+			data, err := json.Marshal(operation.InputSchema)
+			if err != nil {
+				return nil, err
+			}
+			if string(data) == canonical.json {
+				return canonical.compile()
+			}
+			return compileToolJSON(data)
+		}
+	}
+	return compileTool(Tool{InputSchema: operation.InputSchema})
+}
+
 // CollaborationToolBinding is opaque preparation metadata created by Tools or
 // CollaborationBridge.Tool. Copy whole Tools into AgentConfig.Tools before Start;
 // do not edit generated names, descriptions, schemas or this metadata.
@@ -274,7 +312,7 @@ func newCollaborationCatalog(definitions []CollaborationOperation) (*collaborati
 		if _, exists := catalog.operations[definition.Name]; exists {
 			return nil, errors.New("duplicate collaboration operation")
 		}
-		schema, err := compileTool(Tool{InputSchema: definition.InputSchema})
+		schema, err := compileCollaborationSchema(definition)
 		if err != nil {
 			return nil, err
 		}
