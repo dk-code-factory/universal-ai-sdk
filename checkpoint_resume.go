@@ -44,6 +44,9 @@ func (c *CheckpointRecoveryConfiguration) WithReplacements(options ReplacementOp
 }
 
 func checkpointCopyConfiguration(v reflect.Value) reflect.Value {
+	if v.Type() == reflect.TypeOf((*Agent)(nil)) {
+		return v // Retain the original owning handle and its finalizer lifetime.
+	}
 	switch v.Kind() {
 	case reflect.Pointer:
 		if v.IsNil() {
@@ -296,13 +299,19 @@ func (r *CheckpointReservation) resume(ctx context.Context, request CheckpointRe
 	for i := range view.Candidates {
 		view.Candidates[i].Catalog = copyReplacementRecord(ReplacementRecord{Catalog: view.Candidates[i].Catalog}).Catalog
 	}
-	exclusion, err := request.Authority.acquire(ctx, view)
+	acquireContext, cancelAcquire := context.WithCancel(ctx)
+	stopAcquire := context.AfterFunc(r.context, cancelAcquire)
+	exclusion, err := request.Authority.acquire(acquireContext, view)
+	stopAcquire()
 	keep := false
 	var once sync.Once
 	release := func() {
-		if exclusion.Release != nil {
-			once.Do(exclusion.Release)
-		}
+		once.Do(func() {
+			cancelAcquire()
+			if exclusion.Release != nil {
+				exclusion.Release()
+			}
+		})
 	}
 	defer func() {
 		if !keep {

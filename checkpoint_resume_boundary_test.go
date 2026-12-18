@@ -241,3 +241,69 @@ func TestCheckpointResumeFinalClockRecheck(t *testing.T) {
 		})
 	}
 }
+
+func TestCheckpointRecoveryConfigurationRetainsOwningAgent(t *testing.T) {
+	_, a := collaborationFixture(t, backendFunc(func(context.Context, Request, func(Event)) (Response, error) { return Response{}, nil }))
+	registry := map[string]*Agent{"candidate": a}
+	c := NewCheckpointRecoveryConfiguration(CheckpointCollaborationOptions{}, SupervisorOptions{Candidates: registry})
+	journalFailIf(t, c.supervisor.Candidates["candidate"] != a, "configuration copied an owning Agent wrapper")
+	delete(registry, "candidate")
+	journalFailIf(t, c.supervisor.Candidates["candidate"] != a, "configuration retained the caller's map")
+}
+
+func TestCheckpointResumeExclusionAcquisitionCancellation(t *testing.T) {
+	for _, closeCore := range []bool{false, true} {
+		t.Run(map[bool]string{false: "reservation", true: "core"}[closeCore], func(t *testing.T) {
+			old := newRuntimeJournalTest(t, CollaborationOptions{}, &CheckpointJournalOptions{})
+			_, a := collaborationFixture(t, backendFunc(func(context.Context, Request, func(Event)) (Response, error) { return Response{}, nil }))
+			attachTest(t, old, "a", a)
+			r, request, _ := resumeCandidates(t, capturedCheckpoint(t, old), CheckpointCollaborationOptions{}, false)
+			entered := make(chan struct{})
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel() // Also bounds cleanup if propagation regresses.
+			request.Authority = NewCheckpointRecoveryAuthority(func(ctx context.Context, _ CheckpointReservationView) (CheckpointRecoveryExclusion, error) {
+				close(entered)
+				<-ctx.Done()
+				return CheckpointRecoveryExclusion{}, ctx.Err()
+			})
+			done := make(chan error, 1)
+			go func() { _, err := r.Resume(ctx, request); done <- err }()
+			collabDone(t, entered)
+			if closeCore {
+				collabClose(t, r.owner.core)
+			} else {
+				journalError(t, r.Close(), nil)
+			}
+			select {
+			case err := <-done:
+				journalFailIf(t, !errors.Is(err, context.Canceled), "acquisition did not inherit cancellation", err)
+			case <-time.After(time.Second):
+				t.Fatal("reservation/core cancellation did not reach acquisition")
+			}
+			for _, b := range request.Bindings {
+				journalFailIf(t, b.Agent.Status().Closed, "acquisition cancellation closed borrowed agent")
+			}
+		})
+	}
+}
+
+func TestCheckpointResumeAcquisitionContextRemainsLiveUntilShutdown(t *testing.T) {
+	old := newRuntimeJournalTest(t, CollaborationOptions{}, &CheckpointJournalOptions{})
+	_, a := collaborationFixture(t, backendFunc(func(context.Context, Request, func(Event)) (Response, error) { return Response{}, nil }))
+	attachTest(t, old, "a", a)
+	r, request, _ := resumeCandidates(t, capturedCheckpoint(t, old), CheckpointCollaborationOptions{}, false)
+	var acquired context.Context
+	released := make(chan struct{})
+	request.Authority = NewCheckpointRecoveryAuthority(func(ctx context.Context, _ CheckpointReservationView) (CheckpointRecoveryExclusion, error) {
+		collabClose(t, old)
+		acquired = ctx
+		return CheckpointRecoveryExclusion{Context: ctx, Release: func() { close(released) }}, nil
+	})
+	_, err := r.Resume(context.Background(), request)
+	journalError(t, err, nil)
+	journalError(t, acquired.Err(), nil)
+	journalError(t, r.owner.core.Err(), nil)
+	collabClose(t, r.owner.core)
+	collabDone(t, released)
+	journalError(t, acquired.Err(), context.Canceled)
+}

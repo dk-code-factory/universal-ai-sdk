@@ -189,6 +189,22 @@ func (s *Collaboration) checkpointRecoveryOwners(h *Collaboration, av checkpoint
 	copy := *h.liveness
 	s.liveness = &copy
 	copy.byKey = map[workLivenessKey]*workLivenessRecord{}
+	native := map[string]*checkpointNativeRecord{}
+	timeout := map[string]bool{}
+	for _, record := range av.Source.Journal.Records {
+		if v := record.Native; v != nil {
+			native[v.IntentID] = v
+		}
+		for _, change := range record.Changes {
+			if timer := change.After.Timer; timer != nil && !timer.Retired {
+				for _, p := range timer.Pings {
+					if p.Physical && !p.Logical && p.Generation == timer.Generation {
+						timeout[p.ID] = true
+					}
+				}
+			}
+		}
+	}
 	for _, row := range lifetime.Timers {
 		v := row.Timer
 		w := s.byID[v.WorkID]
@@ -198,7 +214,27 @@ func (s *Collaboration) checkpointRecoveryOwners(h *Collaboration, av checkpoint
 		key := workLivenessKey{w, checkpointRecoveryAssignment(w, v.AssignmentID, v.Epoch)}
 		r := &workLivenessRecord{owner: &copy, key: key, checkpointID: row.ID, checkpoint: &checkpointStateOwner{row: row}, row: WorkLivenessState{Correlation: Correlation{CollaborationID: h.id, WorkID: v.WorkID, Participant: v.Participant}, AgentID: v.AgentID, AssignmentID: v.AssignmentID, AnnouncementTaskID: v.AnnouncementTaskID, Epoch: v.OriginalEpoch, Generation: v.Generation, UpdateSequence: v.UpdateSequence, Retired: true, Reason: v.Reason, PingsIssued: int(v.PingsIssued), EscalationsIssued: int(v.EscalationsIssued), PhysicalOutstanding: v.Physical, LastReportID: v.LastReportID, LastUpdate: checkpointStampTime(v.LastUpdate), Deadline: checkpointStampTime(v.Deadline)}}
 		for _, p := range v.Pings {
-			r.row.Pings = append(r.row.Pings, WorkPingReceipt{ID: p.ID, Generation: p.Generation, Ordinal: p.Ordinal, IssuedAt: checkpointStampTime(p.IssuedAt), ResponseDeadline: checkpointStampTime(p.ResponseDeadline), Physical: p.Physical})
+			ping := WorkPingReceipt{Correlation: r.row.Correlation, AgentID: v.AgentID, AssignmentID: v.AssignmentID, AnnouncementTaskID: v.AnnouncementTaskID, Epoch: v.OriginalEpoch, ID: p.ID, Generation: p.Generation, Ordinal: p.Ordinal, IssuedAt: checkpointStampTime(p.IssuedAt), ResponseDeadline: checkpointStampTime(p.ResponseDeadline), Physical: p.Physical, State: "unresolved"}
+			if n := native[p.NativeIntentID]; n != nil {
+				ping.TaskID, ping.Accepted = n.Physical.TaskID, n.Physical.Accepted
+				ping.Err = checkpointRecoveryError(n.Physical.Error)
+				if p.Physical {
+					ping.State = "reserved"
+					if ping.Accepted {
+						ping.State = "accepted"
+					}
+					if timeout[p.ID] {
+						ping.State = "timeout"
+					}
+				} else if n.Outcome != nil {
+					ping.Err = checkpointRecoveryError(n.Outcome.Error)
+					ping.State = "settled"
+					if ping.Err != nil {
+						ping.State = "failed"
+					}
+				}
+			}
+			r.row.Pings = append(r.row.Pings, ping)
 		}
 		copy.rows = append(copy.rows, r)
 		copy.byKey[key] = r

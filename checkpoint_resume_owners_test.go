@@ -676,3 +676,70 @@ func TestCheckpointPeerProposalReservesTerminalBeforeOutput(t *testing.T) {
 		})
 	}
 }
+
+func TestCheckpointResumeHistoricalControlAndTerminalError(t *testing.T) {
+	for _, mode := range []string{"legacy", "assigned", "cancelled"} {
+		t.Run(mode, func(t *testing.T) {
+			var old *Collaboration
+			var finish func()
+			options := CollaborationOptions{}
+			if mode == "legacy" {
+				entered, release, backend := ownerBlockedBackend(nil)
+				_, a := collaborationFixture(t, backend)
+				input := make(chan Work, 1)
+				old = newRuntimeJournalTest(t, CollaborationOptions{Work: input}, &CheckpointJournalOptions{})
+				attachTest(t, old, "a", a)
+				t.Cleanup(release)
+				finish = release
+				input <- Work{ID: "old", Assignee: "a", Goal: "old"}
+				collabReceive(t, entered)
+			} else {
+				input := make(chan AssignedWork, 1)
+				options.AssignedWork = &AssignedWorkOptions{StatusPolicy: rejectWorkPolicy}
+				sourceOptions := options
+				sourceOptions.AssignedWork = &AssignedWorkOptions{Work: input, StatusPolicy: rejectWorkPolicy}
+				f := newPipelineAssignedFixture(t, true, 2, collaborationOptions{CollaborationOptions: sourceOptions, Journal: &CheckpointJournalOptions{PolicyRequirements: []CheckpointPolicyRequirement{{Kind: "status_policy", HostID: "status", Version: "v1"}}}}, nil)
+				f.input, old = input, f.h
+				for _, s := range f.start(t, "old", false) {
+					coordinatorFinishOnCleanup(t, s)
+				}
+				finish = func() {}
+				if mode == "cancelled" {
+					f.control <- CollaborationControl{CancelWorkID: "old"}
+					collabReceive(t, old.AssignedOutcomes())
+				}
+			}
+			source := capturedCheckpoint(t, old)
+			control := make(chan CollaborationControl)
+			options.Control = control
+			r, request, _ := resumeCandidates(t, source, CheckpointCollaborationOptions{CollaborationOptions: options}, false)
+			request.Authority = NewCheckpointRecoveryAuthority(func(context.Context, CheckpointReservationView) (CheckpointRecoveryExclusion, error) {
+				_ = old.Stop()
+				finish()
+				collabClose(t, old)
+				return CheckpointRecoveryExclusion{Context: context.Background(), Release: func() {}}, nil
+			})
+			_, err := r.Resume(context.Background(), request)
+			journalError(t, err, nil)
+			h := r.owner.core
+			before := h.Snapshot()
+			if mode == "cancelled" {
+				for _, row := range checkpointPublicDocument(t, source).Records {
+					if row.Work != nil {
+						journalFailIf(t, before.AssignedWork[0].Err == nil || checkpointClassifyError(before.AssignedWork[0].Err) != row.Work.Error, "terminal error classification was lost")
+					}
+				}
+			}
+			for _, id := range []string{"old", "barrier"} {
+				select {
+				case control <- CollaborationControl{CancelWorkID: id}:
+				case <-time.After(time.Second):
+					t.Fatal("control intake stopped", h.Err())
+				}
+			}
+			after := h.Snapshot()
+			journalFailIf(t, after.Err != nil || len(after.Recovery.BlockedWork) != len(before.Recovery.BlockedWork) || !reflect.DeepEqual(before.AssignedWork, after.AssignedWork) || !reflect.DeepEqual(before.Work, after.Work), "ordinary control changed blocked history", after.Err)
+			capturedCheckpoint(t, h)
+		})
+	}
+}

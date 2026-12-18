@@ -179,8 +179,9 @@ func checkpointJournalNext(before checkpointPosition, mutation string) (checkpoi
 	return after, nil
 }
 
-// Only publication and physical settlement can evolve after semantic work
-// completion. Its original result, attribution, deadline and error stay frozen.
+// After semantic completion, publication and physical settlement can evolve.
+// Explicit recovery may also narrow original lifetime bounds; result,
+// attribution and error remain frozen.
 func checkpointTerminalCompatible(before, after checkpointStateRecord, recovery ...bool) bool {
 	if before.Kind != after.Kind || !checkpointRecordVariantValid(before) || !checkpointRecordVariantValid(after) {
 		return false

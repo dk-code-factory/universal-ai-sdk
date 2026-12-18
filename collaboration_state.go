@@ -336,6 +336,16 @@ func (h *Collaboration) coordinatorCommitLocked(r *coordinatorRecord, d Coordina
 		if err := h.checkpointPrepareDecisionSupervisor(s, r, d, &installs); err != nil {
 			return err
 		}
+		if wait != nil {
+			// The later recipe advance belongs to this same preflighted cut.
+			owner := s.checkpointOwners.works[wait.route.work]
+			if owner.row.Work.OwnerRevision == math.MaxUint64 {
+				return ErrWorkLimit
+			}
+			if err := s.checkpointRecipeRevisionLocked(wait.route.work, owner.row.Work.OwnerRevision+1); err != nil {
+				return err
+			}
+		}
 		return checkpointPrepareDecision(s, d, observedRouting)
 	}
 	cut, err := h.checkpointCoordinatorCapabilitiesLocked(r, d, metadata, groups, grantMaps, newLeases, participantPlan, workPlan, prepareRouting)
@@ -407,7 +417,7 @@ func (h *Collaboration) coordinatorCommitLocked(r *coordinatorRecord, d Coordina
 	case "request_repair":
 		h.coordinatorEndRequestLocked(r)
 		h.installReviewRepairLocked(wait, waitPlan, false)
-		launches = append(launches, func() { h.advanceRecipeLocked(wait.route.work) })
+		launches = append(launches, func() { h.advanceRecipeLocked(wait.route.work, cut != nil) })
 		h.peerFinishLocked(r.route, "repair_requested", nil)
 	case "accept", "redirect":
 		h.coordinatorEndRequestLocked(r)

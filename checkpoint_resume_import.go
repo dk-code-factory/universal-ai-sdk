@@ -229,7 +229,7 @@ func checkpointRecoveryDraft(h *Collaboration, av checkpointAuthorityEvidence, h
 			w.delivery.Phase = "settled"
 		}
 		if v.Mode != "legacy" {
-			w.assigned = &assignedWorkRecord{context: life, execution: life, cancelExecution: cancel, reports: map[string]*workReportRecord{}, row: AssignedWorkSnapshot{CollaborationID: h.id, WorkID: v.WorkID, Goal: w.row.Goal, Status: WorkStatus(v.State), Revision: v.OwnerRevision, Deadline: w.limitDeadline, CancellationRequested: v.CancellationRequested, Settled: v.Settled}}
+			w.assigned = &assignedWorkRecord{context: life, execution: life, cancelExecution: cancel, reports: map[string]*workReportRecord{}, row: AssignedWorkSnapshot{CollaborationID: h.id, WorkID: v.WorkID, Goal: w.row.Goal, Status: WorkStatus(v.State), Revision: v.OwnerRevision, Deadline: w.limitDeadline, CancellationRequested: v.CancellationRequested, Settled: v.Settled, Err: checkpointRecoveryError(v.Error)}}
 		}
 		if v.Mode == "pipeline" {
 			w.pipeline = &pipelineRoot{}

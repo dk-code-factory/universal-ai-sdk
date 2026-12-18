@@ -427,6 +427,28 @@ func (h *Collaboration) checkpointWorkLocked(w *collaborationWork, state string,
 	h.checkpointOwners.works[w] = owner
 	delete(h.checkpointOwners.pendingWorks, w)
 }
+
+// Recipe evidence has its own finite journal admission. It cannot consume the
+// original work's protected publication and terminal credit.
+func (h *Collaboration) checkpointRecipeRevisionLocked(w *collaborationWork, revision uint64) error {
+	if h.journal == nil {
+		return nil
+	}
+	owner := h.checkpointOwners.works[w]
+	v := *owner.row.Work
+	v.OwnerRevision = revision
+	owner.row.Work = &v
+	id, err := h.checkpointReserve("recipe_work", 1, 1, 1)
+	if err != nil {
+		return err
+	}
+	if err = h.checkpointCommitLocked(id, "work", true, true, owner.row); err != nil {
+		_ = h.journal.cancel(id)
+		return err
+	}
+	h.checkpointOwners.works[w] = owner
+	return nil
+}
 func (h *Collaboration) checkpointFailLocked(err error) {
 	// Cleanup must continue even when journal bounds are exhausted. This is a
 	// lifecycle failure, never evidence of complete or durably captured ownership.

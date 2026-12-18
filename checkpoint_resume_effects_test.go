@@ -145,7 +145,9 @@ func TestCheckpointResumeLivenessEvidenceLoss(t *testing.T) {
 					coordinatorFinishOnCleanup(t, ping)
 					livenessTick(f.h, clock, 50*time.Millisecond)
 					collabDone(t, entered)
+					collabEventually(t, func() bool { return livenessRow(t, f.h, "timer-effect", "a").Pings[0].Accepted })
 				}
+				originalPings := livenessRow(t, f.h, "timer-effect", "a").Pings
 				source := capturedCheckpoint(t, f.h)
 				if handler {
 					finish()
@@ -178,6 +180,10 @@ func TestCheckpointResumeLivenessEvidenceLoss(t *testing.T) {
 				journalError(t, err, nil)
 				h := r.owner.core
 				journalFailIf(t, !h.Snapshot().WorkLiveness[0].Retired, "import rearmed old timer")
+				if handler {
+					got, original := h.Snapshot().WorkLiveness[0].Pings[0], originalPings[0]
+					journalFailIf(t, !got.Accepted || got.TaskID != original.TaskID || got.Correlation != original.Correlation || got.AgentID != original.AgentID || got.AssignmentID != original.AssignmentID || got.AnnouncementTaskID != original.AnnouncementTaskID || got.Epoch != original.Epoch || got.State != original.State, "known ping attribution or acceptance was lost", got, original)
+				}
 				livenessTick(h, clock, time.Second)
 				capturedCheckpoint(t, h)
 				collabClose(t, h)

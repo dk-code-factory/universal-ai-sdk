@@ -878,7 +878,7 @@ func (h *Collaboration) loop(ctx context.Context) {
 				continue
 			}
 			h.mu.Lock()
-			if w := h.byID[command.CancelWorkID]; w != nil {
+			if w := h.byID[command.CancelWorkID]; w != nil && !w.historical {
 				h.retireLimitWorkLocked(w)
 				if w.assigned != nil {
 					h.assignedCancelLocked(w, context.Canceled)

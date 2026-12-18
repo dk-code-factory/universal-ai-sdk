@@ -54,7 +54,7 @@ func checkpointRecoveryCeilings(h *Collaboration, d checkpointStateDocument) err
 		if !ok || !v.IsValid() || !v.CanSet() || v.Kind() != reflect.Int && v.Kind() != reflect.Int64 {
 			return checkpointFailure(errCheckpointUnsupported, "recovery_owner_missing", nil)
 		}
-		if n > uint64(^uint(0)>>1) {
+		if n > uint64(^uint64(0)>>1) || v.OverflowInt(int64(n)) {
 			return checkpointFailure(errCheckpointLimit, "recovery_owner_bound", nil)
 		}
 		if n > 0 && (v.Int() == 0 || uint64(v.Int()) > n) {
