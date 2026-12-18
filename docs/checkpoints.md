@@ -121,11 +121,17 @@ it with a recapture, stale parent or another artifact after uncertain publicatio
 
 | Boundary | Visible/retained state and next action |
 | --- | --- |
-| Before publication, including temporary write/file sync/verification | Failure preserves the old confirmed target and cleans owned temporary state. A retry can use the same candidate after resolving the failure. |
+| Before publication, including temporary write/file sync/verification | The candidate is not published; the previous confirmed artifact remains retained. Temporary cleanup is attempted. After successful cleanup and correction of the original failure, the same candidate can be submitted again within the remaining store limits. |
 | Rename attempted, or later cancellation/synchronization/readback fails | Publication may be uncertain. The exact candidate remains pending; the visible target may still be old bytes or may be the candidate. |
 | Successful commit | Receipt is confirmed for the candidate's exact digest and header. |
 | Receipt lost or process reopened | Existing target bytes are validated and retained as pending, even if a prior process had a confirmed receipt. |
 | Corrupt/truncated/incompatible target | Open/read fails; temporary files are not treated as a committed fallback. |
+
+Cleanup can itself fail, leaving an owned temporary file and causing subsequent
+commits on that open store to return Busy. `Close` retries retained cleanup;
+check its returned error. Closing and reopening does not guarantee removal of
+every leftover file. Reopened target bytes remain pending until explicitly
+confirmed, as described below.
 
 `Confirm(ctx, pending.ArtifactDigest())` synchronizes and verifies the exact
 pending bytes and identity. It never publishes another write or advances lineage.
