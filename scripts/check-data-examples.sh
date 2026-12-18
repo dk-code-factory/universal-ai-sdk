@@ -20,11 +20,11 @@ expected={
  'retention':['durable=protected named-pin=protected history=collected budget=rejected'],
 }
 with tempfile.TemporaryDirectory(prefix='data-examples-') as directory:
+ command=['go','build']
+ if os.environ.get('DATA_EXAMPLE_RACE')=='1':command.append('-race')
+ subprocess.run(command+['-o',directory+'/']+['./examples/data/'+name for name in expected],cwd=repo,check=True,timeout=120)
  for name,assertions in expected.items():
   executable=Path(directory)/name
-  command=['go','build']
-  if os.environ.get('DATA_EXAMPLE_RACE')=='1':command.append('-race')
-  subprocess.run(command+['-o',str(executable),'./examples/data/'+name],cwd=repo,check=True,timeout=120)
   child=subprocess.Popen([str(executable)],cwd=repo,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,start_new_session=True)
   try:
    output,_=child.communicate(timeout=30)
