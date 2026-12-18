@@ -235,6 +235,11 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 		if (r.Kind == "liveness_handler") != handlerReservations[r.ReservationID] {
 			return checkpointFailure(errCheckpointInvalid, "handler_reservation", nil)
 		}
+		for _, c := range r.Changes {
+			if c.After != nil && c.After.Physical != nil && c.After.Physical.Handler != nil && c.After.Physical.Handler.Incomplete {
+				return checkpointFailure(errCheckpointInvalid, "handler_incomplete", nil)
+			}
+		}
 		if err := checkpointValidateReplacementPreparation(r, d.Journal.Records[:recordIndex], content, cutLimits, options.MaxRecordHistory); err != nil {
 			return err
 		}

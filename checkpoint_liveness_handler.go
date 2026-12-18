@@ -31,7 +31,7 @@ func checkpointHandlerValid(p *checkpointPhysicalRecord) bool {
 	if p.Retired || p.Invalidated || p.Invoked && p.Effects != "unknown" || !p.Invoked && p.Effects != "not_started" || p.Returned && v.State == "running" {
 		return false
 	}
-	return p.Owner == "liveness" && p.Kind == "handler" && p.TaskID == "" && !p.Accepted && p.Acceptance == "not_accepted" && p.InvocationKnown && p.Generation > 0 && p.Accounting == "not_applicable" && p.ProtocolReleased == false && v.Timer.Kind == "timer" && checkpointRecordReferenceValid(v.Timer) && v.Ordinal > 0 && v.Deadline.Present && v.Deadline.valid() && checkpointOneOf(v.State, "running", "handled", "failed", "stale", "timeout", "worker_limit") && v.LogicalError.valid() && checkpointOneOf(p.Phase, "pending", "running", "settled") && p.Returned == p.Settled && (p.Phase == "settled") == p.Settled && (p.Phase != "pending" || !p.Invoked) && (p.Phase != "running" || p.Invoked) && (!v.Late || p.Returned) && (!v.TimedOut || v.State == "timeout")
+	return p.Owner == "liveness" && p.Kind == "handler" && p.TaskID == "" && !p.Accepted && p.Acceptance == "not_accepted" && p.InvocationKnown && p.Generation > 0 && p.Accounting == "not_applicable" && !p.ProtocolReleased && v.Timer.Kind == "timer" && checkpointRecordReferenceValid(v.Timer) && v.Ordinal > 0 && v.Deadline.Present && v.Deadline.valid() && checkpointOneOf(v.State, "running", "handled", "failed", "stale", "timeout", "worker_limit") && v.LogicalError.valid() && checkpointOneOf(p.Phase, "pending", "running", "settled") && p.Returned == p.Settled && (p.Phase == "settled") == p.Settled && (p.Phase != "pending" || !p.Invoked) && (p.Phase != "running" || p.Invoked) && (!v.Late || p.Returned) && v.TimedOut == (v.State == "timeout")
 }
 func checkpointHandlerHistory(r checkpointJournalRecord, c checkpointJournalChange, previous []checkpointJournalRecord) error {
 	if c.Before != nil && c.Before.Physical != nil && c.Before.Physical.Handler != nil && (c.After == nil || c.After.Physical == nil || c.After.Physical.Handler == nil) {
@@ -45,6 +45,16 @@ func checkpointHandlerHistory(r checkpointJournalRecord, c checkpointJournalChan
 	v := p.Handler
 	if !checkpointHandlerValid(p) || r.Owner != "collaboration" || r.Kind != "liveness_handler" || r.Mutation != "physical" || r.Terminal != p.Settled || len(r.Changes) != 1 || r.Error != p.Error {
 		return fail()
+	}
+	for _, old := range previous {
+		if old.ReservationID == r.ReservationID && (old.Kind != "liveness_handler" || len(old.Changes) != 1 || old.Changes[0].After == nil || old.Changes[0].After.Kind != "physical" || old.Changes[0].After.ID != c.After.ID) {
+			return fail()
+		}
+		for _, change := range old.Changes {
+			if change.After != nil && change.After.Kind == "physical" && change.After.ID == c.After.ID && old.ReservationID != r.ReservationID {
+				return fail()
+			}
+		}
 	}
 	if c.Before == nil {
 		if p.Phase != "pending" || v.State != "running" || v.TimedOut || v.Late || v.Incomplete {
@@ -73,13 +83,6 @@ func checkpointHandlerHistory(r checkpointJournalRecord, c checkpointJournalChan
 	if before == nil || before.Handler == nil || before.Settled {
 		return fail()
 	}
-	for _, old := range previous {
-		for _, change := range old.Changes {
-			if change.After != nil && change.After.Kind == "physical" && change.After.ID == c.After.ID && old.ReservationID != r.ReservationID {
-				return fail()
-			}
-		}
-	}
 	a, b := *before, *p
 	av, bv := *a.Handler, *b.Handler
 	if av.Timer != bv.Timer || av.Ordinal != bv.Ordinal || av.Deadline != bv.Deadline || before.Invoked && !p.Invoked || av.TimedOut && !bv.TimedOut {
@@ -89,7 +92,8 @@ func checkpointHandlerHistory(r checkpointJournalRecord, c checkpointJournalChan
 	a.Phase, b.Phase, a.Effects, b.Effects = "", "", "", ""
 	a.Invoked, b.Invoked, a.Returned, b.Returned, a.Settled, b.Settled = false, false, false, false, false, false
 	a.Error, b.Error = checkpointSafeError{}, checkpointSafeError{}
-	if !reflect.DeepEqual(a, b) || p.Phase == "pending" || !p.Returned && (before.Phase != "pending" || p.Phase != "running") && !(before.Phase == "running" && v.State == "timeout" && v.TimedOut) {
+	step := p.Returned || before.Phase == "pending" && p.Phase == "running" || before.Phase == p.Phase && !av.TimedOut && bv.TimedOut
+	if !reflect.DeepEqual(a, b) || !step || before.Phase == "pending" && p.Returned && p.Invoked && !v.Incomplete {
 		return fail()
 	}
 	return nil
@@ -169,13 +173,13 @@ func (l *collaborationLiveness) checkpointHandlerObserveLocked(e *workLivenessEs
 	detail := *p.Handler
 	p.Handler = &detail
 	row := e.record.row.Escalations[e.index]
-	detail.State, detail.TimedOut, detail.LogicalError = row.State, e.timedOut, checkpointClassifyError(row.Err)
+	detail.State, detail.TimedOut, detail.LogicalError = row.State, row.State == "timeout", checkpointClassifyError(row.Err)
 	switch phase {
 	case "invoked":
 		p.Phase, p.Invoked, p.Effects = "running", true, "unknown"
 	case "returned":
 		p.Phase, p.Returned, p.Settled, p.Invoked, p.Error = "settled", true, true, invoked, checkpointClassifyError(cause)
-		detail.Late = e.timedOut || e.record.row.Retired || !l.escalationCurrentLocked(e)
+		detail.Late = detail.TimedOut || e.record.row.Retired || !l.escalationCurrentLocked(e)
 	}
 	detail.Incomplete = o.incomplete
 	if o.incomplete && phase != "returned" {

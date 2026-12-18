@@ -320,5 +320,89 @@ func TestCheckpointLivenessHandlerFailedObservationStillReturns(t *testing.T) {
 	f.h.mu.Unlock()
 	close(ping.finish)
 	collabEventually(t, func() bool { return !checkpointTimerRows(t, f.h)[0].Physical })
-	checkpointPipelineDocument(t, f.h)
+	err := checkpointValidateDocument(nativeDocument(t, f.h), checkpointReadLimits{MaxBytes: 64 << 20})
+	journalFailIf(t, !errors.Is(err, ErrCheckpointInvalid) || !strings.Contains(err.Error(), "handler_incomplete"), err)
+}
+
+func TestCheckpointLivenessHandlerDeadlineOrderings(t *testing.T) {
+	for _, pending := range []bool{false, true} {
+		t.Run(map[bool]string{false: "return_first", true: "pending_timeout"}[pending], func(t *testing.T) {
+			entered, release, exited := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			var once sync.Once
+			f, clock := checkpointHandlerFixture(t, true, func(context.Context, WorkEscalation) error { close(entered); <-release; close(exited); return nil })
+			t.Cleanup(func() { once.Do(func() { close(release) }) })
+			initial := checkpointTimerStart(t, f, "deadline-order")
+			checkpointTimerInitialDone(t, f, initial)
+			livenessTick(f.h, clock, 100*time.Millisecond)
+			ping := collabReceive(t, f.sessions)
+			clock.Advance(50 * time.Millisecond)
+			f.h.mu.Lock()
+			f.h.advanceLivenessLocked()
+			if pending {
+				clock.Advance(25 * time.Millisecond)
+				f.h.advanceLivenessLocked()
+			}
+			f.h.mu.Unlock()
+			collabDone(t, entered)
+			if !pending {
+				func() {
+					f.h.mu.Lock()
+					defer f.h.mu.Unlock()
+					clock.Advance(25 * time.Millisecond)
+					once.Do(func() { close(release) })
+					collabDone(t, exited)
+					for e := range f.h.liveness.handlers {
+						collabDone(t, e.context.Done())
+						journalFailIf(t, e.timedOut, "timer processor won return-first cut")
+					}
+				}()
+			} else {
+				once.Do(func() { close(release) })
+			}
+			collabEventually(t, func() bool { return checkpointHandlers(t, f.h)[0].Physical.Settled })
+			p := checkpointHandlers(t, f.h)[0].Physical
+			journalFailIf(t, !p.Handler.TimedOut || !p.Handler.Late || p.Handler.State != "timeout" || p.Handler.Incomplete || f.h.Err() != nil, p, f.h.Err())
+			f.h.mu.Lock()
+			f.h.liveness.retireLocked(f.h.liveness.rows[0], "cancelled")
+			f.h.mu.Unlock()
+			close(ping.finish)
+			collabEventually(t, func() bool { return !checkpointTimerRows(t, f.h)[0].Physical })
+			checkpointPipelineDocument(t, f.h)
+		})
+	}
+}
+
+func TestCheckpointLivenessHandlerExclusiveReservation(t *testing.T) {
+	entered, release := make(chan struct{}, 2), make(chan struct{})
+	var once sync.Once
+	f, clock := checkpointHandlerFixture(t, true, func(context.Context, WorkEscalation) error { entered <- struct{}{}; <-release; return nil })
+	t.Cleanup(func() { once.Do(func() { close(release) }) })
+	for _, id := range []string{"first", "second"} {
+		initial := checkpointTimerStart(t, f, id)
+		checkpointTimerInitialDone(t, f, initial)
+	}
+	livenessTick(f.h, clock, 100*time.Millisecond)
+	ping := collabReceive(t, f.sessions)
+	livenessTick(f.h, clock, 50*time.Millisecond)
+	collabReceive(t, entered)
+	collabReceive(t, entered)
+	s, _, _ := runtimeJournalState(t, f.h)
+	first := ""
+	checked := false
+	for i, r := range s.Records {
+		if r.Kind != "liveness_handler" || r.Changes[0].Before != nil {
+			continue
+		}
+		if first == "" {
+			first = r.ReservationID
+			continue
+		}
+		journalError(t, checkpointLivenessHistory(r, s.Records[:i]), nil)
+		r.ReservationID = first
+		journalFailIf(t, checkpointLivenessHistory(r, s.Records[:i]) == nil, "shared handler reservation accepted")
+		checked = true
+	}
+	journalFailIf(t, !checked, "missing second admission")
+	close(ping.finish)
+	once.Do(func() { close(release) })
 }
