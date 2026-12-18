@@ -193,6 +193,35 @@ func TestCheckpointResumeWrappedEffectEvidenceLoss(t *testing.T) {
 	}
 }
 
+func TestCheckpointResumeNarrowedEffectHistory(t *testing.T) {
+	f := checkpointEffectFixture(t, func(ctx context.Context) (string, error) {
+		for i := 0; i < 10; i++ {
+			if _, err := RunCollaborationEffect(ctx, fmt.Sprint("distinct-effect-", i), func(context.Context) (string, error) { return "completed", nil }); err != nil {
+				return "failed", err
+			}
+		}
+		return "completed", nil
+	}, CheckpointJournalOptions{PolicyRequirements: []CheckpointPolicyRequirement{{Kind: "status_policy", HostID: "status", Version: "v1"}, {Kind: "ownership_validator", HostID: "ownership", Version: "v1"}, {Kind: "grant_validator", HostID: "grant", Version: "v1"}}})
+	admitOwnershipWork(t, f, ownershipWork("effects", "a"))
+	session := collabReceive(t, f.sessions)
+	coordinatorFinishOnCleanup(t, session)
+	checkpointEffectGrant(t, f, session)
+	_, err := checkpointEffectCall(session)
+	journalError(t, err, nil)
+	source := capturedCheckpoint(t, f.h)
+	journalFailIf(t, len(f.h.Snapshot().WorkOwnership.Effects) != 11, "actual distinct effects missing")
+	finishPeerSession(session)
+	current := CheckpointCollaborationOptions{CollaborationOptions: CollaborationOptions{Peers: &PeerOptions{}, Coordinator: &CoordinatorOptions{Decisions: make(chan CoordinatorDecision), ValidateGrants: func(context.Context, CoordinatorRequest, CoordinatorDecision) error { return nil }}, Participants: &ParticipantOptions{}, AssignedWork: &AssignedWorkOptions{StatusPolicy: rejectWorkPolicy}, WorkOwnership: &WorkOwnershipOptions{MaxHistory: 8, Validate: func(context.Context, WorkTransaction, WorkOwnershipSnapshot) error { return nil }}}}
+	r, request, _ := resumeCandidates(t, source, current, false)
+	request.Authority = NewCheckpointRecoveryAuthority(func(context.Context, CheckpointReservationView) (CheckpointRecoveryExclusion, error) {
+		collabClose(t, f.h)
+		return CheckpointRecoveryExclusion{Context: context.Background(), Release: func() {}}, nil
+	})
+	_, err = r.Resume(context.Background(), request)
+	journalError(t, err, ErrWorkLimit)
+	journalFailIf(t, len(r.owner.core.Snapshot().Work) != 0, "over-limit effects published")
+}
+
 func TestCheckpointResumeLivenessEvidenceLoss(t *testing.T) {
 	for _, generic := range []bool{false, true} {
 		for _, handler := range []bool{false, true} {

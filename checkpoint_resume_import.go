@@ -304,7 +304,7 @@ func checkpointRecoveryDraft(h *Collaboration, av checkpointAuthorityEvidence, h
 	slices.SortFunc(s.work, func(a, b *collaborationWork) int {
 		return intCompare(a.delivery.AdmissionSequence, b.delivery.AdmissionSequence)
 	})
-	if len(s.work) > h.options.MaxWork || len(ownership.fences) > ownership.options.MaxHistory {
+	if len(s.work) > h.options.MaxWork || len(ownership.fences) > ownership.options.MaxHistory || len(ownership.effects) > ownership.options.MaxHistory {
 		return nil, ErrWorkLimit
 	}
 	for _, w := range s.work {
@@ -453,12 +453,8 @@ func (d *checkpointRecoveryImport) commitLocked(ctx, exclusion context.Context, 
 		s.leases[b.Participant] = lease
 		s.membershipRevision = epoch
 		if role == "supervisor" {
-			o := h.supervisor.options
-			life, stop := context.WithCancel(h.context)
-			s.supervisor = &collaborationSupervisor{options: o, alias: b.Participant, lease: lease, context: life, cancel: stop, queue: make(chan *supervisorRequest, o.MaxPending), results: h.supervisor.results, byRequest: map[string]*supervisorRequest{}, rootTurns: map[string]int{}, attached: true, roleID: receipt.incarnation}
-			if err := s.checkpointRecoverySupervisorHistory(av.Source.Journal.Records); err != nil {
-				return err
-			}
+			s.supervisor.alias, s.supervisor.lease = b.Participant, lease
+			s.supervisor.attached, s.supervisor.roleID = true, receipt.incarnation
 		}
 	}
 	if s.limits != nil {
@@ -537,7 +533,7 @@ func (d *checkpointRecoveryImport) commitLocked(ctx, exclusion context.Context, 
 	h.ownership.revision++
 	h.deliverySequence, h.activationSequence = lv.AdmissionSequence, lv.ActivationSequence
 	h.limits = s.limits
-	h.coordinator, h.peers, h.room, h.liveness = s.coordinator, s.peers, s.room, s.liveness
+	h.coordinator, h.peers, h.room, h.liveness, h.supervisor = s.coordinator, s.peers, s.room, s.liveness, s.supervisor
 	h.recovery = &CheckpointRecoveryState{Incarnation: receipt.incarnation, Source: receipt.source}
 	for _, w := range h.work {
 		if !w.delivery.Settled {
@@ -552,7 +548,6 @@ func (d *checkpointRecoveryImport) commitLocked(ctx, exclusion context.Context, 
 		c.forkReserved = false
 		c.lease = h
 		if r.view.Candidates[i].Role == "supervisor" {
-			h.supervisor = s.supervisor
 			go h.supervisorLoop(s.supervisor)
 			go func() {
 				select {

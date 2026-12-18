@@ -106,6 +106,43 @@ func TestCheckpointResumeSupervisorPreparedOutputAndBounds(t *testing.T) {
 	}
 }
 
+func TestCheckpointResumeDetachedSupervisorHistory(t *testing.T) {
+	for _, closed := range []bool{false, true} {
+		f := supervisorJournalFixture(t, SupervisorOptions{MaxRequests: 7, MaxTurns: 9, ResultCapacity: 11}, nil)
+		session := f.start(t, "detached")
+		peerPropose(t, session, "proposal", "b")
+		finishPeerSession(session)
+		call := collabReceive(t, f.calls)
+		supervisorSend(call, supervisorReplyFor(call, "reject"))
+		result := collabReceive(t, f.h.SupervisorResults())
+		journalFailIf(t, result.Decision == nil || !result.Decision.Applied, "source decision missing")
+		original := f.h.Snapshot().Supervisor
+		if closed {
+			collabClose(t, f.h)
+		} else {
+			journalError(t, f.h.DetachSupervisor(), nil)
+		}
+		source := capturedCheckpoint(t, f.h)
+		current := CheckpointCollaborationOptions{CollaborationOptions: CollaborationOptions{Peers: &PeerOptions{}, Coordinator: &CoordinatorOptions{Decisions: make(chan CoordinatorDecision)}}}
+		r, request, calls := resumeCandidates(t, source, current, closed)
+		h := r.owner.core
+		output := h.SupervisorResults()
+		journalFailIf(t, h.Snapshot().Supervisor != nil, "prepared core exposed imported supervisor history")
+		request.Authority = NewCheckpointRecoveryAuthority(func(context.Context, CheckpointReservationView) (CheckpointRecoveryExclusion, error) {
+			collabClose(t, f.h)
+			return CheckpointRecoveryExclusion{Context: context.Background(), Release: func() {}}, nil
+		})
+		_, err := r.Resume(context.Background(), request)
+		journalError(t, err, nil)
+		snapshot := h.Snapshot().Supervisor
+		journalFailIf(t, snapshot == nil || snapshot.Attached || snapshot.AgentID != original.AgentID || snapshot.Epoch != original.Epoch || len(snapshot.Records) != 1 || snapshot.Records[0].RequestID != result.RequestID || h.supervisor.lease != nil || h.supervisor.turns != 1 || h.supervisor.options.MaxTurns != 9 || output != h.SupervisorResults() || cap(output) != 11, "detached supervisor history or bounds changed", snapshot)
+		capturedCheckpoint(t, h)
+		collabClose(t, h)
+		preparedOutputClosed(t, output)
+		journalFailIf(t, calls.Load() != 3, "historical supervisor replay")
+	}
+}
+
 func TestCheckpointResumeOldCutAfterRealPostCutEffect(t *testing.T) {
 	for _, generic := range []bool{false, true} {
 		t.Run(map[bool]string{false: "tools", true: "bridge"}[generic], func(t *testing.T) {

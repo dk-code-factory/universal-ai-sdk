@@ -82,20 +82,21 @@ type supervisorRequest struct {
 	workActive, finished bool // exactly one request-owned supervisorActive reservation
 }
 type collaborationSupervisor struct {
-	options       SupervisorOptions
-	alias         string
-	lease         *collaborationLease
-	context       context.Context
-	cancel        context.CancelFunc
-	queue         chan *supervisorRequest
-	results       chan SupervisorResult
-	records       []*supervisorRequest
-	byRequest     map[string]*supervisorRequest
-	rootTurns     map[string]int
-	active, turns int
-	policies      int
-	roleID        string
-	attached      bool
+	options        SupervisorOptions
+	alias          string
+	lease          *collaborationLease
+	context        context.Context
+	cancel         context.CancelFunc
+	queue          chan *supervisorRequest
+	results        chan SupervisorResult
+	records        []*supervisorRequest
+	byRequest      map[string]*supervisorRequest
+	rootTurns      map[string]int
+	active, turns  int
+	policies       int
+	roleID         string
+	attached       bool
+	historicalRole *checkpointParticipantRecord // Original role evidence, without lease authority.
 }
 
 func normalizeSupervisorOptions(o SupervisorOptions) (SupervisorOptions, error) {
@@ -322,10 +323,15 @@ func copySupervisorResult(r SupervisorResult) SupervisorResult {
 }
 func (h *Collaboration) supervisorSnapshotLocked() *SupervisorSnapshot {
 	s := h.supervisor
-	if s == nil || s.lease == nil {
+	if s == nil || h.prepared {
 		return nil
 	}
-	out := &SupervisorSnapshot{Participant: s.alias, AgentID: s.lease.agent.c.id, Epoch: s.lease.revision, Attached: s.attached}
+	out := &SupervisorSnapshot{Participant: s.alias, Attached: s.attached}
+	if s.lease != nil {
+		out.AgentID, out.Epoch = s.lease.agent.c.id, s.lease.revision
+	} else if p := s.historicalRole; p != nil {
+		out.AgentID, out.Epoch = p.AgentID, p.LeaseRevision
+	}
 	for _, r := range s.records {
 		out.Records = append(out.Records, copySupervisorResult(r.record))
 	}

@@ -1,6 +1,7 @@
 package agents
 
 import (
+	"context"
 	"encoding/json"
 	"reflect"
 	"slices"
@@ -8,32 +9,36 @@ import (
 )
 
 func checkpointRecoverySupervisor(h *Collaboration, d checkpointStateDocument, options SupervisorOptions) error {
+	var latest *checkpointParticipantRecord
 	for _, row := range d.Records {
-		if p := row.Participant; p != nil && p.Current && p.Role == "supervisor" {
-			o, err := normalizeSupervisorOptions(options)
-			if err != nil {
-				return err
-			}
-			known := 0
-			for _, row := range d.Records {
-				if c := row.Policy; c != nil && c.Configuration != nil {
-					for _, bound := range c.Configuration.Capacities {
-						if strings.HasPrefix(bound.Kind, "supervisor.") {
-							known++
-						}
+		if p := row.Participant; p != nil && p.Role == "supervisor" && (latest == nil || p.Current || !latest.Current && p.LeaseRevision > latest.LeaseRevision) {
+			latest = p
+		}
+	}
+	if p := latest; p != nil {
+		o, err := normalizeSupervisorOptions(options)
+		if err != nil {
+			return err
+		}
+		known := 0
+		for _, row := range d.Records {
+			if c := row.Policy; c != nil && c.Configuration != nil {
+				for _, bound := range c.Configuration.Capacities {
+					if strings.HasPrefix(bound.Kind, "supervisor.") {
+						known++
 					}
-					for _, bound := range c.Configuration.Timeouts {
-						if bound.Kind == "supervisor.turn" {
-							known++
-						}
+				}
+				for _, bound := range c.Configuration.Timeouts {
+					if bound.Kind == "supervisor.turn" {
+						known++
 					}
 				}
 			}
-			if known != 9 {
-				return checkpointFailure(errCheckpointUnsupported, "recovery_supervisor_bounds", nil)
-			}
-			h.supervisor = &collaborationSupervisor{options: o, alias: p.Participant, context: h.context, cancel: func() {}, queue: make(chan *supervisorRequest), results: make(chan SupervisorResult)}
 		}
+		if known != 9 {
+			return checkpointFailure(errCheckpointUnsupported, "recovery_supervisor_bounds", nil)
+		}
+		h.supervisor = &collaborationSupervisor{options: o, alias: p.Participant, historicalRole: p, context: h.context, cancel: func() {}, queue: make(chan *supervisorRequest), results: make(chan SupervisorResult)}
 	}
 	return nil
 }
@@ -163,6 +168,13 @@ func (s *Collaboration) checkpointRecoveryOwners(h *Collaboration, av checkpoint
 	}
 	if err := s.checkpointRecoveryCoordination(av.Source.Journal.Records); err != nil {
 		return err
+	}
+	if h.supervisor != nil {
+		life, cancel := context.WithCancel(h.context)
+		s.supervisor = &collaborationSupervisor{options: h.supervisor.options, alias: h.supervisor.alias, historicalRole: h.supervisor.historicalRole, context: life, cancel: cancel, queue: h.supervisor.queue, results: h.supervisor.results, byRequest: map[string]*supervisorRequest{}, rootTurns: map[string]int{}}
+		if err := s.checkpointRecoverySupervisorHistory(av.Source.Journal.Records); err != nil {
+			return err
+		}
 	}
 	if err := s.checkpointRecoveryPipeline(av.Source.Journal.Records); err != nil {
 		return err
