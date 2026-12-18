@@ -182,20 +182,22 @@ type CoordinatorSnapshot struct {
 }
 
 type coordinatorRecord struct {
-	checkpoint         *checkpointCoordinatorObserver
-	row                CoordinatorRecord
-	route              *peerRoute
-	root               *coordinatorRecord
-	parent             *coordinatorRecord
-	repairs            int
-	done               chan struct{}
-	timer              CollaborationTimer
-	validating         bool
-	selfPermit         *participantSelfPermit
-	participantReceipt *PeerReceipt
-	deadline           time.Time
+	checkpointDecisionID string
+	checkpoint           *checkpointCoordinatorObserver
+	row                  CoordinatorRecord
+	route                *peerRoute
+	root                 *coordinatorRecord
+	parent               *coordinatorRecord
+	repairs              int
+	done                 chan struct{}
+	timer                CollaborationTimer
+	validating           bool
+	selfPermit           *participantSelfPermit
+	participantReceipt   *PeerReceipt
+	deadline             time.Time
 }
 type collaborationCoordinator struct {
+	checkpointAudits   map[string]string
 	replacementOptions *ReplacementOptions
 	replacements       map[string]*replacementRecord
 	replacementOrder   []*replacementRecord
@@ -503,7 +505,7 @@ func (h *Collaboration) coordinatorClosedLocked() {
 func (h *Collaboration) coordinatorRecordDecisionLocked(r *coordinatorRecord, d CoordinatorDecision, err error, participantErr ...error) {
 	c := h.coordinator
 	// In-flight validators reserve their eventual terminal history slots.
-	if len(c.decisions)+c.workers >= c.options.MaxDecisions {
+	if len(c.decisions)+c.workers >= c.options.MaxDecisions && !(r != nil && err == nil && r.checkpointDecisionID == d.ID) {
 		h.stopLocked(ErrCollaborationOverflow)
 		return
 	}
@@ -514,15 +516,33 @@ func (h *Collaboration) coordinatorRecordDecisionLocked(r *coordinatorRecord, d 
 	if err == nil {
 		result.State = d.Kind
 	}
-	c.decisions = append(c.decisions, copyCoordinatorResult(result))
-	if _, exists := c.byDecision[d.ID]; !exists && peerName(d.ID) {
-		c.byDecision[d.ID] = copyCoordinatorResult(result)
+	if r != nil && err == nil && r.checkpointDecisionID == d.ID {
+		r.checkpointDecisionID = ""
+	} else {
+		if err != nil {
+			disposition := "rejected"
+			if err == ErrPeerConflict {
+				disposition = "conflict"
+			} else if r != nil && d.Revision != h.coordinatorRevisionLocked() {
+				disposition = "stale"
+			}
+			if e := h.checkpointDecisionAuditLocked(d, disposition, err); e != nil {
+				h.checkpointFailLocked(e)
+			}
+		}
+		h.coordinatorStoreDecisionLocked(r, result)
+	}
+	h.supervisorDecisionResultLocked(result)
+	h.coordinatorPublishLocked(result)
+}
+func (h *Collaboration) coordinatorStoreDecisionLocked(r *coordinatorRecord, result CoordinatorResult) {
+	h.coordinator.decisions = append(h.coordinator.decisions, copyCoordinatorResult(result))
+	if _, exists := h.coordinator.byDecision[result.Decision.ID]; !exists && peerName(result.Decision.ID) {
+		h.coordinator.byDecision[result.Decision.ID] = copyCoordinatorResult(result)
 	}
 	if r != nil {
 		r.row.Decisions = append(r.row.Decisions, copyCoordinatorResult(result))
 	}
-	h.supervisorDecisionResultLocked(result)
-	h.coordinatorPublishLocked(result)
 }
 func (h *Collaboration) coordinatorDecision(input CoordinatorDecision) {
 	h.mu.Lock()
@@ -539,7 +559,12 @@ func (h *Collaboration) coordinatorDecision(input CoordinatorDecision) {
 	d := copyCoordinatorDecision(input)
 	if pending, ok := c.inFlight[d.ID]; ok {
 		if !reflect.DeepEqual(pending, d) {
+			if e := h.checkpointDecisionAuditLocked(d, "conflict", ErrPeerConflict); e != nil {
+				h.checkpointFailLocked(e)
+			}
 			h.stopLocked(ErrPeerConflict)
+		} else if e := h.checkpointDecisionAuditLocked(d, "observed", nil); e != nil {
+			h.checkpointFailLocked(e)
 		}
 		h.mu.Unlock()
 		return
@@ -553,6 +578,9 @@ func (h *Collaboration) coordinatorDecision(input CoordinatorDecision) {
 	}
 	if old, ok := c.byDecision[d.ID]; ok {
 		if reflect.DeepEqual(old.Decision, d) {
+			if e := h.checkpointDecisionAuditLocked(d, "observed", old.Err); e != nil {
+				h.checkpointFailLocked(e)
+			}
 			h.coordinatorPublishLocked(old)
 			h.mu.Unlock()
 			return
@@ -571,6 +599,12 @@ func (h *Collaboration) coordinatorDecision(input CoordinatorDecision) {
 		return
 	}
 	r := c.byID[d.RequestID]
+	if e := h.checkpointReserveDecisionLocked(d); e != nil {
+		h.coordinatorRecordDecisionLocked(r, d, e)
+		h.checkpointFailLocked(e)
+		h.mu.Unlock()
+		return
+	}
 	err := h.coordinatorCheckLocked(r, d)
 	if err == nil {
 		err = h.coordinatorVariantLocked(r, d)

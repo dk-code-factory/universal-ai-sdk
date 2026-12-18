@@ -427,8 +427,14 @@ func (h *Collaboration) replacementDecisionLocked(r *replacementRecord, d Coordi
 	c := h.coordinator
 	if old, ok := c.byDecision[d.ID]; ok {
 		if reflect.DeepEqual(old.Decision, d) {
+			if e := h.checkpointDecisionAuditLocked(d, "observed", old.Err); e != nil {
+				h.checkpointFailLocked(e)
+			}
 			h.coordinatorPublishLocked(old)
 		} else {
+			if e := h.checkpointDecisionAuditLocked(d, "conflict", ErrPeerConflict); e != nil {
+				h.checkpointFailLocked(e)
+			}
 			h.stopLocked(ErrPeerConflict)
 		}
 		return
@@ -597,8 +603,8 @@ func (h *Collaboration) reserveReplacementCandidateLocked(r *replacementRecord) 
 	return nil
 }
 
-// A synchronous output stop cannot interrupt the lock-protected replacement
-// write set. It runs with ordinary stop semantics after all writes and controller
+// A synchronous output stop cannot interrupt a lock-protected coordinator or
+// replacement write set. It runs with ordinary stop semantics after all writes and controller
 // unlocks, exactly as a concurrent Stop/Close caller waiting for h.mu would.
 type replacementCommitStop struct {
 	requested bool

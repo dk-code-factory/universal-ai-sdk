@@ -43,7 +43,7 @@ func (j *checkpointJournal) beginBatch(protected ...checkpointValidationCredit) 
 		j.producerMu.Unlock()
 		return nil, checkpointFailure(errCheckpointLimit, "journal_batch_bytes", nil)
 	}
-	draft := &checkpointJournal{transientValidation: j.transientValidation + cost, snapshot: j.snapshot, rows: slices.Clone(j.rows), reservations: maps.Clone(j.reservations), ids: maps.Clone(j.ids), history: maps.Clone(j.history), next: j.next, terminalHistory: j.terminalHistory}
+	draft := &checkpointJournal{decisionBatch: j.decisionBatch, replacementBatch: j.replacementBatch, transientValidation: j.transientValidation + cost, snapshot: j.snapshot, rows: slices.Clone(j.rows), reservations: maps.Clone(j.reservations), ids: maps.Clone(j.ids), history: maps.Clone(j.history), next: j.next, terminalHistory: j.terminalHistory}
 	draft.rowBytes = maps.Clone(j.rowBytes)
 	draft.snapshot.Records = slices.Clone(j.snapshot.Records)
 	return &checkpointJournalBatch{j, draft, terminal, acceptance}, nil

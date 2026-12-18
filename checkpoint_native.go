@@ -240,6 +240,9 @@ func checkpointNativeGraph(v *checkpointNativeRecord, x *checkpointIdentityIndex
 
 // Called under h.mu before the intent can reach an outside-lock submission.
 func (h *Collaboration) checkpointNativeIntentLocked(r *collaborationIntentRequest) error {
+	if r.checkpoint != nil {
+		return nil
+	}
 	if h.journal == nil {
 		return nil
 	}

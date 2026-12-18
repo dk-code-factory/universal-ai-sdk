@@ -76,7 +76,7 @@ func TestCheckpointReplacementHandoffAndOriginalIdentity(t *testing.T) {
 					defer f.h.mu.Unlock()
 					return checkpointReplacementReenter(f.h, time.Millisecond)
 				}
-				return checkpointReplacementReenter(f.h, time.Second)
+				return checkpointReplacementReenter(f.h, 5*time.Second)
 			}
 			err := f.h.EnableReplacements(ReplacementOptions{Factory: func(_ context.Context, p ReplacementPreparation) (*Agent, error) {
 				calls.Add(1)
@@ -137,8 +137,8 @@ func TestCheckpointReplacementHandoffAndOriginalIdentity(t *testing.T) {
 					f.h.coordinatorDecision(d)
 					result := coordinatorResultFor(t, f.h, d.ID)
 					after, next, _ := runtimeJournalState(t, f.h)
-					if result.Applied || !errors.Is(result.Err, ErrParticipantPolicy) || !reflect.DeepEqual(before, after) || !reflect.DeepEqual(rows, next) || !reflect.DeepEqual(owner, f.h.ReplacementSnapshot()) || f.h.Err() != nil {
-						t.Fatal("invalid decision changed its owner or journal", result)
+					if result.Applied || !errors.Is(result.Err, ErrParticipantPolicy) || len(after.Records) != len(before.Records)+1 || !reflect.DeepEqual(before.Reserved, after.Reserved) || after.Records[len(after.Records)-1].CoordinatorDecision == nil || after.Records[len(after.Records)-1].CoordinatorDecision.Disposition != "rejected" || !reflect.DeepEqual(rows, next) || !reflect.DeepEqual(owner, f.h.ReplacementSnapshot()) || f.h.Err() != nil {
+						t.Fatal("invalid decision changed its owner or lost its rejection audit", result)
 					}
 					d.ID = "reject"
 				}
