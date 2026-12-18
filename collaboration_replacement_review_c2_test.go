@@ -330,6 +330,11 @@ func TestReplacementLivenessOverflowStopsAfterCompleteTransfer(t *testing.T) {
 	// Both reserved and accepted ping receipts remain buffered. Retirement's
 	// logical invalidation publishes one more receipt synchronously under h.mu.
 	admitOwnershipWork(t, f, ownershipWork("other-live-owner", "a"))
+	// Admission precedes native queue acceptance, which changes the work read
+	// set. Capture replacement approval only after that second task is queued.
+	collabEventually(t, func() bool {
+		return findOwnershipWork(t, f.h, "other-live-owner").Assignments[0].TaskID != ""
+	})
 	before := f.h.Snapshot()
 	request := replacementRequest(t, f.h, "liveness-output-stop")
 	if len(request.Assignments) != 2 || before.Err != nil {
