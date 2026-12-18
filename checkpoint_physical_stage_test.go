@@ -325,6 +325,28 @@ func TestCheckpointPhysicalActualRetiredEffect(t *testing.T) {
 	collabReceive(t, f.h.AssignedOutcomes())
 }
 
+func physicalReplacementFact(t *testing.T, o *collaborationOwnership, agent, request, kind, phase string, settled bool) {
+	t.Helper()
+	member := physicalFence(t, o, "participant", agent)
+	found := 0
+	for _, fact := range member.historical.Facts {
+		if fact.Observation == nil || fact.Superseded || fact.Observation.Kind != kind {
+			continue
+		}
+		v := fact.Observation.ReplacementPreparation
+		if v == nil || v.Request.RequestID != request {
+			continue
+		}
+		found++
+		if v.Phase != phase || !v.Invoked || v.Request.SourceAgentID != agent || v.Request.Participant != "a" || fact.PhysicalSettled != settled {
+			t.Fatal("actual replacement fact changed", kind, v, fact.PhysicalSettled)
+		}
+	}
+	if found != 1 {
+		t.Fatal("missing or duplicated actual replacement fact", kind, found)
+	}
+}
+
 func TestCheckpointPhysicalActualH1Lineage(t *testing.T) {
 	for _, legacy := range []bool{false, true} {
 		t.Run(map[bool]string{false: "assigned", true: "legacy"}[legacy], func(t *testing.T) {
@@ -369,6 +391,7 @@ func TestCheckpointPhysicalActualH1Lineage(t *testing.T) {
 			replacementApprove(t, f.h, record)
 			collabDone(t, factory)
 			plan, o := physicalStage(t, checkpointPublicDocument(t, capturedCheckpoint(t, f.h)))
+			physicalReplacementFact(t, o, old.request.AgentID, record.Preparation.RequestID, "replacement_factory", "factory", false)
 			member := physicalFence(t, o, "participant", old.request.AgentID)
 			if member.historicalSettled() {
 				t.Fatal("held factory settled")
@@ -376,7 +399,9 @@ func TestCheckpointPhysicalActualH1Lineage(t *testing.T) {
 			physicalInertClose(t, plan)
 			factoryOnce.Do(func() { close(releaseFactory) })
 			collabDone(t, validator)
-			plan, _ = physicalStage(t, checkpointPublicDocument(t, capturedCheckpoint(t, f.h)))
+			plan, o = physicalStage(t, checkpointPublicDocument(t, capturedCheckpoint(t, f.h)))
+			physicalReplacementFact(t, o, old.request.AgentID, record.Preparation.RequestID, "replacement_factory", "factory_returned", true)
+			physicalReplacementFact(t, o, old.request.AgentID, record.Preparation.RequestID, "replacement_validator", "validator", false)
 			physicalInertClose(t, plan)
 			validatorOnce.Do(func() { close(releaseValidator) })
 			result := replacementAwait(t, f.h, request.ID, func(r ReplacementRecord) bool { return r.Applied || r.Err != nil })
@@ -384,6 +409,8 @@ func TestCheckpointPhysicalActualH1Lineage(t *testing.T) {
 				t.Fatal(result)
 			}
 			plan, o = physicalStage(t, checkpointPublicDocument(t, capturedCheckpoint(t, f.h)))
+			physicalReplacementFact(t, o, old.request.AgentID, record.Preparation.RequestID, "replacement_factory", "factory_returned", true)
+			physicalReplacementFact(t, o, old.request.AgentID, record.Preparation.RequestID, "replacement_validator", "validator_returned", true)
 			oldMember := physicalFence(t, o, "participant", old.request.AgentID)
 			newMember := physicalFence(t, o, "participant", candidate.c.id)
 			if oldMember.historical.Lineage != "atomic_h1_retired" || newMember.historical.Lineage != "atomic_h1_current" || !newMember.historical.PostCutUnknown || oldMember.historicalSettled() {
