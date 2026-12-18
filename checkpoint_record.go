@@ -196,28 +196,29 @@ type checkpointStatusRecord struct {
 	Error           checkpointSafeError    `json:"error"`
 }
 type checkpointPhysicalRecord struct {
-	ProtocolReleased bool                `json:"protocolReleased"`
-	InvocationKnown  bool                `json:"invocationKnown"`
-	Invoked          bool                `json:"invoked"`
-	WorkID           string              `json:"workId"`
-	AssignmentID     string              `json:"assignmentId"`
-	Participant      string              `json:"participant"`
-	AgentID          string              `json:"agentId"`
-	TaskID           string              `json:"taskId"`
-	Epoch            uint64              `json:"epoch"`
-	Owner            string              `json:"owner"`
-	Kind             string              `json:"kind"`
-	Phase            string              `json:"phase"`
-	Generation       uint64              `json:"generation"`
-	Accepted         bool                `json:"accepted"`
-	Returned         bool                `json:"returned"`
-	Settled          bool                `json:"settled"`
-	Invalidated      bool                `json:"invalidated"`
-	Retired          bool                `json:"retired"`
-	Acceptance       string              `json:"acceptance"`
-	Effects          string              `json:"effects"`
-	Accounting       string              `json:"accounting"`
-	Error            checkpointSafeError `json:"error"`
+	Handler          *checkpointHandlerLineage `json:"handler,omitempty"`
+	ProtocolReleased bool                      `json:"protocolReleased"`
+	InvocationKnown  bool                      `json:"invocationKnown"`
+	Invoked          bool                      `json:"invoked"`
+	WorkID           string                    `json:"workId"`
+	AssignmentID     string                    `json:"assignmentId"`
+	Participant      string                    `json:"participant"`
+	AgentID          string                    `json:"agentId"`
+	TaskID           string                    `json:"taskId"`
+	Epoch            uint64                    `json:"epoch"`
+	Owner            string                    `json:"owner"`
+	Kind             string                    `json:"kind"`
+	Phase            string                    `json:"phase"`
+	Generation       uint64                    `json:"generation"`
+	Accepted         bool                      `json:"accepted"`
+	Returned         bool                      `json:"returned"`
+	Settled          bool                      `json:"settled"`
+	Invalidated      bool                      `json:"invalidated"`
+	Retired          bool                      `json:"retired"`
+	Acceptance       string                    `json:"acceptance"`
+	Effects          string                    `json:"effects"`
+	Accounting       string                    `json:"accounting"`
+	Error            checkpointSafeError       `json:"error"`
 }
 type checkpointFenceRecord struct {
 	OwnershipRevision uint64                 `json:"ownershipRevision,omitempty"`

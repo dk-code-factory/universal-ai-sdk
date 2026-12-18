@@ -243,6 +243,9 @@ func checkpointValidateStateRecord(r checkpointStateRecord, c checkpointContentC
 		}
 	case "physical":
 		v := r.Physical
+		if !checkpointHandlerValid(v) {
+			return checkpointFailure(errCheckpointInvalid, "handler_record", nil)
+		}
 		valid = v.Accepted == (v.Acceptance == "accepted") && (!v.ProtocolReleased || v.Kind == "callback") && (!v.Invoked || v.InvocationKnown) && checkpointOptionalLabel(v.WorkID) && checkpointOptionalLabel(v.AssignmentID) && checkpointOptionalLabel(v.Participant) && checkpointOptionalLabel(v.AgentID) && checkpointOptionalLabel(v.TaskID) && checkpointOneOf(v.Owner, "delivery", "ownership", "peer", "coordinator", "work", "liveness", "supervisor", "participant_policy", "controller", "accounting", "pipeline") && checkpointOneOf(v.Kind, "native", "delivery", "policy", "validator", "callback", "wrapped_effect", "ping", "handler", "accounting") && checkpointOneOf(v.Phase, "reserved", "pending", "claimed", "submitting", "accepted", "running", "returned", "finalizing", "settled", "rejected", "invalidated") && checkpointOneOf(v.Acceptance, "not_accepted", "unknown", "accepted") && checkpointOneOf(v.Effects, "not_started", "unknown", "unresolved", "settled") && checkpointOneOf(v.Accounting, "not_applicable", "unknown", "pending", "observed") && v.Error.valid()
 		if v.AssignmentID != "" {
 			valid = valid && v.WorkID != "" && v.Epoch > 0 && v.AgentID != "" && v.Participant != ""

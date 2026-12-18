@@ -176,6 +176,7 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 	peerReservations := map[string]string{}
 	nativeReservations := map[string]bool{}
 	callbackReservations := map[string]bool{}
+	handlerReservations := map[string]bool{}
 	statusReservations := map[string]bool{}
 	supervisorReservations := map[string]bool{}
 	coordinatorReservations := map[string]string{}
@@ -187,6 +188,7 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 		}
 		nativeReservations[r.ID] = r.Kind == "native"
 		callbackReservations[r.ID] = r.Kind == "callback"
+		handlerReservations[r.ID] = r.Kind == "liveness_handler"
 		statusReservations[r.ID] = r.Kind == "status_policy"
 		supervisorReservations[r.ID] = r.Kind == "supervisor"
 		if checkpointOneOf(r.Kind, "coordinator_request", "coordinator_validator") {
@@ -229,6 +231,14 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 		}
 		if err := checkpointLivenessHistory(r, d.Journal.Records[:recordIndex]); err != nil {
 			return err
+		}
+		if (r.Kind == "liveness_handler") != handlerReservations[r.ReservationID] {
+			return checkpointFailure(errCheckpointInvalid, "handler_reservation", nil)
+		}
+		for _, c := range r.Changes {
+			if c.After != nil && c.After.Physical != nil && c.After.Physical.Handler != nil && c.After.Physical.Handler.Incomplete {
+				return checkpointFailure(errCheckpointInvalid, "handler_incomplete", nil)
+			}
 		}
 		if err := checkpointValidateReplacementPreparation(r, d.Journal.Records[:recordIndex], content, cutLimits, options.MaxRecordHistory); err != nil {
 			return err

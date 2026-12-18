@@ -11,11 +11,15 @@ import (
 
 func checkpointTimerFixture(t *testing.T, prebound bool, adjust func(*collaborationOptions)) (*assignedFixture, *coordinatorFakeClock) {
 	t.Helper()
+	return checkpointLivenessFixture(t, prebound, 2, adjust)
+}
+func checkpointLivenessFixture(t *testing.T, prebound bool, concurrency int, adjust func(*collaborationOptions)) (*assignedFixture, *coordinatorFakeClock) {
+	t.Helper()
 	input := make(chan AssignedWork, 8)
 	clock := newCoordinatorClock()
 	opts := collaborationOptions{Journal: &CheckpointJournalOptions{}, CollaborationOptions: CollaborationOptions{AssignedWork: &AssignedWorkOptions{Work: input, StatusPolicy: rejectWorkPolicy}, Peers: &PeerOptions{}, Coordinator: &CoordinatorOptions{Clock: clock}, Participants: &ParticipantOptions{}, WorkLiveness: livenessOptions(clock)}}
 	ownershipOptions(&opts.CollaborationOptions)
-	f := newPipelineAssignedFixture(t, prebound, 2, opts, adjust)
+	f := newPipelineAssignedFixture(t, prebound, concurrency, opts, adjust)
 	f.input = input
 	return f, clock
 }
