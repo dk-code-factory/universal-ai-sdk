@@ -51,3 +51,12 @@ again even for a checkpoint originally read under larger limits.
 `NativeResume` defaults off. Explicit requests return `ErrUnsupportedFeature`;
 capability advertisements and native fork support cannot enable this operation.
 Preparation makes no native or model calls and provides no activation method.
+
+New captures require `recovery_time_v1`, retaining original wall-clock capture
+and room lifetime evidence. Older artifacts remain readable and preparable;
+they cannot certify elapsed recovery time. Lifetime staging rejects backward
+clocks and overflow, preserves absolute work/root cutoffs, count reservations,
+journal validation/terminal credit, and original run/configured-name spending.
+Explicit current bounds can narrow original ceilings. Logical timer retirement
+retains physical ping uncertainty and creates no timers or new reservations.
+Staging remains inert; atomic activation and fresh continuation are separate.

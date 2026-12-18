@@ -220,7 +220,7 @@ func (p *CheckpointPreparation) ReserveCandidates(ctx context.Context, req Check
 	if err != nil {
 		return nil, err
 	}
-	if !reflect.DeepEqual(d.Features, checkpointRoleFeatures()) {
+	if !reflect.DeepEqual(d.Features, checkpointRoleFeatures()) && !reflect.DeepEqual(d.Features, checkpointTimeFeatures()) {
 		return bad(errCheckpointUnsupported, "reservation_roles")
 	}
 	current := map[string]checkpointStateRecord{}

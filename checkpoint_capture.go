@@ -220,7 +220,20 @@ func (h *Collaboration) captureCheckpointLocked(options CheckpointCaptureOptions
 	if identity.StoreID == "" {
 		identity.StoreID = newID()
 	}
-	d := checkpointStateDocument{Schema: 1, Identity: identity, OriginID: snapshot.OriginID, CollaborationID: h.id, Features: checkpointRoleFeatures(), Position: snapshot.Position, Content: snapshot.Options.Content, Records: rows, Journal: snapshot}
+	d := checkpointStateDocument{Schema: 1, Identity: identity, OriginID: snapshot.OriginID, CollaborationID: h.id, Features: checkpointTimeFeatures(), Position: snapshot.Position, Content: snapshot.Options.Content, Records: rows, Journal: snapshot}
+	d.Time, err = h.checkpointRecoveryTimeLocked()
+	if err != nil {
+		return nil, err
+	}
+	if options.Parent != nil {
+		parent, e := checkpointDecodeDocumentData(options.Parent.candidate.envelope.Payload, codec.limits)
+		if e != nil {
+			return nil, e
+		}
+		if parent.Time != nil && checkpointStampBefore(d.Time.Captured, parent.Time.Captured) {
+			return nil, checkpointFailure(errCheckpointConflict, "capture_clock", nil)
+		}
+	}
 	for _, row := range rows {
 		if row.Lifecycle != nil {
 			d.Lifecycle = *row.Lifecycle
