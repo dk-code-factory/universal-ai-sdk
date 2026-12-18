@@ -81,7 +81,7 @@ func replacementApprove(t *testing.T, h *Collaboration, r ReplacementRecord) Coo
 }
 func replacementAwait(t *testing.T, h *Collaboration, id string, match func(ReplacementRecord) bool) ReplacementRecord {
 	t.Helper()
-	deadline := time.After(3 * time.Second)
+	deadline := time.After(collabTestWait)
 	ticker := time.NewTicker(time.Millisecond)
 	defer ticker.Stop()
 	for {
