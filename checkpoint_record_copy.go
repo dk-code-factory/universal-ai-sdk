@@ -31,7 +31,7 @@ func checkpointRecordVariantValid(r checkpointStateRecord) bool {
 // Only concrete inert roots are accepted. The budget counts copied storage
 // (including string bytes), before allocation; it is not a JSON byte estimate.
 // Copies preserve nil versus empty slices. No artifact or native owner is read.
-func checkpointCopyData[T checkpointStateRecord | checkpointJournalRecord | checkpointJournalSnapshot | checkpointStateDocument](in T, maxBytes uint64) (T, error) {
+func checkpointCopyData[T checkpointStateRecord | checkpointJournalRecord | checkpointJournalSnapshot | checkpointStateDocument | checkpointAuthorityEvidence](in T, maxBytes uint64) (T, error) {
 	var out, zero T
 	v := reflect.ValueOf(in)
 	if maxBytes == 0 || maxBytes > 1<<30 || uint64(v.Type().Size()) > maxBytes {

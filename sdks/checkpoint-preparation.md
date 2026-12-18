@@ -60,3 +60,18 @@ journal validation/terminal credit, and original run/configured-name spending.
 Explicit current bounds can narrow original ceilings. Logical timer retirement
 retains physical ping uncertainty and creates no timers or new reservations.
 Staging remains inert; atomic activation and fresh continuation are separate.
+
+Authority staging additionally requires a validated, held complete candidate
+reservation and current Go implementations with explicit semantic identities.
+Unknown identities, missing implementations, incompatible installed recipes and
+conflicting coordinator consumers fail before activation. Terminal history also
+requires supported interpretation. Built-in declarations come from the common
+room, connection, review and compiled pipeline owners; omitted schemas are never
+installed as empty schemas. Plans retain original observations as host-only data.
+Old grants and self-update permits are marked for revocation. Unclaimed deliveries
+are superseded; claimed or dispatching deliveries remain unresolved with their
+exact original recipients. Fresh operation descriptors use reserved catalogs and
+current scopes; a scoped operation still requires a new work-scoped access grant.
+Audience projections require a current C5 policy, apply its visibility and preserve
+explicit omissions. Sources with C5 enabled require a current replacement policy.
+Neither profile text, model labels nor an omitted retry digest grants authority.

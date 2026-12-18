@@ -326,11 +326,20 @@ func (h *Collaboration) participantPatchLocked(metadata map[string]map[string]st
 	return nil
 }
 func (h *Collaboration) participantVisibleLocked(v ParticipantVisibility, owner string, a participantAudience) bool {
+	if !a.coordinator && (h.leases[a.alias] == nil || h.leases[a.alias].agent.c.id != a.agentID) {
+		return false
+	}
+	var groups map[string][]string
+	if h.peers != nil {
+		groups = h.peers.groups
+	}
+	return participantVisibilityAllows(v, owner, a, groups)
+}
+
+// Caller establishes exact live membership or a validated inert projection.
+func participantVisibilityAllows(v ParticipantVisibility, owner string, a participantAudience, groups map[string][]string) bool {
 	if a.coordinator {
 		return v.Coordinator
-	}
-	if h.leases[a.alias] == nil || h.leases[a.alias].agent.c.id != a.agentID {
-		return false
 	}
 	if v.Participants || v.Self && owner == a.alias {
 		return true
@@ -341,7 +350,7 @@ func (h *Collaboration) participantVisibleLocked(v ParticipantVisibility, owner 
 		}
 	}
 	for _, name := range v.Groups {
-		for _, alias := range h.peers.groups[name] {
+		for _, alias := range groups[name] {
 			if alias == a.alias {
 				return true
 			}
