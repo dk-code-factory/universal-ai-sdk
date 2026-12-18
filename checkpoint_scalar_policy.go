@@ -26,6 +26,7 @@ type checkpointOwnerTimeout struct {
 	Nanoseconds int64  `json:"nanoseconds"`
 }
 type checkpointOwnerConfiguration struct {
+	PeerProposalHistory       bool                            `json:"peerProposalHistory,omitempty"`
 	Recipes                   *checkpointInstalledRecipes     `json:"recipes,omitempty"`
 	Version                   uint64                          `json:"version"`
 	OwnershipRevision         uint64                          `json:"ownershipRevision"`
@@ -57,6 +58,16 @@ func checkpointTimeoutKind(s string) bool {
 func checkpointValidateConfiguration(c checkpointOwnerConfiguration) bool {
 	if c.Version != 1 || len(c.Capacities) > 128 || len(c.Timeouts) > 32 || len(c.Requirements) > 16 {
 		return false
+	}
+	if c.PeerProposalHistory {
+		peer, coordinator := false, false
+		for _, v := range c.Capacities {
+			peer = peer || v.Kind == "peer.pending"
+			coordinator = coordinator || v.Kind == "coordinator.requests"
+		}
+		if !peer || coordinator {
+			return false
+		}
 	}
 	for i, v := range c.Capacities {
 		if !checkpointCapacityKind(v.Kind) || i > 0 && c.Capacities[i-1].Kind >= v.Kind {

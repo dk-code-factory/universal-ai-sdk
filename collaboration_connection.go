@@ -521,12 +521,17 @@ func isRecipeExhaustion(err error) bool { return errors.Is(err, ErrReviewReviseE
 // Recipe generations cover causal evidence, independent of native answer and
 // permit occupancy. W1 also checks its ordinary report/native-evidence revision.
 func (h *Collaboration) advanceRecipeLocked(w *collaborationWork) {
+	if w.historical {
+		return
+	}
 	if w.recipeRevision == ^uint64(0) {
 		h.stopLocked(ErrWorkLimit)
 		return
 	}
 	w.recipeRevision++
-	h.assignedAdvanceLocked(w)
+	if h.assignedAdvanceLocked(w) {
+		h.checkpointWorkLocked(w, "", false, false, "", nil)
+	}
 }
 func (h *Collaboration) recipeReadSetLocked() string {
 	return h.recipeReadSetAfterSupervisorTurnLocked(nil)

@@ -185,13 +185,19 @@ func (h *Collaboration) captureCheckpointLocked(options CheckpointCaptureOptions
 	if err != nil {
 		return nil, err
 	}
+	historicalCut, covered := h.checkpointRecoveryCoverageLocked(snapshot, codec.limits)
+	if !covered {
+		return fail()
+	}
 	if !h.checkpointCoverageLocked(snapshot, rows, controllers) {
 		return fail()
 	}
 	physical := map[string]checkpointPhysicalRecord{}
+	physicalSequence := map[string]uint64{}
 	for _, record := range snapshot.Records {
 		if record.Native != nil {
 			physical[record.Native.IntentID] = record.Native.Physical
+			physicalSequence[record.Native.IntentID] = record.Sequence
 		}
 	}
 	for id, observer := range observers {
@@ -200,7 +206,7 @@ func (h *Collaboration) captureCheckpointLocked(options CheckpointCaptureOptions
 		}
 	}
 	for id, p := range physical {
-		if !p.Settled && observers[id] == nil {
+		if !p.Settled && observers[id] == nil && physicalSequence[id] > historicalCut {
 			return fail()
 		}
 	}
@@ -220,7 +226,11 @@ func (h *Collaboration) captureCheckpointLocked(options CheckpointCaptureOptions
 	if identity.StoreID == "" {
 		identity.StoreID = newID()
 	}
-	d := checkpointStateDocument{Schema: 1, Identity: identity, OriginID: snapshot.OriginID, CollaborationID: h.id, Features: checkpointTimeFeatures(), Position: snapshot.Position, Content: snapshot.Options.Content, Records: rows, Journal: snapshot}
+	features := checkpointTimeFeatures()
+	if h.recovery != nil || h.peers != nil && h.coordinator == nil {
+		features = checkpointRecoveryFeatures()
+	}
+	d := checkpointStateDocument{Schema: 1, Identity: identity, OriginID: snapshot.OriginID, CollaborationID: h.id, Features: features, Position: snapshot.Position, Content: snapshot.Options.Content, Records: rows, Journal: snapshot}
 	d.Time, err = h.checkpointRecoveryTimeLocked()
 	if err != nil {
 		return nil, err
@@ -328,8 +338,22 @@ func (h *Collaboration) checkpointCoverageLocked(snapshot checkpointJournalSnaps
 		}
 		for _, a := range allWorkAssignments(w) {
 			v := a.row
-			v.Unowned, v.Retired, v.ContinuationBlocked = a.lease == nil, a.retired, a.blocked
+			if !w.historical {
+				v.Unowned = a.lease == nil
+			}
+			v.Retired, v.ContinuationBlocked = a.retired, a.blocked
 			p, err := checkpointProjectAssignment(snapshot.Options.Content, w.row.WorkID, v, a.content)
+			if w.historical {
+				// Omitted source strings are unknown, not known empty values. The
+				// immutable source owner certifies their original markers.
+				actual := index["assignment:"+v.AssignmentID+"-"+strconv.FormatUint(v.Epoch, 10)].Assignment
+				if actual != nil && v.Responsibility == "" && actual.Responsibility.State != "included" {
+					p.Responsibility = actual.Responsibility
+				}
+				if actual != nil && a.content == "" && actual.Content.State != "included" {
+					p.Content = actual.Content
+				}
+			}
 			// Fence observations bind the last physical intent, which can be a
 			// reminder distinct from the assignment's announcement task.
 			if h.ownership != nil {
@@ -416,14 +440,20 @@ func (h *Collaboration) checkpointCoverageLocked(snapshot checkpointJournalSnaps
 	}
 	callbacks := 0
 	callbackFacts := map[string]*checkpointCallbackRecord{}
+	callbackSequence := map[string]uint64{}
 	for _, record := range snapshot.Records {
 		if record.Callback != nil {
 			callbackFacts[record.Callback.ID] = record.Callback
+			callbackSequence[record.Callback.ID] = record.Sequence
 		}
 	}
 	pendingCallbacks := 0
-	for _, fact := range callbackFacts {
-		if fact.Phase != "returned" {
+	var historicalCut uint64
+	if h.recovery != nil {
+		historicalCut = h.recovery.Source.Header().Position.JournalSequence
+	}
+	for id, fact := range callbackFacts {
+		if fact.Phase != "returned" && callbackSequence[id] > historicalCut {
 			pendingCallbacks++
 		}
 	}
@@ -454,7 +484,10 @@ func (h *Collaboration) checkpointCoverageLocked(snapshot checkpointJournalSnaps
 				return false
 			}
 			v := index["metadata:"+alias].Metadata
-			projected, err := checkpointProjectMetadata(snapshot.Options.Content, values, true)
+			projected, err := h.checkpointOwnedMetadata(alias, values)
+			if retained, ok := h.checkpointRecoveryMetadataLocked(index["metadata:"+alias], values); ok {
+				projected = retained
+			}
 			if err != nil || v == nil || !reflect.DeepEqual(v.Values, projected) {
 				return false
 			}
@@ -485,6 +518,9 @@ func (h *Collaboration) checkpointCoverageLocked(snapshot checkpointJournalSnaps
 			}
 		}
 		for _, r := range h.coordinator.replacementOrder {
+			if r.historical {
+				continue // Exact imported prefix and canonical W3 facts cover the old callback.
+			}
 			if r.checkpoint == nil || r.checkpoint.request == nil {
 				return false
 			}
@@ -503,6 +539,15 @@ func (h *Collaboration) checkpointCoverageLocked(snapshot checkpointJournalSnaps
 			}
 		}
 		for _, r := range h.peers.routes {
+			if h.coordinator == nil && !r.historical {
+				if r.checkpoint == nil || !match(r.checkpoint.row) {
+					return false
+				}
+				projected, err := h.checkpointPeerProposalRow(r)
+				if err != nil || !reflect.DeepEqual(projected.Proposal, r.checkpoint.row.Proposal) {
+					return false
+				}
+			}
 			for _, d := range r.deliveries {
 				if d.checkpoint == nil {
 					return false
@@ -512,6 +557,9 @@ func (h *Collaboration) checkpointCoverageLocked(snapshot checkpointJournalSnaps
 	}
 	if h.ownership != nil {
 		for _, f := range h.ownership.fences {
+			if f.historical != nil {
+				continue // Exact original owner coverage was checked against Source.
+			}
 			if f.checkpoint == nil || !match(f.checkpoint.row) {
 				return false
 			}
@@ -524,6 +572,9 @@ func (h *Collaboration) checkpointCoverageLocked(snapshot checkpointJournalSnaps
 			}
 		}
 		for _, e := range h.ownership.effects {
+			if e.historical != nil {
+				continue
+			}
 			if e.checkpoint == nil || !match(e.checkpoint.row) {
 				return false
 			}
@@ -544,6 +595,9 @@ func (h *Collaboration) checkpointCoverageLocked(snapshot checkpointJournalSnaps
 	}
 	if h.supervisor != nil {
 		for _, r := range h.supervisor.records {
+			if r.historical {
+				continue // Covered by the exact imported source prefix and W3 owners.
+			}
 			if r.checkpoint == nil || r.checkpoint.incomplete {
 				return false
 			}

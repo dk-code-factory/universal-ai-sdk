@@ -129,6 +129,8 @@ type PeerSnapshot struct {
 }
 
 type peerRoute struct {
+	checkpoint     *checkpointStateOwner
+	historical     bool
 	pipelineTarget string             // Exact immutable graph target; never inferred from an alias.
 	record         *coordinatorRecord // explicit host guidance has no new byProposal entry
 
@@ -169,6 +171,7 @@ type collaborationPeers struct {
 	decisions             []PeerDecisionResult
 	byDecision            map[string]PeerDecisionResult
 	pending, deliveries   int
+	historicalPending     int
 	policyClosed, stopped bool
 }
 
@@ -490,6 +493,13 @@ func (h *Collaboration) peerProposeLocked(inv CollaborationInvocation, stamp col
 	}
 	route.stopGrant = context.AfterFunc(c.collaborationTools.grantContext, cancel)
 	c.mu.Unlock()
+	if h.coordinator == nil {
+		if err := h.checkpointPeerProposalLocked(route); err != nil {
+			route.stopGrant()
+			cancel()
+			return PeerReceipt{}, err
+		}
+	}
 	p.routes = append(p.routes, route)
 	p.byID[proposal.ProposalID] = route
 	p.byKey[dedup] = route
@@ -532,6 +542,7 @@ func (h *Collaboration) peerFinishLocked(route *peerRoute, state string, err err
 	route.terminal = true
 	route.row.State = state
 	route.row.Err = err
+	h.checkpointPeerClosedLocked(route)
 	h.coordinatorRouteFinishedLocked(route)
 	h.peers.pending--
 	route.work.peerActive--
@@ -609,7 +620,7 @@ func (h *Collaboration) peerDecisionLocked(input PeerDecision) {
 	if peerName(decision.ID) && !duplicate {
 		p.byDecision[decision.ID] = copyPeerDecisionResult(result)
 	}
-	if route != nil {
+	if route != nil && !route.historical {
 		route.row.Decisions = append(route.row.Decisions, copyPeerDecisionResult(result))
 	}
 	if result.Err != nil {
@@ -632,6 +643,9 @@ type peerCommitPlan struct {
 // the supplied group view without routing effects. Callers retain h.mu through
 // their final transaction validation and application.
 func (h *Collaboration) peerPrepareLocked(route *peerRoute, d PeerDecision, groups map[string][]string) (peerCommitPlan, error) {
+	if route != nil && route.historical {
+		return peerCommitPlan{}, ErrWorkUnresolved
+	}
 	if route != nil && route.assignment != nil && route.assignment.retired {
 		return peerCommitPlan{}, ErrWorkOwnership
 	}

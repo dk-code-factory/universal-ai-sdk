@@ -107,7 +107,7 @@ func checkpointStageHistory(raw json.RawMessage, limits checkpointReadLimits) (c
 			if !checkpointHistoryRow(*c.After) {
 				continue
 			}
-			if c.Before != nil && !checkpointHistoryIdentity(*c.Before, *c.After) {
+			if c.Before != nil && !checkpointHistoryIdentity(*c.Before, *c.After) && !(record.Recovery != nil && c.Before.Work != nil && c.After.Work != nil && checkpointRecoveryWorkBounds(*c.Before.Work, *c.After.Work)) {
 				return fail(checkpointFailure(errCheckpointConflict, "history_owner_identity", nil))
 			}
 			if !charge() {

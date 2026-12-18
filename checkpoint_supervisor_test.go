@@ -473,6 +473,13 @@ func TestCheckpointSupervisorProtectedTerminalAfterFailure(t *testing.T) {
 			incomplete := mode != "repair-prompt"
 			if !incomplete {
 				f.h.supervisor.options.MaxPromptBytes = len(call.native.Prompt)
+				// Keep the injected owner bound in the same certified journal;
+				// complete capture now checks supervisor configuration as well.
+				rows, err := f.h.checkpointSupervisorConfigurationLocked(f.h.supervisor.options)
+				journalError(t, err, nil)
+				id, err := f.h.checkpointReserve("supervisor_configuration", 1, 1, 1)
+				journalError(t, err, nil)
+				journalError(t, f.h.checkpointCommitLocked(id, "supervisor_configuration", true, true, rows...), nil)
 			} else if mode == "allowance" {
 				j.mu.Lock()
 				// Fault the ordinary allowance after actual native invocation, preserving its

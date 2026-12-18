@@ -85,13 +85,20 @@ func TestCheckpointDeliveryOriginalInboxAndFallback(t *testing.T) {
 				journalFailIf(t, len(deliveryFacts(t, h)) != 0, "rejection delivered")
 				doc := nativeDocument(t, h)
 				r := &doc.Journal.Records[len(doc.Journal.Records)-1]
-				journalFailIf(t, r.PeerDecision == nil || r.PeerDecision.ID != d.ID, "decision not last")
+				for i := len(doc.Journal.Records) - 1; i >= 0; i-- {
+					if doc.Journal.Records[i].PeerDecision != nil {
+						r = &doc.Journal.Records[i]
+						break
+					}
+				}
+				journalFailIf(t, r.PeerDecision == nil || r.PeerDecision.ID != d.ID, "original decision missing")
 				before, _ := json.Marshal(r)
 				r.PeerDecision.Kind, r.PeerDecision.Recipients, r.PeerDecision.DeliveryIDs = "approve", r.PeerDecision.Candidates, []string{"missing-delivery"}
 				after, _ := json.Marshal(r)
 				delta := uint64(len(after) - len(before))
 				doc.Journal.Used.Bytes += delta
-				doc.Journal.ValidationUsed += delta
+				// Each later original proposal cut validates this causal prefix.
+				doc.Journal.ValidationUsed += delta * (uint64(len(doc.Journal.Records)) - r.Sequence + 1)
 				for i := range doc.Journal.Reservations {
 					if doc.Journal.Reservations[i].ID == r.ReservationID {
 						doc.Journal.Reservations[i].Consumed.Bytes += delta
@@ -345,6 +352,10 @@ func TestCheckpointDeliveryProtectedTerminalCapacity(t *testing.T) {
 			rows[i] = checkpointStateRecord{Kind: "group", ID: name, Group: &checkpointGroupRecord{Name: name, Revision: 1}}
 		}
 		id, err := shadow.checkpointReserve("capability", 1, 1, uint64(len(rows)))
+		var exhausted *checkpointError
+		if errors.As(err, &exhausted) && errors.Is(err, ErrCheckpointLimit) && exhausted.Operation() == "journal_capacity" {
+			break // Original proposal terminal credit remains protected too.
+		}
 		journalError(t, err, nil)
 		journalError(t, shadow.checkpointCommitLocked(id, "capability", true, true, rows...), nil)
 	}

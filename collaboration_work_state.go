@@ -273,13 +273,17 @@ func (h *Collaboration) assignedSnapshotLocked(w *collaborationWork) AssignedWor
 	s.Assignments = nil
 	for _, a := range w.assigned.assignments {
 		row := a.row
-		row.Unowned = a.lease == nil
+		if !w.historical {
+			row.Unowned = a.lease == nil
+		}
 		row.ContinuationBlocked = a.blocked
 		s.Assignments = append(s.Assignments, row)
 	}
 	for _, a := range w.assigned.retired {
 		row := a.row
-		row.Unowned = a.lease == nil
+		if !w.historical {
+			row.Unowned = a.lease == nil
+		}
 		row.Retired = true
 		row.ContinuationBlocked = a.blocked
 		s.History = append(s.History, row)
@@ -751,6 +755,9 @@ func (h *Collaboration) admitWorkReportLocked(w *collaborationWork, report WorkR
 	return h.admitPipelineReportLocked(w, report, nil)
 }
 func (h *Collaboration) admitPipelineReportLocked(w *collaborationWork, report WorkReport, stage *PipelineStageReport) (WorkStatusResult, error) {
+	if w.historical {
+		return WorkStatusResult{}, ErrWorkUnresolved
+	}
 	o := h.assigned.options
 	r := w.assigned
 	p := report.Proposal

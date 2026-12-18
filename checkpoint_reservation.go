@@ -2,6 +2,7 @@ package agents
 
 import (
 	"context"
+	"encoding/json"
 	"reflect"
 	"sort"
 	"time"
@@ -127,6 +128,7 @@ type checkpointCandidateReadset struct {
 // These existing owner revisions cover the prepared core's current read set.
 // No recovery-specific membership table, permission epoch or lease is created.
 type checkpointReservationReadset struct {
+	configuration                                                 string
 	membership, callbacks, groups, coordinator, policy, resources uint64
 	peers                                                         *collaborationPeers
 	coord                                                         *collaborationCoordinator
@@ -136,10 +138,19 @@ type checkpointReservationReadset struct {
 	room                                                          *collaborationRoom
 	pipeline                                                      *CollaborationPipelineOptions
 	liveness                                                      *collaborationLiveness
+	supervisor                                                    *collaborationSupervisor
 }
 
 func (h *Collaboration) reservationReadsetLocked() checkpointReservationReadset {
-	s := checkpointReservationReadset{membership: h.membershipRevision, callbacks: h.callbackRevision, peers: h.peers, coord: h.coordinator, ownership: h.ownership, assigned: h.assigned, limits: h.limits, room: h.room, pipeline: h.pipeline, liveness: h.liveness}
+	s := checkpointReservationReadset{membership: h.membershipRevision, callbacks: h.callbackRevision, peers: h.peers, coord: h.coordinator, ownership: h.ownership, assigned: h.assigned, limits: h.limits, room: h.room, pipeline: h.pipeline, liveness: h.liveness, supervisor: h.supervisor}
+	// The ordinary owners' closed descriptor covers actual capacity/deadline
+	// settings as well as their presence. No callback or caller marshaler runs.
+	s.configuration = "invalid"
+	if configuration, err := h.checkpointConfiguration(nil); err == nil {
+		if raw, err := json.Marshal(configuration); err == nil {
+			s.configuration = checkpointDigest(raw)
+		}
+	}
 	if h.peers != nil {
 		s.groups = h.peers.groupRevision
 	}
@@ -165,7 +176,7 @@ func (r *CheckpointReservation) currentLocked() error {
 	if err := r.context.Err(); err != nil {
 		return err
 	}
-	if !r.held || !h.prepared || h.stopping || h.finished || h.context.Err() != nil || r.readset != h.reservationReadsetLocked() || len(h.leases) != 0 || h.supervisor != nil || len(h.work) != 0 {
+	if !r.held || !h.prepared || h.stopping || h.finished || h.context.Err() != nil || r.readset != h.reservationReadsetLocked() || len(h.leases) != 0 || !h.checkpointSupervisorEmptyLocked() || len(h.work) != 0 {
 		return checkpointFailure(errCheckpointConflict, "reservation_stale", nil)
 	}
 	for i, b := range r.bindings {
@@ -242,7 +253,7 @@ func (p *CheckpointPreparation) ReserveCandidates(ctx context.Context, req Check
 	if err != nil {
 		return nil, err
 	}
-	if !reflect.DeepEqual(d.Features, checkpointRoleFeatures()) && !reflect.DeepEqual(d.Features, checkpointTimeFeatures()) {
+	if !reflect.DeepEqual(d.Features, checkpointRoleFeatures()) && !reflect.DeepEqual(d.Features, checkpointTimeFeatures()) && !reflect.DeepEqual(d.Features, checkpointRecoveryFeatures()) {
 		return bad(errCheckpointUnsupported, "reservation_roles")
 	}
 	current := map[string]checkpointStateRecord{}
@@ -296,7 +307,7 @@ func (p *CheckpointPreparation) ReserveCandidates(ctx context.Context, req Check
 			r.controllers[i].mu.Unlock()
 		}
 	}()
-	if !h.prepared || h.stopping || h.finished || h.context.Err() != nil || life.Err() != nil || len(h.leases) != 0 || h.supervisor != nil || len(h.work) != 0 {
+	if !h.prepared || h.stopping || h.finished || h.context.Err() != nil || life.Err() != nil || len(h.leases) != 0 || !h.checkpointSupervisorEmptyLocked() || len(h.work) != 0 {
 		return bad(errCheckpointClosed, "reservation_core")
 	}
 	for i, b := range bindings {
@@ -343,7 +354,7 @@ func (p *CheckpointPreparation) ReserveCandidates(ctx context.Context, req Check
 	}
 	// Every check precedes every gate write; sorted controllers are distinct even
 	// when caller-started instances share a configured agent name.
-	if h.callbackRevision == ^uint64(0) || h.callbackActive != 0 {
+	if h.callbackRevision == ^uint64(0) || h.callbackActive != 0 || h.reservationReadsetLocked().configuration == "invalid" {
 		return bad(errCheckpointLimit, "reservation_callbacks")
 	}
 	for _, c := range r.controllers {

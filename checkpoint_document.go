@@ -28,6 +28,9 @@ func checkpointRoleFeatures() []string {
 }
 func newCheckpointDocumentCodec(l checkpointReadLimits) (*checkpointCodec, error) {
 	features := checkpointTimeFeatures()
+	if l.MaxFeatures == 0 || l.MaxFeatures >= 5 {
+		features = checkpointRecoveryFeatures()
+	}
 	if l.MaxFeatures == 3 {
 		features = checkpointRoleFeatures()
 	}
@@ -104,7 +107,8 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 	if err != nil {
 		return err
 	}
-	timed := reflect.DeepEqual(d.Features, checkpointTimeFeatures())
+	recovered := reflect.DeepEqual(d.Features, checkpointRecoveryFeatures())
+	timed := recovered || reflect.DeepEqual(d.Features, checkpointTimeFeatures())
 	roles := timed || reflect.DeepEqual(d.Features, checkpointRoleFeatures())
 	if d.Schema != 1 || !roles && !reflect.DeepEqual(d.Features, checkpointDocumentFeatures()) {
 		return checkpointFailure(errCheckpointUnsupported, "document_schema_features", nil)
@@ -114,6 +118,9 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 	}
 	checkRoles := func(rows []checkpointStateRecord) error {
 		for _, row := range rows {
+			if !recovered && (row.Proposal != nil && row.Proposal.Route != nil || row.Policy != nil && row.Policy.Configuration != nil && row.Policy.Configuration.PeerProposalHistory) {
+				return checkpointFailure(errCheckpointUnsupported, "recovery_feature", nil)
+			}
 			if v := row.Participant; v != nil {
 				if roles != (v.Role != "") {
 					return checkpointFailure(errCheckpointInvalid, "document_roles", nil)
@@ -234,7 +241,15 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 	if err := checkpointReplacementHistory(d.Journal.Records); err != nil {
 		return err
 	}
+	foundRecovery := false
 	for recordIndex, r := range d.Journal.Records {
+		foundRecovery = foundRecovery || r.Recovery != nil
+		if !recovered && r.Recovery != nil {
+			return checkpointFailure(errCheckpointUnsupported, "recovery_feature", nil)
+		}
+		if err := checkpointValidateRecovery(r, d.Journal.Records[:recordIndex]); err != nil {
+			return err
+		}
 		if err := checkpointValidateCoordinatorDecision(r, d.Journal.Records[:recordIndex], content); err != nil {
 			return err
 		}
@@ -454,7 +469,7 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 			held -= active[r.ReservationID]
 			delete(active, r.ReservationID)
 		}
-		result, err := checkpointJournalApply(rows, r.Changes, options.MaxRecordHistory)
+		result, err := checkpointJournalApply(rows, r.Changes, options.MaxRecordHistory, r.Recovery != nil)
 		if err != nil {
 			return err
 		}
@@ -532,6 +547,12 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 		}
 		ids[r.ID], transactions[r.TransactionID], finished[r.ReservationID] = true, true, r.Terminal
 		rows, rowsBytes, position = result, resultBytes, next
+	}
+	peerHistory := slices.ContainsFunc(d.Records, func(row checkpointStateRecord) bool {
+		return row.Policy != nil && row.Policy.Configuration != nil && row.Policy.Configuration.PeerProposalHistory
+	})
+	if recovered != (foundRecovery || peerHistory) {
+		return checkpointFailure(errCheckpointInvalid, "recovery_feature", nil)
 	}
 	if position != d.Position || used != d.Journal.Used || validation != d.Journal.ValidationUsed {
 		return checkpointFailure(errCheckpointInvalid, "document_usage_or_position", nil)

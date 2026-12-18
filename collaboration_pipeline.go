@@ -246,6 +246,9 @@ func (h *Collaboration) ProposePipelineStage(p PipelineStageProposal) (WorkStatu
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	w := h.byID[p.WorkID]
+	if w != nil && w.historical {
+		return WorkStatusResult{}, ErrWorkUnresolved
+	}
 	if h.pipeline == nil || w == nil || w.pipeline == nil || h.protocolStoppedLocked() {
 		return WorkStatusResult{}, ErrPipeline
 	}

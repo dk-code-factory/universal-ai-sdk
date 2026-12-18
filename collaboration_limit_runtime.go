@@ -159,7 +159,7 @@ func (h *Collaboration) rollbackWorkLimitsLocked(w *collaborationWork) {
 	}
 }
 func (h *Collaboration) retireLimitWorkLocked(w *collaborationWork) {
-	if h.limits != nil {
+	if h.limits != nil && !w.historical {
 		h.limits.retireWorkLocked(w.row.WorkID)
 	}
 }
@@ -312,7 +312,7 @@ func (h *Collaboration) advanceLimitsLocked() {
 	}
 	for _, w := range h.work {
 		row := h.limits.works[w.row.WorkID]
-		if row != nil && !row.row.Retired && !now.Before(row.row.Deadline) {
+		if !w.historical && row != nil && !row.row.Retired && !now.Before(row.row.Deadline) {
 			err := h.limits.exhaustionLocked(row, CollaborationWorkLifetime, CollaborationLimitWork, 0, 0, 0, collaborationLimitTarget{})
 			h.exhaustLimitWorkLocked(w, err)
 		}
@@ -343,7 +343,7 @@ func (h *Collaboration) deadlineTimerChannelLocked() <-chan time.Time {
 		}
 	}
 	for _, w := range h.limits.order {
-		if !w.row.Retired {
+		if !w.row.Retired && (h.byID[w.row.WorkID] == nil || !h.byID[w.row.WorkID].historical) {
 			include(w.row.Deadline)
 		}
 	}

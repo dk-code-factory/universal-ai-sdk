@@ -1,0 +1,243 @@
+package agents
+
+import (
+	"context"
+	"errors"
+	"runtime"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func TestCheckpointResumeConcurrentExactRetryAndChangedPayloads(t *testing.T) {
+	old := newRuntimeJournalTest(t, CollaborationOptions{}, &CheckpointJournalOptions{})
+	_, agent := collaborationFixture(t, backendFunc(func(context.Context, Request, func(Event)) (Response, error) {
+		return Response{}, errors.New("unexpected native work")
+	}))
+	attachTest(t, old, "a", agent)
+	r, request, calls := resumeCandidates(t, capturedCheckpoint(t, old), CheckpointCollaborationOptions{}, false)
+	other := new(CheckpointPreparation)
+	otherCore, otherReceipt, err := other.PrepareRecovery(context.Background(), preparationRequest(t, capturedCheckpoint(t, old)), request.Configuration)
+	journalError(t, err, nil)
+	t.Cleanup(func() { collabClose(t, otherCore) })
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	finish := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(finish)
+	var authorized atomic.Int32
+	request.Authority = NewCheckpointRecoveryAuthority(func(context.Context, CheckpointReservationView) (CheckpointRecoveryExclusion, error) {
+		authorized.Add(1)
+		collabClose(t, old)
+		close(entered)
+		<-release
+		return CheckpointRecoveryExclusion{Context: context.Background(), Release: func() {}}, nil
+	})
+	type result struct {
+		receipt CheckpointResumeReceipt
+		err     error
+	}
+	results := make(chan result, 8)
+	for range cap(results) {
+		go func() {
+			receipt, err := r.Resume(context.Background(), request)
+			results <- result{receipt, err}
+		}()
+	}
+	collabDone(t, entered)
+	for _, mode := range []string{"source", "binding", "policy", "native"} {
+		changed := request
+		switch mode {
+		case "source":
+			changed.Preparation = otherReceipt
+		case "binding":
+			changed.Bindings = append([]CheckpointBinding(nil), request.Bindings...)
+			changed.Bindings[0].SourceAgentID += "-changed"
+		case "policy":
+			changed.Policies = []CheckpointPolicyRequirement{{Kind: "ownership_validator", HostID: "changed", Version: "v1"}}
+		case "native":
+			changed.NativeResume = true
+		}
+		_, err := r.Resume(context.Background(), changed)
+		journalError(t, err, ErrCheckpointConflict, mode)
+	}
+	finish()
+	first := collabReceive(t, results)
+	journalError(t, first.err, nil)
+	for range cap(results) - 1 {
+		next := collabReceive(t, results)
+		journalError(t, next.err, nil)
+		journalFailIf(t, first.receipt != next.receipt, "concurrent retry receipt changed")
+	}
+	journalFailIf(t, authorized.Load() != 1 || calls.Load() != 3, "concurrent retry reran callbacks", authorized.Load(), calls.Load())
+}
+
+func TestCheckpointResumeFinalCancellationClosureAndReadset(t *testing.T) {
+	for _, mode := range []string{"cancel", "candidate_close", "readset", "capacity", "exclusion_expired"} {
+		t.Run(mode, func(t *testing.T) {
+			old := newRuntimeJournalTest(t, CollaborationOptions{}, &CheckpointJournalOptions{})
+			for _, alias := range []string{"a", "b"} {
+				_, agent := collaborationFixture(t, backendFunc(func(context.Context, Request, func(Event)) (Response, error) {
+					return Response{}, errors.New("unexpected source execution")
+				}))
+				attachTest(t, old, alias, agent)
+			}
+			r, request, calls := resumeCandidates(t, capturedCheckpoint(t, old), CheckpointCollaborationOptions{}, false)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			exclusion, expire := context.WithCancel(context.Background())
+			defer expire()
+			var released, authorized atomic.Int32
+			h := r.owner.core
+			request.Authority = NewCheckpointRecoveryAuthority(func(context.Context, CheckpointReservationView) (CheckpointRecoveryExclusion, error) {
+				authorized.Add(1)
+				switch mode {
+				case "cancel":
+					cancel()
+				case "candidate_close":
+					_ = request.Bindings[0].Agent.Close()
+				case "readset":
+					h.mu.Lock()
+					h.callbackRevision++ // A competing owner invalidates the staged read set.
+					h.mu.Unlock()
+				case "capacity":
+					h.mu.Lock()
+					h.options.MaxParticipants = 1 // Narrow after staging the complete two-agent cohort.
+					h.mu.Unlock()
+				case "exclusion_expired":
+					expire()
+				}
+				return CheckpointRecoveryExclusion{Context: exclusion, Release: func() { released.Add(1) }}, nil
+			})
+			_, err := r.Resume(ctx, request)
+			journalFailIf(t, err == nil, "stale final transaction committed", mode)
+			s := h.Snapshot()
+			journalFailIf(t, !s.Closed || s.Done || len(s.Participants) != 0 || len(s.Work) != 0 || s.Recovery != nil || released.Load() != 1 || authorized.Load() != 1 || calls.Load() != 3, "failed transaction changed core", s)
+			for i, b := range request.Bindings {
+				c := b.Agent.c
+				c.mu.Lock()
+				reserved := c.forkReserved || c.lease != nil || c.membership != nil
+				c.mu.Unlock()
+				journalFailIf(t, reserved || (mode != "candidate_close" || i != 0) && b.Agent.Status().Closed, "failed transaction retained or closed borrowed candidate")
+			}
+			_, again := r.Resume(context.Background(), request)
+			journalFailIf(t, again != err || authorized.Load() != 1, "failed exact retry reauthorized")
+		})
+	}
+}
+
+func resumeObserveAtomicSnapshot(t *testing.T, h *Collaboration, participants, work int) func() {
+	t.Helper()
+	empty, observed, stop := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	invalid := make(chan CollaborationSnapshot, 1)
+	t.Cleanup(func() { close(stop) })
+	go func() {
+		defer close(observed)
+		seenEmpty := false
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			s := h.Snapshot()
+			n := len(s.Work) + len(s.AssignedWork)
+			if len(s.Participants) == 0 && n == 0 && s.Recovery == nil {
+				if !seenEmpty {
+					close(empty)
+					seenEmpty = true
+				}
+			} else if len(s.Participants) == participants && n == work && s.Recovery != nil {
+				return
+			} else {
+				invalid <- s
+				return
+			}
+			runtime.Gosched()
+		}
+	}()
+	collabDone(t, empty)
+	return func() {
+		collabDone(t, observed)
+		select {
+		case s := <-invalid:
+			t.Fatal("partial recovery snapshot", s)
+		default:
+		}
+	}
+}
+
+func TestCheckpointResumeStaticPendingCapacity(t *testing.T) {
+	f := coordinatorJournalFixture(t, true, nil, &CheckpointJournalOptions{})
+	session := f.start(t, "pending", "a")
+	coordinatorFinishOnCleanup(t, session)
+	for _, key := range []string{"one", "two"} {
+		peerPropose(t, session, key, "b")
+		collabReceive(t, f.h.CoordinatorRequests())
+	}
+	current := CheckpointCollaborationOptions{CollaborationOptions: CollaborationOptions{Peers: &PeerOptions{MaxPending: 1}, Coordinator: &CoordinatorOptions{Decisions: make(chan CoordinatorDecision)}}}
+	r, request, calls := resumeCandidates(t, capturedCheckpoint(t, f.h), current, false)
+	var authorizations atomic.Int32
+	request.Authority = NewCheckpointRecoveryAuthority(func(context.Context, CheckpointReservationView) (CheckpointRecoveryExclusion, error) {
+		authorizations.Add(1)
+		return CheckpointRecoveryExclusion{Context: context.Background(), Release: func() {}}, nil
+	})
+	_, err := r.Resume(context.Background(), request)
+	journalError(t, err, ErrWorkLimit)
+	snapshot := r.owner.core.Snapshot()
+	journalFailIf(t, authorizations.Load() != 0 || calls.Load() != 3 || len(snapshot.Participants) != 0 || len(snapshot.Work) != 0 || snapshot.Recovery != nil || !snapshot.Closed, "failed static capacity import changed the prepared core", snapshot)
+	for _, binding := range request.Bindings {
+		controller := binding.Agent.c
+		controller.mu.Lock()
+		reserved := controller.forkReserved || controller.lease != nil || controller.membership != nil
+		controller.mu.Unlock()
+		journalFailIf(t, reserved || binding.Agent.Status().Closed, "failed import retained or closed a borrowed candidate")
+	}
+}
+
+func TestCheckpointResumeFinalClockRecheck(t *testing.T) {
+	for _, mode := range []string{"backwards", "elapsed_overflow"} {
+		t.Run(mode, func(t *testing.T) {
+			start := time.Date(1900, 1, 1, 0, 0, 0, 0, time.UTC)
+			clock := manualClockForTest(t, start)
+			options := CollaborationOptions{Limits: &CollaborationLimits{Clock: clock}}
+			old := newRuntimeJournalTest(t, options, &CheckpointJournalOptions{})
+			_, agent := collaborationFixture(t, backendFunc(func(context.Context, Request, func(Event)) (Response, error) {
+				return Response{}, errors.New("unexpected execution")
+			}))
+			attachTest(t, old, "a", agent)
+			r, request, calls := resumeCandidates(t, capturedCheckpoint(t, old), CheckpointCollaborationOptions{CollaborationOptions: options}, false)
+			var released atomic.Int32
+			request.Authority = NewCheckpointRecoveryAuthority(func(context.Context, CheckpointReservationView) (CheckpointRecoveryExclusion, error) {
+				collabClose(t, old)
+				if mode == "backwards" {
+					// Inject a backwards host-clock fault after all initial staging.
+					clock.state.mu.Lock()
+					clock.state.now = start.Add(-time.Second)
+					clock.state.mu.Unlock()
+				} else {
+					// Both public advances are valid; their total exceeds a duration.
+					for range 2 {
+						journalError(t, clock.Advance(200*365*24*time.Hour), nil)
+					}
+				}
+				return CheckpointRecoveryExclusion{Context: context.Background(), Release: func() { released.Add(1) }}, nil
+			})
+			_, err := r.Resume(context.Background(), request)
+			want := ErrCheckpointConflict
+			if mode == "elapsed_overflow" {
+				want = ErrCheckpointInvalid
+			}
+			journalError(t, err, want)
+			snapshot := r.owner.core.Snapshot()
+			journalFailIf(t, released.Load() != 1 || calls.Load() != 3 || len(snapshot.Participants) != 0 || len(snapshot.Work) != 0 || snapshot.Recovery != nil || !snapshot.Closed, "clock failure changed the prepared core", snapshot)
+			for _, binding := range request.Bindings {
+				controller := binding.Agent.c
+				controller.mu.Lock()
+				reserved := controller.forkReserved || controller.lease != nil || controller.membership != nil
+				controller.mu.Unlock()
+				journalFailIf(t, reserved || binding.Agent.Status().Closed, "clock failure retained or closed borrowed candidate")
+			}
+		})
+	}
+}

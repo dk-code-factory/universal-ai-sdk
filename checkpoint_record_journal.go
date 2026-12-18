@@ -76,6 +76,7 @@ type checkpointJournalChange struct {
 	After  *checkpointStateRecord `json:"after"`
 }
 type checkpointJournalRecord struct {
+	Recovery               *checkpointRecoveryOrigin         `json:"recovery,omitempty"`
 	CoordinatorDecision    *checkpointCoordinatorDecision    `json:"coordinatorDecision,omitempty"`
 	DecisionBatch          *checkpointDecisionBatch          `json:"decisionBatch,omitempty"`
 	ReplacementBatch       *checkpointReplacementBatch       `json:"replacementBatch,omitempty"`

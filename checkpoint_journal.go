@@ -181,12 +181,21 @@ func checkpointJournalNext(before checkpointPosition, mutation string) (checkpoi
 
 // Only publication and physical settlement can evolve after semantic work
 // completion. Its original result, attribution, deadline and error stay frozen.
-func checkpointTerminalCompatible(before, after checkpointStateRecord) bool {
+func checkpointTerminalCompatible(before, after checkpointStateRecord, recovery ...bool) bool {
 	if before.Kind != after.Kind || !checkpointRecordVariantValid(before) || !checkpointRecordVariantValid(after) {
 		return false
 	}
 	if !checkpointLivenessCompatible(before.Timer, after.Timer) || !checkpointOwnershipCompatible(before, after) {
 		return false
+	}
+	if a, b := before.Proposal, after.Proposal; a != nil && b != nil && a.Route != nil {
+		if b.Route == nil || a.Route.State != "pending" || b.Route.State == "pending" {
+			return false
+		}
+		x, y, state := *a, *b, *b.Route
+		state.State, state.Error = a.Route.State, a.Route.Error
+		y.Route = &state
+		return reflect.DeepEqual(x, y)
 	}
 	// Participant and supervisor lease revisions have independent namespaces.
 	// Only an explicit retired-to-current boundary can establish a new role.
@@ -195,6 +204,9 @@ func checkpointTerminalCompatible(before, after checkpointStateRecord) bool {
 	}
 	if before.Work != nil && checkpointOneOf(before.Work.State, "completed", "failed", "cancelled") {
 		a, b := *before.Work, *after.Work
+		if len(recovery) > 0 && recovery[0] && checkpointRecoveryWorkBounds(a, b) {
+			a.Deadline, a.TimeoutNanoseconds, a.MaxNativeAttempts, a.MaxRepairsPerRoot = b.Deadline, b.TimeoutNanoseconds, b.MaxNativeAttempts, b.MaxRepairsPerRoot
+		}
 		if a.Settled && !b.Settled || b.OwnerRevision < a.OwnerRevision || checkpointOneOf(a.Publication, "published", "overflow") && a.Publication != b.Publication || a.Publication == "pending" && b.Publication == "not_ready" {
 			return false
 		}
@@ -275,7 +287,7 @@ func checkpointTerminalCompatible(before, after checkpointStateRecord) bool {
 			return false
 		}
 	}
-	immutable := before.Grant != nil && before.Grant.Kind != "operation" && !checkpointOneOf(before.Grant.State, "requested", "approved", "active") || before.Proposal != nil || before.Report != nil || before.Genesis != nil || before.Dependency != nil || before.Status != nil && before.Status.State != "pending" || before.Lifecycle != nil && before.Lifecycle.Done || before.Decision != nil && !(checkpointOneOf(before.Decision.State, "pending", "validating", "repairing", "preparing") || before.Decision.Kind == "request" && before.Decision.State == "repair") || before.Profile != nil && !checkpointOneOf(before.Profile.Phase, "declared", "pending") || before.Delivery != nil && before.Delivery.Settled || before.Effect != nil && before.Effect.Settled
+	immutable := before.Grant != nil && before.Grant.Kind != "operation" && !checkpointOneOf(before.Grant.State, "requested", "approved", "active") || before.Proposal != nil || before.Report != nil || before.Genesis != nil || before.Dependency != nil || before.Status != nil && before.Status.State != "pending" || before.Lifecycle != nil && before.Lifecycle.Done && before.Lifecycle.Incarnation == after.Lifecycle.Incarnation || before.Decision != nil && !(checkpointOneOf(before.Decision.State, "pending", "validating", "repairing", "preparing") || before.Decision.Kind == "request" && before.Decision.State == "repair") || before.Profile != nil && !checkpointOneOf(before.Profile.Phase, "declared", "pending") || before.Delivery != nil && before.Delivery.Settled || before.Effect != nil && before.Effect.Settled
 	if immutable {
 		a, b := before, after
 		a.Version, b.Version = 0, 0
@@ -284,7 +296,7 @@ func checkpointTerminalCompatible(before, after checkpointStateRecord) bool {
 	return true
 }
 
-func checkpointJournalApply(rows []checkpointStateRecord, changes []checkpointJournalChange, maxHistory uint64) ([]checkpointStateRecord, error) {
+func checkpointJournalApply(rows []checkpointStateRecord, changes []checkpointJournalChange, maxHistory uint64, recovery ...bool) ([]checkpointStateRecord, error) {
 	result := make([]checkpointStateRecord, len(rows))
 	copy(result, rows)
 	current, changed := map[[2]string]int{}, map[[2]string]bool{}
@@ -297,7 +309,7 @@ func checkpointJournalApply(rows []checkpointStateRecord, changes []checkpointJo
 		}
 		key := [2]string{c.After.Kind, c.After.ID}
 		i, exists := current[key]
-		if changed[key] || c.After.Version > maxHistory || exists != (c.Before != nil) || !exists && c.After.Version != 1 || exists && (rows[i].Version == ^uint64(0) || c.After.Version != rows[i].Version+1 || !reflect.DeepEqual(rows[i], *c.Before) || !checkpointTerminalCompatible(rows[i], *c.After)) {
+		if changed[key] || c.After.Version > maxHistory || exists != (c.Before != nil) || !exists && c.After.Version != 1 || exists && (rows[i].Version == ^uint64(0) || c.After.Version != rows[i].Version+1 || !reflect.DeepEqual(rows[i], *c.Before) || !checkpointTerminalCompatible(rows[i], *c.After, recovery...)) {
 			return nil, checkpointFailure(errCheckpointConflict, "journal_change", nil)
 		}
 		changed[key] = true
@@ -368,6 +380,9 @@ func (j *checkpointJournal) stage(id string, record checkpointJournalRecord) (*c
 	if err := checkpointValidateCallback(record, previous, options.Content, checkpointReadLimits{MaxBytes: int64(options.MaxBytes), MaxRecords: options.MaxEntries}, options.MaxRecordHistory); err != nil {
 		return nil, err
 	}
+	if err := checkpointValidateRecovery(record, previous); err != nil {
+		return nil, err
+	}
 	if err := checkpointValidateCoordinatorDecision(record, previous, options.Content); err != nil {
 		return nil, err
 	}
@@ -413,7 +428,7 @@ func (j *checkpointJournal) stage(id string, record checkpointJournalRecord) (*c
 			return nil, checkpointFailure(errCheckpointInvalid, "journal_reference", nil)
 		}
 	}
-	result, err := checkpointJournalApply(rows, record.Changes, options.MaxRecordHistory)
+	result, err := checkpointJournalApply(rows, record.Changes, options.MaxRecordHistory, record.Recovery != nil)
 	if err != nil {
 		return nil, err
 	}

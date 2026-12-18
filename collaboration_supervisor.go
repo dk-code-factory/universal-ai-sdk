@@ -67,6 +67,7 @@ type SupervisorSnapshot struct {
 	Records              []SupervisorResult
 }
 type supervisorRequest struct {
+	historical           bool
 	checkpoint           *checkpointSupervisorObserver
 	request              SupervisorRequest
 	deadline             time.Time
@@ -212,7 +213,11 @@ func (h *Collaboration) AttachSupervisor(alias string, agent *Agent, options Sup
 	if c.collaborationTools != nil {
 		grantRevision = c.collaborationTools.grantRevision
 	}
-	if err := h.checkpointAttachLocked(alias, "supervisor", lease, h.membershipRevision, grantRevision); err != nil {
+	configuration, err := h.checkpointSupervisorConfigurationLocked(o)
+	if err == nil {
+		err = h.checkpointAttachLocked(alias, "supervisor", lease, h.membershipRevision, grantRevision, configuration...)
+	}
+	if err != nil {
 		cancel()
 		stop()
 		return err
@@ -284,9 +289,11 @@ func (h *Collaboration) supervisorReleaseLocked() {
 }
 func (h *Collaboration) supervisorStopLocked() {
 	if s := h.supervisor; s != nil {
-		h.invalidateLimitLeaseLocked(s.lease)
 		s.cancel()
-		s.lease.cancel()
+		if s.lease != nil {
+			h.invalidateLimitLeaseLocked(s.lease)
+			s.lease.cancel()
+		}
 	}
 }
 func (h *Collaboration) supervisorBusyLocked() bool {
@@ -315,7 +322,7 @@ func copySupervisorResult(r SupervisorResult) SupervisorResult {
 }
 func (h *Collaboration) supervisorSnapshotLocked() *SupervisorSnapshot {
 	s := h.supervisor
-	if s == nil {
+	if s == nil || s.lease == nil {
 		return nil
 	}
 	out := &SupervisorSnapshot{Participant: s.alias, AgentID: s.lease.agent.c.id, Epoch: s.lease.revision, Attached: s.attached}
@@ -383,7 +390,7 @@ func (h *Collaboration) supervisorAdmitLocked(source *coordinatorRecord) error {
 // Called by C3's sole result recorder, including asynchronous host validation.
 func (h *Collaboration) supervisorDecisionResultLocked(result CoordinatorResult) {
 	if s := h.supervisor; s != nil {
-		if r := s.byRequest[result.RequestID]; r != nil && r.decisionID != "" && r.decisionID == result.Decision.ID {
+		if r := s.byRequest[result.RequestID]; r != nil && !r.historical && r.decisionID != "" && r.decisionID == result.Decision.ID {
 			stored := copyCoordinatorResult(result)
 			r.record.Decision = &stored
 			_ = h.checkpointSupervisorLocked(r, "decision", result.Err)

@@ -45,6 +45,13 @@ func NewCheckpointCollaboration(ctx context.Context, options CheckpointCollabora
 	return newCollaboration(ctx, collaborationOptions{CollaborationOptions: options.CollaborationOptions, Pipeline: options.Pipeline, Journal: options.Journal})
 }
 
+// NewCheckpointCollaborationWithReplacements installs H1 callbacks before journal
+// genesis, allowing their known policy identities to describe the initial owners.
+// It preserves the existing options layouts and borrows candidates normally.
+func NewCheckpointCollaborationWithReplacements(ctx context.Context, options CheckpointCollaborationOptions, replacements ReplacementOptions) (*Collaboration, error) {
+	return newCollaboration(ctx, collaborationOptions{CollaborationOptions: options.CollaborationOptions, Pipeline: options.Pipeline, Journal: options.Journal, Replacements: &replacements})
+}
+
 func (o CheckpointJournalOptions) private() checkpointJournalOptions {
 	return checkpointJournalOptions{
 		PolicyRequirements: o.PolicyRequirements, MaxEntries: o.MaxEntries, MaxBytes: o.MaxBytes,
@@ -141,7 +148,7 @@ func (h *Collaboration) initCheckpointJournal(options *CheckpointJournalOptions)
 }
 
 func (h *Collaboration) checkpointConfiguration(identities []CheckpointPolicyRequirement) (checkpointOwnerConfiguration, error) {
-	c := checkpointOwnerConfiguration{Version: 1}
+	c := checkpointOwnerConfiguration{Version: 1, PeerProposalHistory: h.peers != nil && h.coordinator == nil}
 	capacity := func(kind string, value int) {
 		c.Capacities = append(c.Capacities, checkpointOwnerCapacity{kind, uint64(value)})
 	}
@@ -214,6 +221,9 @@ func (h *Collaboration) checkpointConfiguration(identities []CheckpointPolicyReq
 		capacity("ownership.text_bytes", o.MaxTextBytes)
 		timeout("ownership.validation", o.ValidationTimeout)
 		installed["ownership_validator"] = o.Validate != nil
+	}
+	if h.supervisor != nil {
+		c = checkpointSupervisorConfiguration(c, h.supervisor.options)
 	}
 	if h.liveness != nil {
 		o := h.liveness.options
