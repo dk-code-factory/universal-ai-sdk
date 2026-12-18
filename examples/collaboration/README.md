@@ -19,6 +19,8 @@ go run ./examples/collaboration/overlap
 go run ./examples/collaboration/review-revise
 go run ./examples/collaboration/pipeline
 go run ./examples/collaboration/streaming
+go run ./examples/collaboration/checkpoint
+go run ./examples/collaboration/checkpoint -content
 ./scripts/check-collaboration-examples.sh
 ```
 
@@ -30,8 +32,12 @@ then requests interruption and allows five seconds for cleanup before terminatio
 runs these same executables with the Go race detector. Go and Python 3 are needed.
 The checker uses POSIX process groups and Linux `/proc` for process verification.
 
+The checker runs eleven mains in twelve executions, including both checkpoint
+content choices.
+
 | Main | What its assertions demonstrate |
 | --- | --- |
+| `checkpoint` | Explicit journal/content choice, running and post-Done captures, separate admission/durability, parent CAS, caller-owned store, reopen/pending/exact confirmation and inert readback with one native/ledger owner. |
 | `prebound` | Room first, `Tools` before `Start`, separate admission/event/outcome channels, refused participant claim and explicit Go acceptance. |
 | `late-binding` | Generic catalog before `Start`; Room constructed later; exact `Bind` then separate `Attach`; same authority and outputs. |
 | `rooms` | Bounded Room, two same-name independent instances, two work IDs, concurrent pending group/directed proposals, explicit visibility and four approved routes. |
@@ -50,5 +56,6 @@ stack. A command port in the offline script is synchronization, not a way to gra
 external callers tool authority. Bundled native HTTP collaboration operations
 still reject unknown work origin; these examples deliberately have no live mode.
 
-The ten mains cover Room, Connection and Pipeline. Pipeline callbacks transform
+The eleven mains cover Room, Connection, Pipeline and explicit checkpoints.
+Read the [checkpoint guide](../../docs/checkpoints.md) before retaining artifacts. Pipeline callbacks transform
 only declared typed inputs; they do not acquire native permits or approve root work.

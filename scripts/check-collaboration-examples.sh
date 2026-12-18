@@ -15,6 +15,8 @@ import time
 
 repo = Path(sys.argv[1])
 expected = {
+    'checkpoint': [r'checkpoint admission=memory durability=confirmed generation=2 reopened=pending confirm=explicit read=inert content=off native=1 ledger=1'],
+    'checkpoint-content': [r'checkpoint admission=memory durability=confirmed generation=2 reopened=pending confirm=explicit read=inert content=work_messages native=1 ledger=1'],
     'prebound': [r'prebound admission=accepted model_claim=refused native=evidence host=completed settled=true events=[1-9][0-9]*', r'ledger tasks=1 reported_usd=unknown'],
     'late-binding': [r'late-binding admission=accepted model_claim=refused native=evidence host=completed settled=true events=[1-9][0-9]*', r'ledger tasks=1 reported_usd=unknown'],
     'rooms': [r'rooms works=2 proposals=4 routes=4 same_name_instances=distinct host=completed', r'ledger tasks=4 reported_usd=unknown'],
@@ -62,7 +64,9 @@ for name, patterns in expected.items():
     argv = ['go', 'run']
     if os.environ.get('COLLAB_EXAMPLE_RACE') == '1':
         argv.append('-race')
-    argv.append('./examples/collaboration/' + name)
+    argv.append('./examples/collaboration/' + ('checkpoint' if name == 'checkpoint-content' else name))
+    if name == 'checkpoint-content':
+        argv.append('-content')
     start = datetime.datetime.now(datetime.timezone.utc).isoformat()
     child = subprocess.Popen(argv, cwd=repo, stdout=subprocess.PIPE,
                              stderr=subprocess.STDOUT, start_new_session=True)
@@ -109,5 +113,5 @@ for name, patterns in expected.items():
     print(text, end='' if text.endswith('\n') else '\n', flush=True)
     if child.returncode != 0 or timed_out or remaining or missing:
         raise SystemExit(f'{name}: exit={child.returncode}, timeout={timed_out}, remaining={remaining}, missing={missing}')
-print('collaboration examples: 10 actual mains passed')
+print(f'collaboration examples: {len(expected)} actual main executions passed')
 PY

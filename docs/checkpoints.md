@@ -1,0 +1,165 @@
+# Explicit collaboration checkpoints
+
+Checkpoints retain a bounded, validated history of collaboration identities,
+admitted work, routing and host decisions, metadata/grant descriptions,
+replacements, terminal outcomes and accounting references. Capture freezes one
+coherent cut of the original runtime owners, including physical execution gates.
+Storage and content persistence are separate explicit choices.
+
+The [offline public example](../examples/collaboration/checkpoint/main.go) uses a
+cooperative scripted backend, with no credentials, native binary or network:
+
+```sh
+go run ./examples/collaboration/checkpoint
+go run ./examples/collaboration/checkpoint -content
+mkdir -m 700 ./checkpoint-example
+go run ./examples/collaboration/checkpoint -dir ./checkpoint-example
+```
+
+The default run uses a private temporary directory and deletes it on exit. This
+demonstrates the protocol, rather than retained storage across processes. `-dir`
+uses an existing caller-owned private directory, prints the artifact path and
+keeps it. Each run chooses a fresh artifact filename. The caller chooses the
+directory's lifetime, access control, capacity and backup policy.
+
+## Enable the journal and select content
+
+Construct with `NewCheckpointCollaboration` and a non-nil
+`CheckpointCollaborationOptions.Journal`. A nil journal retains ordinary
+collaboration behavior; capture returns `ErrCheckpointUnsupported`. Existing
+`NewCollaboration` callers need no changes. Enabling the in-memory journal does
+not open a file, write an artifact or allocate a background storage worker.
+
+`&CheckpointJournalOptions{}` enables the journal with finite default bounds and
+content off. Policy descriptions, identities, revisions, omission markers and
+safe error categories remain descriptive data. Content off is not anonymization:
+choose safe caller-supplied identifiers as well as an appropriate storage policy.
+
+`Journal.Content.Policy.Categories` is a closed, sorted, unique opt-in list:
+
+| Category | Eligible owner-approved content |
+| --- | --- |
+| `work_messages` | Work goals, responsibility, decision/guidance text and supported recipe/schema descriptions. |
+| `reports` | Supported report and terminal response content. |
+| `metadata` | Approved participant metadata, restricted further by exact `MetadataKeys`. |
+| `handoff` | Host-approved replacement handoff content. |
+
+For metadata, an empty key list includes no values; it never means all keys.
+`MetadataKeys` must also be sorted and unique. Selecting a category cannot approve
+a rejected proposal or grant access. Unknown categories fail explicitly.
+The example's `-content` flag selects only `work_messages`; its default selects
+none. Configure choices before construction; the SDK copies these selectors.
+
+Each content category has independent `CheckpointContentBounds`. Zero selects
+64 KiB, 256 fields and depth 16. These content bounds are separate from journal,
+reader and storage bounds. Omitted content is not recovered from diagnostics or
+native state. No selection includes native credentials, private native
+configuration, callback bodies or live tool handlers. Persisted policy and grant
+descriptions cannot execute policies or authorize tools when read later.
+
+## Admission, capture and durability
+
+| Observation | What it establishes |
+| --- | --- |
+| Submission to a caller-owned input channel | A submission, before the SDK's admission decision. |
+| Admission receipt | Accepted in memory, subject to runtime bounds and policy. |
+| Outcome or diagnostic event | Runtime evidence; no filesystem durability promise. |
+| `CaptureCheckpoint` / `CaptureCheckpointWithOptions` | An immutable validated owner cut in memory; no store operation. |
+| Confirmed `CheckpointDurabilityReceipt` | The store synchronized and read back that exact artifact. |
+| `ReadCheckpoint` or `Header` | Validated descriptive bytes; no durability confirmation or execution authority. |
+
+Capture may occur while native work or host callbacks remain physically active.
+It preserves those phases instead of converting logical completion into physical
+settlement. It validates installed owners, original causal references and journal
+evidence under their synchronization. Incomplete or unsupported coverage returns
+an error with no partial artifact. Context cancellation and finite copy/encoding
+bounds can also reject capture. Do not use capture failure as permission to
+substitute an older checkpoint for the requested cut.
+
+`Checkpoint` accessors return independent copies. Previously captured handles do
+not change when work finishes, grants are revoked, a later cut is committed or a
+store closes. `Bytes` contains the complete canonical artifact; `Payload` is the
+validated JSON history. `ArtifactDigest` identifies exact envelope bytes. Digests
+detect identity/corruption under the format's checks; they are not signatures or
+proof of authenticity.
+
+## Choose a lineage and own the store
+
+For a destination's first cut, call `CaptureCheckpointWithOptions` with a chosen
+`StoreID` and no `Parent`. Generation is one. An omitted StoreID selects a fresh
+identity. For its next cut, pass the original immutable artifact as `Parent`;
+the child retains that store identity and binds its parent's generation and
+payload/artifact digests. An explicitly supplied child StoreID must agree.
+
+Keep separate parents for independent destinations. `Commit` checks parent CAS:
+stale siblings, foreign lineages and skipped parents cannot replace the confirmed
+artifact. It preserves the supplied candidate's ID, bytes and capture position;
+it does not silently create a new cut. The convenience `CaptureCheckpoint`
+starts a fresh lineage, so use the options form for successive commits.
+
+`OpenCheckpointStore` requires an existing private directory and a safe artifact
+path. The current filesystem implementation supports Linux and explicitly
+rejects unsupported platforms/filesystems. It validates directory and file
+ownership/permissions and rejects unsafe aliases such as symlinks and hardlinks.
+Artifacts use mode `0600`. Writer exclusion covers supported filesystem name
+aliases; another writer for that target returns `ErrCheckpointBusy`. Errors
+expose safe operation/category labels without disclosing the path or arbitrary
+underlying diagnostics.
+
+The caller must close every opened store. Collaborations and orchestrators never
+own it. `Close` stops admission, joins any physical store operation and releases
+descriptors/writer exclusion. Captured/read handles remain usable afterward.
+Operations are synchronous with one physical owner; concurrent calls can return
+Busy. There is no hidden retry, automatic confirmation or background queue.
+
+## Pending artifacts and crash boundaries
+
+Inspect both the returned error and receipt. A nonzero receipt may accompany
+`ErrCheckpointUnconfirmed`. `Snapshot` separates the last confirmed artifact
+from the exact pending candidate. Retain that candidate identity; do not replace
+it with a recapture, stale parent or another artifact after uncertain publication.
+
+| Boundary | Visible/retained state and next action |
+| --- | --- |
+| Before publication, including temporary write/file sync/verification | Failure preserves the old confirmed target and cleans owned temporary state. A retry can use the same candidate after resolving the failure. |
+| Rename attempted, or later cancellation/synchronization/readback fails | Publication may be uncertain. The exact candidate remains pending; the visible target may still be old bytes or may be the candidate. |
+| Successful commit | Receipt is confirmed for the candidate's exact digest and header. |
+| Receipt lost or process reopened | Existing target bytes are validated and retained as pending, even if a prior process had a confirmed receipt. |
+| Corrupt/truncated/incompatible target | Open/read fails; temporary files are not treated as a committed fallback. |
+
+`Confirm(ctx, pending.ArtifactDigest())` synchronizes and verifies the exact
+pending bytes and identity. It never publishes another write or advances lineage.
+A wrong digest conflicts; old visible bytes after a failed rename cannot confirm
+the candidate. Failed confirmation retains the pending identity. Reinspect the
+error and snapshot, correct the underlying storage condition, and confirm only
+the exact retained artifact. After success, repeated exact confirmation and reads
+remain inert. The example closes/reopens after success to show explicit
+confirmation independently of the original receipt.
+
+A crash can leave owned temporary files, an old target or a published target
+without a retained confirmation. Atomic replacement prevents a partial temporary
+write from masquerading as the committed target. A confirmed receipt describes
+the store's synchronization/readback protocol, subject to the operating system
+and filesystem's guarantees; it cannot promise survival of every hardware fault.
+
+## Physical uncertainty and recovery limits
+
+Committed terminal state is immutable in its recorded history. This does not
+promise exactly-once external effects. A timed-out or cancelled logical work item
+may still have native execution, an effect, replacement preparation, a callback
+or a liveness handler physically draining. Checkpoint physical phases, fences,
+partial outcomes and unknown spending retain that distinction. Unknown cost is
+not zero, and logical completion does not release original physical ownership.
+
+Reading or confirming does not rerun models, tools, policies or callbacks, add a
+second ledger charge, restore grants, recreate agents or resume a collaboration.
+Automatic resume/replay is outside this feature; explicit recovery is tracked in
+issue #44. Event delivery and in-memory receipts remain separate from durability.
+
+## Integrated acceptance evidence
+
+The [acceptance matrix](checkpoint-acceptance.md) maps parent issue #43's contracts
+to deterministic runtime, storage and public conformance tests. Run the complete
+normal/race suites, vet, both downstream compilation checks and offline examples
+on the final integrated tree before closing that parent. Documentation and a
+successful compile alone do not establish the full matrix.

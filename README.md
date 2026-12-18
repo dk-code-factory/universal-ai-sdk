@@ -272,6 +272,22 @@ Fixture tests use native Go subprocesses and require no model service. Separate 
 
 The former public session/resume types, session accessors, native protocol clients, and Node/Python runtime fields have been removed. Keep an owned agent object for follow-ups and use `Request.AgentID` in custom backends. Optional `BackendStarter` initializes resources; `BackendCloser.CloseAgent` releases resources by logical ID. `Backend.Run` retains its signature.
 
+## Explicit collaboration checkpoints
+
+Enable a bounded journal with `NewCheckpointCollaboration` and a non-nil
+`CheckpointJournalOptions`. Content is off by default; choose each persisted
+category explicitly. Capture returns an immutable coherent cut in memory.
+A separate caller-owned `CheckpointStore` commits it and returns a durability
+receipt. Admission, diagnostic events and outcomes do not establish durability.
+
+The [checkpoint guide](docs/checkpoints.md) covers content choices, lineage/CAS,
+pending and uncertain publication, exact confirmation, crash boundaries and
+physical uncertainty. The [offline example](examples/collaboration/checkpoint)
+shows running/post-Done capture, reopen and inert readback without credentials
+or network access. See the [acceptance matrix](docs/checkpoint-acceptance.md) for
+integrated compatibility and fault checks. Reading never resumes agents or
+replays external effects.
+
 ## CI and releases
 
 GitHub Actions runs formatting, unit/subprocess/race tests, vet, dependency checks and downstream compilation on pushes and pull requests with Go 1.22 and the current stable Go release. Authenticated live tests remain explicit local opt-ins; CI requires no provider credentials.
