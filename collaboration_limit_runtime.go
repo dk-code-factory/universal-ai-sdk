@@ -221,6 +221,13 @@ func (h *Collaboration) prepareNativeLimitLocked(r *collaborationIntentRequest) 
 		target.assignmentID = i.assignment.row.AssignmentID
 		target.epoch = i.assignment.row.Epoch
 	}
+	target.deadline = i.deadline
+	if i.ping != nil {
+		d := i.ping.record.row.Pings[i.ping.index].ResponseDeadline
+		if target.deadline.IsZero() || d.Before(target.deadline) {
+			target.deadline = d
+		}
+	}
 	c, err := h.limits.reserveNativeLocked(w.row.WorkID, target, h.limitClock.Now())
 	if err != nil {
 		if errors.Is(err, ErrCollaborationLimit) {
@@ -231,6 +238,9 @@ func (h *Collaboration) prepareNativeLimitLocked(r *collaborationIntentRequest) 
 	r.limit = c
 	deadline := c.row.Deadline
 	expired := error(&CollaborationLimitError{Kind: CollaborationWorkLifetime, Scope: CollaborationLimitWork, CollaborationID: h.id, WorkID: w.row.WorkID, Participant: target.participant, AgentID: c.row.AgentID, Deadline: deadline})
+	if deadline.Before(w.limitDeadline) {
+		expired = context.DeadlineExceeded
+	}
 	if !i.deadline.IsZero() && i.deadline.Before(deadline) {
 		deadline = i.deadline
 		expired = context.DeadlineExceeded
@@ -242,7 +252,6 @@ func (h *Collaboration) prepareNativeLimitLocked(r *collaborationIntentRequest) 
 			expired = context.DeadlineExceeded
 		}
 	}
-	c.row.Deadline = deadline
 	c.guard = &nativeIntentGuard{liveness: i.ping, manual: h.limitManual, deadline: deadline, expired: expired, done: r.context.Done(), leaseDone: i.lease.context.Done()}
 	r.context = context.WithValue(r.context, nativeIntentGuardKey{}, c.guard)
 	return nil

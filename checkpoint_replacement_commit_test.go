@@ -52,6 +52,12 @@ func TestCheckpointReplacementCommitOriginalPhysicalOwners(t *testing.T) {
 				t.Fatal(applied)
 			}
 			v, s := checkpointCommittedReplacement(t, f.h)
+			if f.h.limits != nil {
+				counts := checkpointLifetimeExact(t, f.h)
+				if counts.Accepted != 1 || counts.InFlight != 1 || !counts.Work[0].Attempts[0].Invalidated {
+					t.Fatal("replacement lost accepted lifetime usage", counts)
+				}
+			}
 			f.h.mu.Lock()
 			actual := checkpointProjectRevision(f.h.coordinatorRevisionLocked())
 			f.h.mu.Unlock()

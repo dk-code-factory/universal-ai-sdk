@@ -35,6 +35,7 @@ type checkpointReplacementCommit struct {
 type checkpointReplacementCut struct {
 	batch   *checkpointJournalBatch
 	request *checkpointReplacementObserver
+	counts  *checkpointCountOwner
 }
 
 // All original owner caches are installed only after every detached admission
@@ -132,6 +133,22 @@ func (h *Collaboration) checkpointReplacementCutLocked(r *replacementRecord, lea
 		v.Slots[i].Fence = ref(b.draft, "fence", change.fence.row.ID)
 		v.Slots[i].WorkAfter = ref(b.draft, "work", change.work.row.WorkID)
 	}
+	var counts *checkpointCountOwner
+	if h.limits != nil && h.limits.checkpoint != nil && !h.limits.checkpoint.failed.Load() {
+		if err = b.charge(h.limits.checkpointCost()); err != nil {
+			return nil, err
+		}
+		n := h.limits.checkpointClone()
+		n.invalidateLeaseCoreLocked(r.source)
+		row, e := n.checkpointRow()
+		if e != nil {
+			return nil, e
+		}
+		if err = s.checkpointCountRowLocked(row); err != nil {
+			return nil, err
+		}
+		counts = h.limits.checkpoint
+	}
 	o := *r.checkpoint.request
 	o.h = s
 	end := o.row
@@ -154,7 +171,10 @@ func (h *Collaboration) checkpointReplacementCutLocked(r *replacementRecord, lea
 	}
 	o.h = h
 	*r.checkpoint.request = o
-	return &checkpointReplacementCut{batch: b, request: r.checkpoint.request}, nil
+	if counts != nil {
+		counts.staged = true
+	}
+	return &checkpointReplacementCut{batch: b, request: r.checkpoint.request, counts: counts}, nil
 }
 
 func (c *checkpointReplacementCut) commit(actual CoordinatorRevision) {
@@ -166,6 +186,9 @@ func (c *checkpointReplacementCut) commit(actual CoordinatorRevision) {
 	last.Commit.After.Grants, last.Commit.After.Work = actual.Peer.Grants, actual.Work
 	c.request.row.Commit.After = last.Commit.After
 	c.batch.commit()
+	if c.counts != nil {
+		c.counts.staged = false
+	}
 }
 
 // Prefixes ending inside a replacement are incomplete, even if their individual

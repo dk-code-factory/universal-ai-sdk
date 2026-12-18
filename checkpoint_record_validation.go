@@ -276,7 +276,10 @@ func checkpointValidateStateRecord(r checkpointStateRecord, c checkpointContentC
 		valid = checkpointLivenessValid(v, l.MaxRecords) && checkpointRecordLabel(v.WorkID) && checkpointOptionalLabel(v.AssignmentID) && checkpointRecordLabel(v.Participant) && checkpointRecordLabel(v.AgentID) && v.Generation > 0 && checkpointOwnerCounts(v.PingsIssued, v.EscalationsIssued) && (v.AssignmentID == "" && v.Epoch == 0 || v.AssignmentID != "" && v.Epoch > 0) && v.LastUpdate.valid() && v.NextDeadline.valid() && v.Deadline.valid() && checkpointLabelsAnyOrder(v.PingIDs, l.MaxRecords) && checkpointLabelsAnyOrder(v.EscalationIDs, l.MaxRecords) && v.Error.valid() && (!v.Retired || !v.Armed) && (!v.Physical || len(v.PingIDs) > 0 || len(v.EscalationIDs) > 0 || len(v.Pings) > 0)
 	case "limit":
 		v := r.Limit
-		valid = checkpointOptionalLabel(v.WorkID) && checkpointOptionalLabel(v.RootID) && checkpointOneOf(v.Scope, "work", "collaboration", "repair_root") && checkpointOneOf(v.Kind, "native_attempts", "claim_records", "repair_attempts", "work_lifetime", "admission", "activation", "intent_bytes", "intent_count") && v.Deadline.valid() && checkpointLabelsAnyOrder(v.ClaimIDs, l.MaxRecords) && v.Used <= v.Limit && v.Reserved <= v.Limit-v.Used && (v.InFlight <= v.Used || v.InFlight-v.Used <= v.Reserved)
+		valid = checkpointOptionalLabel(v.WorkID) && checkpointOptionalLabel(v.RootID) && checkpointOneOf(v.Scope, "work", "collaboration", "repair_root") && checkpointOneOf(v.Kind, "native_attempts", "claim_records", "repair_attempts", "work_lifetime", "admission", "activation", "intent_bytes", "intent_count", "lifetime") && v.Deadline.valid() && checkpointLabelsAnyOrder(v.ClaimIDs, l.MaxRecords) && v.Used <= v.Limit && v.Reserved <= v.Limit-v.Used && (v.InFlight <= v.Used || v.InFlight-v.Used <= v.Reserved)
+		if v.Lifetime != nil || v.Kind == "lifetime" {
+			valid = valid && v.Kind == "lifetime" && v.Scope == "collaboration" && v.WorkID == "" && v.RootID == "" && v.Limit == 0 && v.Used == 0 && v.Reserved == 0 && v.InFlight == 0 && !v.Deadline.Present && !v.Retired && !v.Exhausted && len(v.ClaimIDs) == 0 && checkpointLifetimeValid(v.Lifetime, l.MaxRecords)
+		}
 	case "money":
 		valid = checkpointValidateMoney(*r.Money, l.MaxRecords)
 	case "allowance":

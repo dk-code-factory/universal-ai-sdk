@@ -189,6 +189,7 @@ func narrowCollaborationLimits(base EffectiveCollaborationLimits, input WorkLimi
 type collaborationLimitTarget struct {
 	lease                                                        *collaborationLease // keeps the original Agent alive through settlement
 	participant, assignmentID, role, purpose, rootID, proposalID string
+	deadline                                                     time.Time
 	epoch                                                        uint64
 }
 type collaborationAttemptClaim struct {
@@ -207,6 +208,7 @@ type collaborationWorkLimitState struct {
 	roots   map[string]*RepairRootLimitState
 }
 type collaborationLimitState struct {
+	checkpoint                   *checkpointCountOwner
 	id                           string
 	effective                    EffectiveCollaborationLimits
 	maxWork, maxRoots            int // inherited finite history bounds, not competing admission counts
@@ -263,7 +265,7 @@ func (s *collaborationLimitState) admitWorkLocked(id string, now, parentDeadline
 	s.order = append(s.order, w)
 	return nil
 }
-func (s *collaborationLimitState) exhaustionLocked(w *collaborationWorkLimitState, kind CollaborationLimitKind, scope CollaborationLimitScope, limit, used, reserved uint64, target collaborationLimitTarget) error {
+func (s *collaborationLimitState) exhaustionCoreLocked(w *collaborationWorkLimitState, kind CollaborationLimitKind, scope CollaborationLimitScope, limit, used, reserved uint64, target collaborationLimitTarget) error {
 	e := &CollaborationLimitError{Kind: kind, Scope: scope, CollaborationID: s.id, WorkID: w.row.WorkID, RootID: target.rootID, Participant: target.participant, Limit: limit, Used: used, Reserved: reserved}
 	if target.lease != nil {
 		e.AgentID = target.lease.agent.c.id
@@ -287,11 +289,11 @@ func (s *collaborationLimitState) liveLocked(w *collaborationWorkLimitState, now
 	}
 	w.lastNow = now
 	if !now.Before(w.row.Deadline) {
-		return s.exhaustionLocked(w, CollaborationWorkLifetime, CollaborationLimitWork, 0, 0, 0, target)
+		return s.exhaustionCoreLocked(w, CollaborationWorkLifetime, CollaborationLimitWork, 0, 0, 0, target)
 	}
 	return nil
 }
-func (s *collaborationLimitState) reserveNativeLocked(workID string, target collaborationLimitTarget, now time.Time) (*collaborationAttemptClaim, error) {
+func (s *collaborationLimitState) reserveNativeCoreLocked(workID string, target collaborationLimitTarget, now time.Time) (*collaborationAttemptClaim, error) {
 	w := s.works[workID]
 	if target.lease == nil || target.lease.agent == nil || target.lease.agent.c == nil || !peerName(target.lease.agent.c.id) || !peerName(target.participant) || (target.role != "participant" && target.role != "supervisor") || !validLimitPurpose(target.purpose) {
 		return nil, ErrWorkStatusStale
@@ -303,16 +305,19 @@ func (s *collaborationLimitState) reserveNativeLocked(workID string, target coll
 		return nil, err
 	}
 	if w.row.Accepted >= uint64(w.row.Effective.MaxNativeAttempts) || w.row.Reserved >= uint64(w.row.Effective.MaxNativeAttempts)-w.row.Accepted {
-		return nil, s.exhaustionLocked(w, CollaborationNativeAttempts, CollaborationLimitWork, uint64(w.row.Effective.MaxNativeAttempts), w.row.Accepted, w.row.Reserved, target)
+		return nil, s.exhaustionCoreLocked(w, CollaborationNativeAttempts, CollaborationLimitWork, uint64(w.row.Effective.MaxNativeAttempts), w.row.Accepted, w.row.Reserved, target)
 	}
 	if s.accepted >= uint64(s.effective.MaxTotalNativeAttempts) || s.reserved >= uint64(s.effective.MaxTotalNativeAttempts)-s.accepted {
-		return nil, s.exhaustionLocked(w, CollaborationNativeAttempts, CollaborationLimitHandle, uint64(s.effective.MaxTotalNativeAttempts), s.accepted, s.reserved, target)
+		return nil, s.exhaustionCoreLocked(w, CollaborationNativeAttempts, CollaborationLimitHandle, uint64(s.effective.MaxTotalNativeAttempts), s.accepted, s.reserved, target)
 	}
 	if s.records >= s.effective.MaxClaimRecords || s.nextClaim == math.MaxUint64 {
-		return nil, s.exhaustionLocked(w, CollaborationClaimRecords, CollaborationLimitHandle, uint64(s.effective.MaxClaimRecords), uint64(s.records), 0, target)
+		return nil, s.exhaustionCoreLocked(w, CollaborationClaimRecords, CollaborationLimitHandle, uint64(s.effective.MaxClaimRecords), uint64(s.records), 0, target)
 	}
 	s.nextClaim++
 	c := &collaborationAttemptClaim{index: len(w.claims), owner: s, work: w, target: target, row: NativeAttemptState{Correlation: Correlation{CollaborationID: s.id, WorkID: workID, Participant: target.participant}, ClaimID: s.nextClaim, AgentID: target.lease.agent.c.id, AssignmentID: target.assignmentID, Epoch: target.epoch, Role: target.role, Purpose: target.purpose, RootID: target.rootID, ProposalID: target.proposalID, State: "reserved", Deadline: w.row.Deadline}}
+	if !target.deadline.IsZero() && target.deadline.Before(c.row.Deadline) {
+		c.row.Deadline = target.deadline
+	}
 	w.claims = append(w.claims, c)
 	w.row.Reserved++
 	w.row.InFlight++
@@ -335,7 +340,7 @@ func (s *collaborationLimitState) owns(c *collaborationAttemptClaim) bool {
 // authorizeNativeLocked checks the original target immediately before preparing
 // the shared controller guard. It does not prove acceptance. Outside-lock races
 // must use that one guard; queuedLocked alone supplies actual TaskID evidence.
-func (s *collaborationLimitState) authorizeNativeLocked(c *collaborationAttemptClaim, current collaborationLimitTarget, now time.Time) error {
+func (s *collaborationLimitState) authorizeNativeCoreLocked(c *collaborationAttemptClaim, current collaborationLimitTarget, now time.Time) error {
 	if !s.owns(c) || c.target != current || c.row.Invalidated || c.row.State != "reserved" {
 		return ErrWorkStatusStale
 	}
@@ -343,7 +348,7 @@ func (s *collaborationLimitState) authorizeNativeLocked(c *collaborationAttemptC
 }
 
 // Invalidation never refunds a submission whose acceptance is still uncertain.
-func (s *collaborationLimitState) invalidateLeaseLocked(lease *collaborationLease) {
+func (s *collaborationLimitState) invalidateLeaseCoreLocked(lease *collaborationLease) {
 	for _, w := range s.order {
 		for _, c := range w.claims {
 			if c.target.lease == lease {
@@ -358,7 +363,7 @@ func (s *collaborationLimitState) invalidateLeaseLocked(lease *collaborationLeas
 
 // queuedLocked must run on the real task.queued hook before external callbacks.
 // Retirement during outside-lock submission cannot discard actual acceptance.
-func (s *collaborationLimitState) queuedLocked(c *collaborationAttemptClaim, taskID string) error {
+func (s *collaborationLimitState) queuedCoreLocked(c *collaborationAttemptClaim, taskID string) error {
 	if !s.owns(c) || !peerName(taskID) {
 		return ErrWorkStatusStale
 	}
@@ -383,7 +388,7 @@ func (s *collaborationLimitState) queuedLocked(c *collaborationAttemptClaim, tas
 
 // rejectedLocked requires proof that submission failed before task acceptance.
 // Cancellation, timeout and a permit win alone are never that proof.
-func (s *collaborationLimitState) rejectedLocked(c *collaborationAttemptClaim) error {
+func (s *collaborationLimitState) rejectedCoreLocked(c *collaborationAttemptClaim) error {
 	if !s.owns(c) {
 		return ErrWorkStatusStale
 	}
@@ -402,7 +407,7 @@ func (s *collaborationLimitState) rejectedLocked(c *collaborationAttemptClaim) e
 }
 
 // settledLocked runs only after the actual TaskHandle.Wait/accounting completes.
-func (s *collaborationLimitState) settledLocked(c *collaborationAttemptClaim, taskID string) error {
+func (s *collaborationLimitState) settledCoreLocked(c *collaborationAttemptClaim, taskID string) error {
 	if !s.owns(c) || c.row.TaskID != taskID || taskID == "" {
 		return ErrWorkStatusStale
 	}
@@ -417,7 +422,7 @@ func (s *collaborationLimitState) settledLocked(c *collaborationAttemptClaim, ta
 	s.inFlight--
 	return nil
 }
-func (s *collaborationLimitState) retireWorkLocked(workID string) {
+func (s *collaborationLimitState) retireWorkCoreLocked(workID string) {
 	if w := s.works[workID]; w != nil {
 		w.row.Retired = true
 		for _, c := range w.claims {
@@ -432,7 +437,7 @@ func (s *collaborationLimitState) retireWorkLocked(workID string) {
 // recordRepairLocked belongs in the original C3/C4 repair admission transaction.
 // Original-root identity/deadline and stable repair ID prevent retries or changing
 // repair kinds from replenishing the shared budget. No native task is implied.
-func (s *collaborationLimitState) recordRepairLocked(workID, rootID, repairID, kind string, rootDeadline, now time.Time) error {
+func (s *collaborationLimitState) recordRepairCoreLocked(workID, rootID, repairID, kind string, rootDeadline, now time.Time) error {
 	w := s.works[workID]
 	if !peerName(rootID) || !peerName(repairID) || (kind != "participant" && kind != "schema") {
 		return ErrCoordinatorRepair
@@ -467,7 +472,7 @@ func (s *collaborationLimitState) recordRepairLocked(workID, rootID, repairID, k
 		root = &RepairRootLimitState{RootID: rootID, Deadline: rootDeadline}
 	}
 	if len(root.Repairs) >= w.row.Effective.MaxRepairsPerRoot {
-		return s.exhaustionLocked(w, CollaborationRepairAttempts, CollaborationLimitRoot, uint64(w.row.Effective.MaxRepairsPerRoot), uint64(len(root.Repairs)), 0, collaborationLimitTarget{rootID: rootID})
+		return s.exhaustionCoreLocked(w, CollaborationRepairAttempts, CollaborationLimitRoot, uint64(w.row.Effective.MaxRepairsPerRoot), uint64(len(root.Repairs)), 0, collaborationLimitTarget{rootID: rootID})
 	}
 	if w.roots[rootID] == nil {
 		s.rootRecords++
@@ -479,7 +484,7 @@ func (s *collaborationLimitState) recordRepairLocked(workID, rootID, repairID, k
 
 // waitDeadlineLocked clamps a wait to both immutable work/root lifetime and the
 // normalized coordination bound; callers use the existing shared timer owner.
-func (s *collaborationLimitState) waitDeadlineLocked(workID string, rootDeadline, now time.Time) (time.Time, error) {
+func (s *collaborationLimitState) waitDeadlineCoreLocked(workID string, rootDeadline, now time.Time) (time.Time, error) {
 	w := s.works[workID]
 	if err := s.liveLocked(w, now, collaborationLimitTarget{}); err != nil {
 		return time.Time{}, err

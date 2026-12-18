@@ -307,6 +307,13 @@ func (h *Collaboration) checkpointAdmitStateLocked(w *collaborationWork, timeout
 		return err
 	}
 	rows := []checkpointStateRecord{row}
+	if h.limits != nil {
+		count, e := h.limits.checkpointRow()
+		if e != nil {
+			return e
+		}
+		rows = append(rows, count)
+	}
 	for _, a := range assignments {
 		snapshot := a.row
 		snapshot.Unowned = a.lease == nil
