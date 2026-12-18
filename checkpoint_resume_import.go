@@ -307,6 +307,11 @@ func checkpointRecoveryDraft(h *Collaboration, av checkpointAuthorityEvidence, h
 	if len(s.work) > h.options.MaxWork || len(ownership.fences) > ownership.options.MaxHistory {
 		return nil, ErrWorkLimit
 	}
+	for _, w := range s.work {
+		if w.assigned != nil && (len(w.assigned.assignments) > s.assigned.options.MaxAssignments || len(w.assigned.reports) > s.assigned.options.MaxReports) {
+			return nil, ErrWorkLimit
+		}
+	}
 	complete = true
 	return draft, nil
 }

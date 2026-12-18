@@ -15,7 +15,7 @@ import (
 // external mutation, then deliberately recover without its later evidence.
 func TestCheckpointResumeCallbackEvidenceLoss(t *testing.T) {
 	for _, generic := range []bool{false, true} {
-		for _, kind := range []string{"status", "factory", "validator", "grant"} {
+		for _, kind := range []string{"status", "factory", "validator", "grant", "ownership"} {
 			t.Run(fmt.Sprint(generic, "/", kind), func(t *testing.T) {
 				entered, wait := make(chan struct{}), make(chan struct{})
 				var once sync.Once
@@ -32,6 +32,8 @@ func TestCheckpointResumeCallbackEvidenceLoss(t *testing.T) {
 						held()
 						return WorkStatusDecision{Revision: s.Revision}, nil
 					}
+				} else if kind == "ownership" {
+					o.WorkOwnership.Validate = func(context.Context, WorkTransaction, WorkOwnershipSnapshot) error { held(); return nil }
 				} else if kind == "grant" {
 					o.Coordinator.ValidateGrants = func(context.Context, CoordinatorRequest, CoordinatorDecision) error { held(); return nil }
 					o.Journal.PolicyRequirements = append(o.Journal.PolicyRequirements, CheckpointPolicyRequirement{Kind: "grant_validator", HostID: "grant", Version: "v1"})
@@ -57,10 +59,20 @@ func TestCheckpointResumeCallbackEvidenceLoss(t *testing.T) {
 					coordinatorFinishOnCleanup(t, s)
 				}
 				decisionID := ""
+				ownershipDone := make(chan error, 1)
 				switch kind {
 				case "status":
 					_, err := assignedReport(t, sessions["a"], "progress", "held-status")
 					journalError(t, err, nil)
+				case "ownership":
+					tx := WorkTransaction{ID: "ownership-effect", Revision: f.h.Snapshot().WorkOwnership.Revision, Dependencies: []WorkDependency{{Dependent: "future", Prerequisite: "effect"}}}
+					go func() {
+						result, err := f.h.ApplyWorkTransaction(context.Background(), tx)
+						if err == nil && !result.Applied {
+							err = errors.New("post-cut ownership was not applied")
+						}
+						ownershipDone <- err
+					}()
 				case "grant":
 					peerPropose(t, sessions["a"], "grant", "b")
 					q := collabReceive(t, f.h.CoordinatorRequests())
@@ -80,6 +92,8 @@ func TestCheckpointResumeCallbackEvidenceLoss(t *testing.T) {
 				switch kind {
 				case "status":
 					collabReceive(t, f.h.WorkStatusResults())
+				case "ownership":
+					journalError(t, collabReceive(t, ownershipDone), nil)
 				case "grant":
 					journalFailIf(t, !coordinatorResultFor(t, f.h, decisionID).Applied, "post-cut grant was not applied")
 				default:
@@ -117,6 +131,65 @@ func TestCheckpointResumeCallbackEvidenceLoss(t *testing.T) {
 				preparedOutputClosed(t, h.WorkStatusResults())
 			})
 		}
+	}
+}
+
+func TestCheckpointResumeWrappedEffectEvidenceLoss(t *testing.T) {
+	for _, generic := range []bool{false, true} {
+		t.Run(fmt.Sprint(generic), func(t *testing.T) {
+			entered, release := make(chan struct{}), make(chan struct{})
+			var once sync.Once
+			finish := func() { once.Do(func() { close(release) }) }
+			var effects, replay atomic.Int32
+			journal := CheckpointJournalOptions{PolicyRequirements: []CheckpointPolicyRequirement{{Kind: "status_policy", HostID: "status", Version: "v1"}, {Kind: "ownership_validator", HostID: "ownership", Version: "v1"}, {Kind: "grant_validator", HostID: "grant", Version: "v1"}}}
+			f := checkpointEffectFixture(t, func(context.Context) (string, error) {
+				close(entered)
+				<-release
+				effects.Add(1)
+				return "actual external result", nil
+			}, journal)
+			t.Cleanup(finish)
+			admitOwnershipWork(t, f, ownershipWork("effect", "a"))
+			session := collabReceive(t, f.sessions)
+			coordinatorFinishOnCleanup(t, session)
+			checkpointEffectGrant(t, f, session)
+			returned := make(chan error, 1)
+			go func() { _, err := checkpointEffectCall(session); returned <- err }()
+			select {
+			case <-entered:
+			case err := <-returned:
+				t.Fatal("wrapped effect admission", err)
+			case <-time.After(3 * time.Second):
+				t.Fatal("wrapped effect did not enter")
+			}
+			source := capturedCheckpoint(t, f.h)
+			original := f.h.Snapshot().WorkOwnership.Effects
+			journalFailIf(t, len(original) != 1 || original[0].Settled, "source did not capture running wrapped effect")
+			original[0].Key = "" // D1 never captures the wrapper's private idempotency key.
+			finish()
+			journalError(t, collabReceive(t, returned), nil)
+			journalFailIf(t, effects.Load() != 1 || !f.h.Snapshot().WorkOwnership.Effects[0].Settled, "real post-cut effect did not settle")
+			finishPeerSession(session)
+			trap := func() error { replay.Add(1); return errors.New("wrapped history policy replay") }
+			current := CheckpointCollaborationOptions{CollaborationOptions: CollaborationOptions{Peers: &PeerOptions{}, Coordinator: &CoordinatorOptions{Decisions: make(chan CoordinatorDecision), ValidateGrants: func(context.Context, CoordinatorRequest, CoordinatorDecision) error { return trap() }}, Participants: &ParticipantOptions{}, AssignedWork: &AssignedWorkOptions{StatusPolicy: func(context.Context, WorkReport, AssignedWorkSnapshot) (WorkStatusDecision, error) {
+				return WorkStatusDecision{}, trap()
+			}}, WorkOwnership: &WorkOwnershipOptions{Validate: func(context.Context, WorkTransaction, WorkOwnershipSnapshot) error { return trap() }}}}
+			r, request, calls := resumeCandidates(t, source, current, generic)
+			ledger := 0
+			request.Authority = NewCheckpointRecoveryAuthority(func(context.Context, CheckpointReservationView) (CheckpointRecoveryExclusion, error) {
+				collabClose(t, f.h)
+				ledger = len(f.team.Ledger().Entries())
+				return CheckpointRecoveryExclusion{Context: context.Background(), Release: func() {}}, nil
+			})
+			_, err := r.Resume(context.Background(), request)
+			journalError(t, err, nil)
+			h := r.owner.core
+			journalFailIf(t, !reflect.DeepEqual(h.Snapshot().WorkOwnership.Effects, original), "old-cut effect evidence changed", h.Snapshot().WorkOwnership.Effects)
+			capturedCheckpoint(t, h)
+			collabClose(t, h)
+			journalFailIf(t, effects.Load() != 1 || replay.Load() != 0 || calls.Load() != 3 || len(f.team.Ledger().Entries()) != ledger, "wrapped effect/native/accounting replayed")
+			preparedOutputClosed(t, h.CoordinatorResults())
+		})
 	}
 }
 

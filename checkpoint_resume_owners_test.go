@@ -221,6 +221,18 @@ func TestCheckpointResumeActualMultiAssigneeReportsTimersAndCounts(t *testing.T)
 			for _, timer := range s.WorkLiveness {
 				journalFailIf(t, timer.Armed || !timer.Retired || timer.LogicalOutstanding, "historical timer armed", timer)
 			}
+			workFence := false
+			for i, fence := range s.WorkOwnership.Fences {
+				for _, work := range s.AssignedWork {
+					if work.WorkID != fence.WorkID {
+						continue
+					}
+					workFence = workFence || fence.AssignmentID == ""
+					_, err := h.ApplyWorkTransaction(context.Background(), WorkTransaction{ID: fmt.Sprint("historical-reconcile-", i), Revision: h.Snapshot().WorkOwnership.Revision, Reconciliations: []WorkReconciliation{{WorkID: work.WorkID, FenceID: fence.ID, Revision: work.Revision, FenceRevision: fence.Revision, Outcome: "abandoned", Reason: "ordinary reconciliation cannot dispose imported history"}}})
+					journalError(t, err, ErrWorkOwnership)
+				}
+			}
+			journalFailIf(t, !workFence || policies.Load() != 0, "historical fence reached current validator")
 			capturedCheckpoint(t, h)
 			collabClose(t, h)
 			journalFailIf(t, calls.Load() != 3 || policies.Load() != 0, "historical execution replayed", calls.Load(), policies.Load())

@@ -112,7 +112,6 @@ func TestCheckpointResumeOldCutAfterRealPostCutEffect(t *testing.T) {
 			entered, release := make(chan struct{}), make(chan struct{})
 			var once sync.Once
 			finish := func() { once.Do(func() { close(release) }) }
-			t.Cleanup(finish)
 			var runs, effects atomic.Int32
 			team, agent := collaborationFixture(t, backendFunc(func(context.Context, Request, func(Event)) (Response, error) {
 				if runs.Add(1) == 1 {
@@ -125,6 +124,7 @@ func TestCheckpointResumeOldCutAfterRealPostCutEffect(t *testing.T) {
 			}))
 			input := make(chan Work, 2)
 			old := newRuntimeJournalTest(t, CollaborationOptions{Work: input, Delivery: &WorkDeliveryOptions{MaxActive: 1}}, &CheckpointJournalOptions{})
+			t.Cleanup(finish)
 			attachTest(t, old, "alice", agent)
 			input <- Work{ID: "held", Assignee: "alice", Goal: "held"}
 			collabDone(t, entered)

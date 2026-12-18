@@ -242,6 +242,44 @@ func TestCheckpointResumeFinalClockRecheck(t *testing.T) {
 	}
 }
 
+func TestCheckpointResumeNarrowedAssignedHistory(t *testing.T) {
+	input := make(chan AssignedWork, 1)
+	o := collaborationOptions{Journal: &CheckpointJournalOptions{PolicyRequirements: []CheckpointPolicyRequirement{{Kind: "status_policy", HostID: "status", Version: "v1"}, {Kind: "ownership_validator", HostID: "ownership", Version: "v1"}}}, CollaborationOptions: CollaborationOptions{AssignedWork: &AssignedWorkOptions{Work: input, StatusPolicy: rejectWorkPolicy}}}
+	ownershipOptions(&o.CollaborationOptions)
+	f := newPipelineAssignedFixture(t, true, 2, o, nil)
+	f.input = input
+	sessions := f.start(t, "history", false)
+	for _, session := range sessions {
+		coordinatorFinishOnCleanup(t, session)
+	}
+	for _, key := range []string{"one", "two"} {
+		_, err := assignedReport(t, sessions["a"], "progress", key)
+		journalError(t, err, nil)
+		collabReceive(t, f.h.WorkStatusResults())
+	}
+	source := capturedCheckpoint(t, f.h)
+	for _, assignments := range []bool{false, true} {
+		current := o.CollaborationOptions
+		assigned := *current.AssignedWork
+		assigned.Work = nil
+		if assignments {
+			assigned.MaxAssignments = 1
+		} else {
+			assigned.MaxReports = 1
+		}
+		current.AssignedWork = &assigned
+		r, request, _ := resumeCandidates(t, source, CheckpointCollaborationOptions{CollaborationOptions: current}, false)
+		request.Authority = NewCheckpointRecoveryAuthority(func(context.Context, CheckpointReservationView) (CheckpointRecoveryExclusion, error) {
+			t.Fatal("over-limit history reached authorization")
+			return CheckpointRecoveryExclusion{}, nil
+		})
+		_, err := r.Resume(context.Background(), request)
+		journalError(t, err, ErrWorkLimit)
+		snapshot := r.owner.core.Snapshot()
+		journalFailIf(t, len(snapshot.Participants) != 0 || len(snapshot.Work) != 0 || snapshot.Recovery != nil, "over-limit history published")
+	}
+}
+
 func TestCheckpointRecoveryConfigurationRetainsOwningAgent(t *testing.T) {
 	_, a := collaborationFixture(t, backendFunc(func(context.Context, Request, func(Event)) (Response, error) { return Response{}, nil }))
 	registry := map[string]*Agent{"candidate": a}

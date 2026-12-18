@@ -673,7 +673,7 @@ func (h *Collaboration) prepareWorkEffectsLocked(e CoordinatorEffects) (*workEff
 				break
 			}
 		}
-		if f == nil || f.row.WorkID != r.WorkID || f.row.Reconciled || f.row.Revision != r.FenceRevision || workOwnershipVersion(f.work) != r.Revision || r.Revision == ^uint64(0) {
+		if f == nil || f.work == nil || f.work.historical || f.row.WorkID != r.WorkID || f.row.Reconciled || f.row.Revision != r.FenceRevision || workOwnershipVersion(f.work) != r.Revision || r.Revision == ^uint64(0) {
 			return nil, ErrWorkOwnership
 		}
 		plan.reconciliations = append(plan.reconciliations, plannedReconciliation{r, f})
