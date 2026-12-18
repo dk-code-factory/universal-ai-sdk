@@ -59,6 +59,7 @@ func (c *sampledAccessContext) Err() error {
 }
 
 func TestAutomaticAccessSelectionPinsBeforePublicationCollection(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []StorageMode{Durable, Cache, Ephemeral} {
 		for _, consistency := range []ReadConsistency{Latest, ReadYourWrites} {
 			t.Run(string(mode)+"/"+string(consistency), func(t *testing.T) {

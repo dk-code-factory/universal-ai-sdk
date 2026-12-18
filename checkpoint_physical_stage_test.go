@@ -68,6 +68,7 @@ func physicalInertClose(t *testing.T, p checkpointPhysicalPlan) {
 }
 
 func TestCheckpointPhysicalPhasesAndIndependentDomains(t *testing.T) {
+	t.Parallel()
 	for _, phase := range []string{"reserved", "pending", "claimed", "submitting", "accepted", "running", "returned", "finalizing", "settled", "rejected", "invalidated"} {
 		for _, retired := range []bool{false, true} {
 			t.Run(phase+map[bool]string{false: "/current", true: "/retired"}[retired], func(t *testing.T) {
@@ -103,6 +104,7 @@ func TestCheckpointPhysicalPhasesAndIndependentDomains(t *testing.T) {
 // Unit-test the closed projection's independent producers. Public producer cuts
 // below separately prove that complete D1 validation admits real observations.
 func TestCheckpointPhysicalIndependentObservationStreams(t *testing.T) {
+	t.Parallel()
 	base := historyFixture(t, true)
 	base.Records[3].Work.State, base.Records[3].Work.Settled = "completed", true
 	p := checkpointPhysicalRecord{WorkID: "work-a", AssignmentID: "slot-a", Participant: "alice", AgentID: "agent-a", TaskID: "task-a", Epoch: 1}
@@ -166,6 +168,7 @@ func TestCheckpointPhysicalIndependentObservationStreams(t *testing.T) {
 }
 
 func TestCheckpointPhysicalBoundsAndDetachedCopies(t *testing.T) {
+	t.Parallel()
 	d := historyFixture(t, true)
 	raw := documentJSON(t, d)
 	p, err := checkpointStagePhysical(raw, checkpointReadLimits{})
@@ -226,6 +229,7 @@ func TestCheckpointPhysicalBoundsAndDetachedCopies(t *testing.T) {
 }
 
 func TestCheckpointPhysicalExactEpochAndPostCutUnknown(t *testing.T) {
+	t.Parallel()
 	d := historyFixture(t, false)
 	plan, o := physicalStage(t, d)
 	for _, f := range o.fences {
@@ -260,6 +264,7 @@ func TestCheckpointPhysicalExactEpochAndPostCutUnknown(t *testing.T) {
 }
 
 func TestCheckpointPhysicalUnattributedObligation(t *testing.T) {
+	t.Parallel()
 	for _, settled := range []bool{false, true} {
 		t.Run(map[bool]string{false: "unsettled", true: "settled"}[settled], func(t *testing.T) {
 			d := documentFixture(t, 2)
@@ -287,6 +292,7 @@ func TestCheckpointPhysicalUnattributedObligation(t *testing.T) {
 }
 
 func TestCheckpointPhysicalActualRetiredEffect(t *testing.T) {
+	t.Parallel()
 	entered, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
 	var calls atomic.Int32
@@ -375,6 +381,7 @@ func physicalReplacementFact(t *testing.T, o *collaborationOwnership, agent, req
 }
 
 func TestCheckpointPhysicalActualH1Lineage(t *testing.T) {
+	t.Parallel()
 	for _, legacy := range []bool{false, true} {
 		t.Run(map[bool]string{false: "assigned", true: "legacy"}[legacy], func(t *testing.T) {
 			legacyInput := make(chan Work, 1)
@@ -486,6 +493,7 @@ func TestCheckpointPhysicalActualH1Lineage(t *testing.T) {
 }
 
 func TestCheckpointPhysicalActualCancelledLegacyDraining(t *testing.T) {
+	t.Parallel()
 	input, control := make(chan Work, 1), make(chan CollaborationControl, 1)
 	clock := newCoordinatorClock()
 	entered, finish, backend := ownerBlockedBackend(nil)

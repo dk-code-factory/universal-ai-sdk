@@ -43,6 +43,7 @@ func waitRun(t *testing.T, run *Run) RunOutcome {
 	return out
 }
 func TestSourceRefreshDedupVersionsAndRemoval(t *testing.T) {
+	t.Parallel()
 	file := filepath.Join(t.TempDir(), "rules")
 	if e := os.WriteFile(file, []byte("first"), 0600); e != nil {
 		t.Fatal(e)
@@ -114,6 +115,7 @@ func TestSourceRefreshDedupVersionsAndRemoval(t *testing.T) {
 	}
 }
 func TestMultiSourceSupportAndRetraction(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	a, b := filepath.Join(dir, "a"), filepath.Join(dir, "b")
 	_ = os.WriteFile(a, []byte("shared"), 0600)
@@ -159,6 +161,7 @@ func TestMultiSourceSupportAndRetraction(t *testing.T) {
 	}
 }
 func TestWatchPollingAndHostConditions(t *testing.T) {
+	t.Parallel()
 	file := filepath.Join(t.TempDir(), "rules")
 	_ = os.WriteFile(file, []byte("first"), 0600)
 	var conditions atomic.Int32
@@ -213,6 +216,7 @@ func TestWatchPollingAndHostConditions(t *testing.T) {
 	_ = maintenance.Close()
 }
 func TestHTTPAndGitSources(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "secret" {
@@ -257,6 +261,7 @@ func TestHTTPAndGitSources(t *testing.T) {
 	}
 }
 func TestPipelineCompositionProvenanceAndCycle(t *testing.T) {
+	t.Parallel()
 	c, upstream := fixture(t, nil)
 	publish(t, upstream, "seed", put("a", "upstream", 0))
 	_ = c // A separate catalog may register downstream definitions in the shared store.
@@ -328,6 +333,7 @@ func TestPipelineCompositionProvenanceAndCycle(t *testing.T) {
 }
 
 func TestSourceClaimsDoNotOutliveTheirIngestionContribution(t *testing.T) {
+	t.Parallel()
 	file := filepath.Join(t.TempDir(), "source")
 	_ = os.WriteFile(file, []byte("rule"), 0600)
 	_, i := fixture(t, func(spec *PipelineSpec[string, testValue]) {
@@ -368,6 +374,7 @@ func TestSourceClaimsDoNotOutliveTheirIngestionContribution(t *testing.T) {
 	}
 }
 func TestIndependentInputsCanSupportTheSameCapturedRevision(t *testing.T) {
+	t.Parallel()
 	file := filepath.Join(t.TempDir(), "source")
 	_ = os.WriteFile(file, []byte("rule"), 0600)
 	var removed atomic.Int32
@@ -417,6 +424,7 @@ func TestIndependentInputsCanSupportTheSameCapturedRevision(t *testing.T) {
 }
 
 func TestNativeWatchCreateChangeRenameDeleteWithoutPolling(t *testing.T) {
+	t.Parallel()
 	directory := t.TempDir()
 	file := filepath.Join(directory, "nested", "rules")
 	_, i := fixture(t, func(spec *PipelineSpec[string, testValue]) {

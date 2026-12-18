@@ -12,6 +12,7 @@ import (
 )
 
 func TestCheckpointRecipesDecodeAllocationBudget(t *testing.T) {
+	t.Parallel()
 	d := documentFixture(t, 4)
 	candidate, err := documentCodec(t, checkpointReadLimits{}).encode(documentHeader(d), documentJSON(t, d))
 	if err != nil {
@@ -43,6 +44,7 @@ func TestCheckpointRecipesDecodeAllocationBudget(t *testing.T) {
 }
 
 func TestCheckpointRecipesAllocationShapeBoundaries(t *testing.T) {
+	t.Parallel()
 	shape := checkpointRecipeDecodeShape(reflect.TypeOf(checkpointInstalledRecipes{}))
 	l, _ := (checkpointReadLimits{}).normalized()
 	raw := []byte(`{"pipeline":{"stages":[{},{}]}}`)
@@ -116,6 +118,7 @@ func recipeValidateGenesis(t *testing.T, h *Collaboration) {
 }
 
 func TestCheckpointRecipesInstalledRoomAndConnection(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"room", "connection", "review"} {
 		t.Run(kind, func(t *testing.T) {
 			o := recipeOptions()
@@ -199,6 +202,7 @@ func recipePipelineOptions(g *CompiledPipelineGraph, j *CheckpointJournalOptions
 	}}}
 }
 func TestCheckpointRecipesPipelinePrivacyAndPolicyIdentity(t *testing.T) {
+	t.Parallel()
 	for _, enabled := range []bool{false, true} {
 		t.Run(map[bool]string{false: "off", true: "on"}[enabled], func(t *testing.T) {
 			g := recipePipeline(t, true)
@@ -255,6 +259,7 @@ func TestCheckpointRecipesPipelinePrivacyAndPolicyIdentity(t *testing.T) {
 }
 
 func TestCheckpointRecipesRejectForgedDeclarations(t *testing.T) {
+	t.Parallel()
 	h, c := recipePrepared(t, recipePipelineOptions(recipePipeline(t, false), nil))
 	for name, edit := range map[string]func(*checkpointOwnerConfiguration){
 		"edge identity":     func(c *checkpointOwnerConfiguration) { c.Recipes.Pipeline.Edges[0].From = "missing" },
@@ -293,6 +298,7 @@ func TestCheckpointRecipesRejectForgedDeclarations(t *testing.T) {
 }
 
 func TestCheckpointRecipesBoundedGenesisAndOptInContent(t *testing.T) {
+	t.Parallel()
 	o := CollaborationOptions{Connection: &CollaborationConnectionOptions{Participants: [2]string{"a", "b"}, ReviewRevise: &ReviewReviseOptions{Author: "a", Reviewer: "b"}}}
 	_, defaults := recipePrepared(t, collaborationOptions{CollaborationOptions: o})
 	if defaults.Recipes.Connection.Review.MaxRevisions != 3 {
@@ -335,6 +341,7 @@ func (v checkpointRecipeTrap) MarshalJSON() ([]byte, error) { *v.calls++; return
 func (v checkpointRecipeTrap) Error() string                { *v.calls++; return "private serializer error" }
 
 func TestCheckpointRecipeSchemaPreflight(t *testing.T) {
+	t.Parallel()
 	c, err := (checkpointContentConfiguration{Policy: checkpointContentPolicy{Categories: []string{"work_messages"}}}).normalized()
 	if err != nil {
 		t.Fatal(err)

@@ -11,6 +11,7 @@ import (
 )
 
 func TestCheckpointResumeConcurrentExactRetryAndChangedPayloads(t *testing.T) {
+	t.Parallel()
 	old := newRuntimeJournalTest(t, CollaborationOptions{}, &CheckpointJournalOptions{})
 	_, agent := collaborationFixture(t, backendFunc(func(context.Context, Request, func(Event)) (Response, error) {
 		return Response{}, errors.New("unexpected native work")
@@ -73,6 +74,7 @@ func TestCheckpointResumeConcurrentExactRetryAndChangedPayloads(t *testing.T) {
 }
 
 func TestCheckpointResumeFinalCancellationClosureAndReadset(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"cancel", "candidate_close", "readset", "capacity", "exclusion_expired"} {
 		t.Run(mode, func(t *testing.T) {
 			old := newRuntimeJournalTest(t, CollaborationOptions{}, &CheckpointJournalOptions{})
@@ -168,6 +170,7 @@ func resumeObserveAtomicSnapshot(t *testing.T, h *Collaboration, participants, w
 }
 
 func TestCheckpointResumeStaticPendingCapacity(t *testing.T) {
+	t.Parallel()
 	f := coordinatorJournalFixture(t, true, nil, &CheckpointJournalOptions{})
 	session := f.start(t, "pending", "a")
 	coordinatorFinishOnCleanup(t, session)
@@ -196,6 +199,7 @@ func TestCheckpointResumeStaticPendingCapacity(t *testing.T) {
 }
 
 func TestCheckpointResumeFinalClockRecheck(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"backwards", "elapsed_overflow"} {
 		t.Run(mode, func(t *testing.T) {
 			start := time.Date(1900, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -243,6 +247,7 @@ func TestCheckpointResumeFinalClockRecheck(t *testing.T) {
 }
 
 func TestCheckpointResumeNarrowedAssignedHistory(t *testing.T) {
+	t.Parallel()
 	input := make(chan AssignedWork, 1)
 	o := collaborationOptions{Journal: &CheckpointJournalOptions{PolicyRequirements: []CheckpointPolicyRequirement{{Kind: "status_policy", HostID: "status", Version: "v1"}, {Kind: "ownership_validator", HostID: "ownership", Version: "v1"}}}, CollaborationOptions: CollaborationOptions{AssignedWork: &AssignedWorkOptions{Work: input, StatusPolicy: rejectWorkPolicy}}}
 	ownershipOptions(&o.CollaborationOptions)
@@ -281,6 +286,7 @@ func TestCheckpointResumeNarrowedAssignedHistory(t *testing.T) {
 }
 
 func TestCheckpointRecoveryConfigurationRetainsOwningAgent(t *testing.T) {
+	t.Parallel()
 	_, a := collaborationFixture(t, backendFunc(func(context.Context, Request, func(Event)) (Response, error) { return Response{}, nil }))
 	registry := map[string]*Agent{"candidate": a}
 	c := NewCheckpointRecoveryConfiguration(CheckpointCollaborationOptions{}, SupervisorOptions{Candidates: registry})
@@ -290,6 +296,7 @@ func TestCheckpointRecoveryConfigurationRetainsOwningAgent(t *testing.T) {
 }
 
 func TestCheckpointResumeExclusionAcquisitionCancellation(t *testing.T) {
+	t.Parallel()
 	for _, closeCore := range []bool{false, true} {
 		t.Run(map[bool]string{false: "reservation", true: "core"}[closeCore], func(t *testing.T) {
 			old := newRuntimeJournalTest(t, CollaborationOptions{}, &CheckpointJournalOptions{})
@@ -326,6 +333,7 @@ func TestCheckpointResumeExclusionAcquisitionCancellation(t *testing.T) {
 }
 
 func TestCheckpointResumeAcquisitionContextRemainsLiveUntilShutdown(t *testing.T) {
+	t.Parallel()
 	old := newRuntimeJournalTest(t, CollaborationOptions{}, &CheckpointJournalOptions{})
 	_, a := collaborationFixture(t, backendFunc(func(context.Context, Request, func(Event)) (Response, error) { return Response{}, nil }))
 	attachTest(t, old, "a", a)

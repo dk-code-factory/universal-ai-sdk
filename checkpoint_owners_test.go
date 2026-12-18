@@ -14,6 +14,7 @@ import (
 )
 
 func TestCheckpointOwnerRoomAdmissionRevision(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"room", "connection"} {
 		t.Run(mode, func(t *testing.T) {
 			input := make(chan AssignedWork, 1)
@@ -118,6 +119,7 @@ func ownerWorkRow(t *testing.T, h *Collaboration, id string) checkpointWorkRecor
 	return checkpointWorkRecord{}
 }
 func TestCheckpointOwnerRejectedAdmissionRefundsProvisionalCapacity(t *testing.T) {
+	t.Parallel()
 	input := make(chan Work, 1)
 	j := &CheckpointJournalOptions{MaxReservations: 6, Content: CheckpointJournalContent{Policy: CheckpointContentPolicy{Categories: []string{"work_messages"}}}}
 	h, _, _ := ownerJournalFixture(t, CollaborationOptions{Work: input}, j, backendFunc(func(context.Context, Request, func(Event)) (Response, error) { return Response{}, nil }))
@@ -162,6 +164,7 @@ func TestCheckpointOwnerRejectedAdmissionRefundsProvisionalCapacity(t *testing.T
 	journalFailIf(t, record.AdmissionSequence != 1 || record.State != "completed" || !record.Settled || record.Publication != "published", record)
 }
 func TestCheckpointOwnerMembershipEpochHistory(t *testing.T) {
+	t.Parallel()
 	input := make(chan Work)
 	h, _, a := ownerJournalFixture(t, CollaborationOptions{Work: input}, &CheckpointJournalOptions{}, backendFunc(func(context.Context, Request, func(Event)) (Response, error) { return Response{}, nil }))
 	journalError(t, h.Detach("p"), nil)
@@ -185,6 +188,7 @@ func TestCheckpointOwnerMembershipEpochHistory(t *testing.T) {
 	}
 }
 func TestCheckpointOwnerTerminalImmutabilityBeforePhysicalReturn(t *testing.T) {
+	t.Parallel()
 	input := make(chan AssignedWork, 1)
 	proposals := make(chan WorkStatusProposal, 1)
 	entered, finish, backend := ownerBlockedBackend(errors.New("private physical error"))
@@ -225,6 +229,7 @@ func TestCheckpointOwnerTerminalImmutabilityBeforePhysicalReturn(t *testing.T) {
 	ownerDocumentValid(t, h)
 }
 func TestCheckpointOwnerOriginalManualDeadlineAndExternalClose(t *testing.T) {
+	t.Parallel()
 	for _, action := range []string{"deadline", "external_close", "cancel"} {
 		t.Run(action, func(t *testing.T) {
 			clock := manualClockForTest(t, time.Date(2040, 1, 1, 0, 0, 0, 0, time.UTC))
@@ -262,6 +267,7 @@ func TestCheckpointOwnerOriginalManualDeadlineAndExternalClose(t *testing.T) {
 	}
 }
 func TestCheckpointOwnerOverflowRetainsTerminalAndClosesOnce(t *testing.T) {
+	t.Parallel()
 	input := make(chan Work, 2)
 	h, _, _ := ownerJournalFixture(t, CollaborationOptions{Work: input, OutcomeCapacity: 1, AdmissionCapacity: 2}, &CheckpointJournalOptions{}, backendFunc(func(context.Context, Request, func(Event)) (Response, error) { return Response{}, nil }))
 	for _, id := range []string{"one", "two"} {
@@ -290,6 +296,7 @@ func TestCheckpointOwnerOverflowRetainsTerminalAndClosesOnce(t *testing.T) {
 }
 
 func TestCheckpointOwnerExhaustedNormalCapacityPreservesTerminalCleanup(t *testing.T) {
+	t.Parallel()
 	input := make(chan AssignedWork, 1)
 	entered, finish, backend := ownerBlockedBackend(nil)
 	defer finish()
@@ -319,6 +326,7 @@ func TestCheckpointOwnerExhaustedNormalCapacityPreservesTerminalCleanup(t *testi
 }
 
 func TestCheckpointOwnerSupervisorRoleComesFromOriginalLease(t *testing.T) {
+	t.Parallel()
 	input := make(chan Work)
 	h, _, _ := ownerJournalFixture(t, CollaborationOptions{Work: input, Peers: &PeerOptions{}, Coordinator: &CoordinatorOptions{}}, &CheckpointJournalOptions{}, backendFunc(func(context.Context, Request, func(Event)) (Response, error) { return Response{}, nil }))
 	_, agent := ownerAgent(t, Options{Backend: backendFunc(func(context.Context, Request, func(Event)) (Response, error) {
@@ -342,6 +350,7 @@ func TestCheckpointOwnerSupervisorRoleComesFromOriginalLease(t *testing.T) {
 }
 
 func TestCheckpointOwnerFreshLeaseCanChangeOriginalRole(t *testing.T) {
+	t.Parallel()
 	input := make(chan Work)
 	h := newRuntimeJournalTest(t, CollaborationOptions{Work: input, Peers: &PeerOptions{}, Coordinator: &CoordinatorOptions{}}, &CheckpointJournalOptions{})
 	bridge := mustBridge(t, RoomOperations()...)
@@ -356,6 +365,7 @@ func TestCheckpointOwnerFreshLeaseCanChangeOriginalRole(t *testing.T) {
 }
 
 func TestCheckpointOwnerFullAdmissionAndEventPortsUseLifecycleCleanup(t *testing.T) {
+	t.Parallel()
 	for _, port := range []string{"admissions", "events"} {
 		t.Run(port, func(t *testing.T) {
 			input := make(chan Work, 2)
@@ -385,6 +395,7 @@ func TestCheckpointOwnerFullAdmissionAndEventPortsUseLifecycleCleanup(t *testing
 }
 
 func TestCheckpointOwnerRebindRetainsOriginalRecipients(t *testing.T) {
+	t.Parallel()
 	input := make(chan AssignedWork, 1)
 	proposals := make(chan WorkStatusProposal, 1)
 	control := make(chan CollaborationControl, 1)
@@ -439,6 +450,7 @@ func TestCheckpointOwnerRebindRetainsOriginalRecipients(t *testing.T) {
 }
 
 func TestCheckpointOwnerCatalogFitsRelease(t *testing.T) {
+	t.Parallel()
 	for _, count := range []int{1, 64} {
 		t.Run(strconv.Itoa(count), func(t *testing.T) {
 			input := make(chan Work)

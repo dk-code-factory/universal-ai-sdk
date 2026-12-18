@@ -80,6 +80,7 @@ func callbackLast(t *testing.T, h *Collaboration) checkpointCallbackRecord {
 	return rows[len(rows)-1]
 }
 func TestCheckpointCallbackHeldCancellationAndReentry(t *testing.T) {
+	t.Parallel()
 	for _, generic := range []bool{false, true} {
 		for _, counted := range []bool{false, true} {
 			t.Run(fmt.Sprint(generic, counted), func(t *testing.T) {
@@ -166,6 +167,7 @@ func TestCheckpointCallbackHeldCancellationAndReentry(t *testing.T) {
 	}
 }
 func TestCheckpointCallbackProtocolReleaseBeforePhysicalReturn(t *testing.T) {
+	t.Parallel()
 	for _, generic := range []bool{false, true} {
 		t.Run(fmt.Sprint(generic), func(t *testing.T) {
 			released, release := make(chan struct{}), make(chan struct{})
@@ -232,6 +234,7 @@ func TestCheckpointCallbackProtocolReleaseBeforePhysicalReturn(t *testing.T) {
 	}
 }
 func TestCheckpointCallbackCanonicalAndCopiedImplementation(t *testing.T) {
+	t.Parallel()
 	for _, generic := range []bool{false, true} {
 		t.Run(fmt.Sprint(generic), func(t *testing.T) {
 			op := CollaborationPeerOperation()
@@ -268,6 +271,7 @@ func TestCheckpointCallbackCanonicalAndCopiedImplementation(t *testing.T) {
 	}
 }
 func TestCheckpointCallbackAdmissionBudgetRejectsBeforeHostEntry(t *testing.T) {
+	t.Parallel()
 	called := false
 	h, _, _, input, sessions := callbackFixture(t, false, true, &CheckpointJournalOptions{MaxReservations: 5}, testOperation(func(context.Context, CollaborationInvocation, json.RawMessage) (any, error) {
 		called = true
@@ -291,6 +295,7 @@ func TestCheckpointCallbackAdmissionBudgetRejectsBeforeHostEntry(t *testing.T) {
 }
 
 func TestCheckpointCallbackNestedReentryAndHistoryValidation(t *testing.T) {
+	t.Parallel()
 	for _, generic := range []bool{false, true} {
 		t.Run(fmt.Sprint(generic), func(t *testing.T) {
 			var session collaborationToolSession
@@ -370,6 +375,7 @@ func TestCheckpointCallbackNestedReentryAndHistoryValidation(t *testing.T) {
 }
 
 func TestCheckpointCallbackPoisonedReleaseRetainsProtectedReturn(t *testing.T) {
+	t.Parallel()
 	entered, releaseProtocol, released, returnGate := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
 	var protocolOnce, returnOnce sync.Once
 	var h *Collaboration
@@ -458,6 +464,7 @@ func TestCheckpointCallbackPoisonedReleaseRetainsProtectedReturn(t *testing.T) {
 }
 
 func TestCheckpointCallbackAdmissionProtectsReturnBytes(t *testing.T) {
+	t.Parallel()
 	inv := CollaborationInvocation{Correlation: Correlation{CollaborationID: "collaboration", WorkID: "work", Participant: "p"}, AgentID: "agent", TaskID: "task", MembershipRevision: 1, GrantRevision: 1}
 	makeCallback := func(limit uint64) *collaborationCallback {
 		j, err := newCheckpointJournal("origin", checkpointJournalOptions{MaxRecordBytes: limit})

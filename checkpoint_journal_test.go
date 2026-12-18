@@ -36,6 +36,7 @@ func journalFixture(t *testing.T, edit func(*checkpointJournalOptions)) *checkpo
 }
 
 func TestCheckpointJournalKeepsActiveStageHistoryImmutable(t *testing.T) {
+	t.Parallel()
 	j := journalFixture(t, nil)
 	id := journalReserve(t, j, true)
 	first := checkpointFixture("participant")
@@ -100,6 +101,7 @@ func journalRead(t *testing.T, j *checkpointJournal) (checkpointJournalSnapshot,
 }
 
 func TestCheckpointJournalRejectedReservationsRefund(t *testing.T) {
+	t.Parallel()
 	j := journalFixture(t, func(o *checkpointJournalOptions) { o.MaxReservations = 1 })
 	for i := 0; i < 100; i++ {
 		id := journalReserve(t, j, false)
@@ -114,6 +116,7 @@ func TestCheckpointJournalRejectedReservationsRefund(t *testing.T) {
 }
 
 func TestCheckpointJournalTerminalCapacityAndAcceptedUsage(t *testing.T) {
+	t.Parallel()
 	j := journalFixture(t, func(o *checkpointJournalOptions) { o.MaxEntries = 2 })
 	id := journalReserveBudgets(t, j, "work", checkpointJournalBudget{1, 8192, 1, 1}, checkpointJournalBudget{1, 8192, 1, 1}, false)
 	stage := journalStage(t, j, id, journalRecord(j, "admit"))
@@ -132,6 +135,7 @@ func TestCheckpointJournalTerminalCapacityAndAcceptedUsage(t *testing.T) {
 }
 
 func TestCheckpointJournalAtomicCutsStaleStagesAndCopies(t *testing.T) {
+	t.Parallel()
 	j := journalFixture(t, nil)
 	id := journalReserve(t, j, true)
 	p, m := checkpointFixture("participant"), checkpointFixture("metadata")
@@ -156,6 +160,7 @@ func TestCheckpointJournalAtomicCutsStaleStagesAndCopies(t *testing.T) {
 }
 
 func TestCheckpointJournalTerminalSemanticImmutability(t *testing.T) {
+	t.Parallel()
 	j := journalFixture(t, nil)
 	id := journalReserve(t, j, true)
 	w, profile := checkpointFixture("work"), checkpointFixture("profile")
@@ -231,6 +236,7 @@ func TestCheckpointJournalTerminalSemanticImmutability(t *testing.T) {
 }
 
 func TestCheckpointJournalProposalRetainsOriginalGroupMembership(t *testing.T) {
+	t.Parallel()
 	j := journalFixture(t, nil)
 	id := journalReserve(t, j, true)
 	admit := journalRecord(j, "admit")
@@ -276,6 +282,7 @@ func TestCheckpointJournalProposalRetainsOriginalGroupMembership(t *testing.T) {
 }
 
 func TestCheckpointJournalBoundsReferencesAndOrdering(t *testing.T) {
+	t.Parallel()
 	_, ok := checkpointBudgetAdd(checkpointJournalBudget{Entries: ^uint64(0)}, checkpointJournalBudget{Entries: 1})
 	journalFailIf(t, ok, "budget overflow")
 	j := journalFixture(t, func(o *checkpointJournalOptions) { o.MaxValidationBytes = 1 })
@@ -303,6 +310,7 @@ func TestCheckpointJournalBoundsReferencesAndOrdering(t *testing.T) {
 }
 
 func TestCheckpointJournalIndependentEntryAndCutLimits(t *testing.T) {
+	t.Parallel()
 	t.Run("small byte and maximum history bounds", func(t *testing.T) {
 		j := journalFixture(t, func(o *checkpointJournalOptions) {
 			o.MaxBytes, o.MaxRecordBytes = 1024, 1024
@@ -322,6 +330,7 @@ func TestCheckpointJournalIndependentEntryAndCutLimits(t *testing.T) {
 }
 
 func TestCheckpointJournalApprovedContentAndNestedCollections(t *testing.T) {
+	t.Parallel()
 	for _, shape := range []string{"long text", "deep structured"} {
 		t.Run(shape, func(t *testing.T) {
 			j := journalFixture(t, func(o *checkpointJournalOptions) {
@@ -350,6 +359,7 @@ func TestCheckpointJournalApprovedContentAndNestedCollections(t *testing.T) {
 }
 
 func TestCheckpointJournalResourceDimensionsAndDuplicateTransaction(t *testing.T) {
+	t.Parallel()
 	for dimension, normal := range map[string]checkpointJournalBudget{
 		"bytes":    {2, 1, 2, 2},
 		"history":  {2, 8192, 0, 2},
@@ -375,6 +385,7 @@ func TestCheckpointJournalResourceDimensionsAndDuplicateTransaction(t *testing.T
 }
 
 func TestCheckpointJournalConcurrentSnapshots(t *testing.T) {
+	t.Parallel()
 	j := journalFixture(t, nil)
 	id := journalReserve(t, j, true)
 	observer := &checkpointNativeObserver{journal: j}
@@ -415,6 +426,7 @@ func TestCheckpointJournalConcurrentSnapshots(t *testing.T) {
 }
 
 func TestCheckpointJournalImmutableOwnerOutcomes(t *testing.T) {
+	t.Parallel()
 	for kind, mutations := range map[string][]func(*checkpointStateRecord){
 		"proposal":   {func(v *checkpointStateRecord) { v.Proposal.TaskID = "other-task" }},
 		"report":     {func(v *checkpointStateRecord) { v.Report.Kind = "progress" }},
@@ -488,6 +500,7 @@ func TestCheckpointJournalImmutableOwnerOutcomes(t *testing.T) {
 }
 
 func TestCheckpointJournalCanonicalRecordRemainsReadable(t *testing.T) {
+	t.Parallel()
 	for _, limit := range []uint64{2994, 8192} {
 		j := journalFixture(t, func(o *checkpointJournalOptions) { o.MaxRecordBytes, o.MaxHistory, o.MaxRecordHistory = limit, 1, 1 })
 		id := journalReserveBudgets(t, j, "participant", checkpointJournalBudget{Entries: 1, Bytes: 8192}, checkpointJournalBudget{Entries: 1, Bytes: 8192, History: 1}, true)
@@ -512,6 +525,7 @@ func TestCheckpointJournalCanonicalRecordRemainsReadable(t *testing.T) {
 }
 
 func TestCheckpointJournalProtectsAllTerminalRowHistory(t *testing.T) {
+	t.Parallel()
 	for _, entries := range []uint64{1, 2} {
 		j := journalFixture(t, func(o *checkpointJournalOptions) { o.MaxRecordHistory = entries + 1 })
 		a := journalReserveBudgets(t, j, "work", checkpointJournalBudget{8, 16000, 16, 4}, checkpointJournalBudget{entries, 8192, 4, 2}, true)
@@ -545,6 +559,7 @@ func TestCheckpointJournalProtectsAllTerminalRowHistory(t *testing.T) {
 }
 
 func TestCheckpointJournalTerminalPublicationProgress(t *testing.T) {
+	t.Parallel()
 	before := checkpointFixture("work")
 	before.Work.State, before.Work.TerminalID, before.Work.TerminalRevision = "completed", "terminal-a", 1
 	for _, state := range []string{"not_ready", "pending", "published", "overflow"} {
@@ -562,6 +577,7 @@ func TestCheckpointJournalTerminalPublicationProgress(t *testing.T) {
 }
 
 func TestCheckpointJournalTransactionCommitAndAbort(t *testing.T) {
+	t.Parallel()
 	j := journalFixture(t, nil)
 	id := journalReserve(t, j, true)
 	w := checkpointFixture("work")
@@ -589,6 +605,7 @@ func TestCheckpointJournalTransactionCommitAndAbort(t *testing.T) {
 }
 
 func TestCheckpointJournalRequestGraphFailureIsAtomic(t *testing.T) {
+	t.Parallel()
 	j := journalFixture(t, nil)
 	id := journalReserve(t, j, true)
 	w, root, child := checkpointFixture("work"), checkpointFixture("decision"), checkpointFixture("decision")
@@ -617,6 +634,7 @@ func TestCheckpointJournalRequestGraphFailureIsAtomic(t *testing.T) {
 }
 
 func TestCheckpointJournalOptionsReadIsolation(t *testing.T) {
+	t.Parallel()
 	j := journalFixture(t, func(o *checkpointJournalOptions) {
 		o.MaxBytes, o.MaxRecordBytes = 1024, 1024
 		label := strings.Repeat("a", 256)
@@ -639,6 +657,7 @@ func TestCheckpointJournalOptionsReadIsolation(t *testing.T) {
 }
 
 func TestCheckpointJournalTerminalGrantAndPhysicalHistory(t *testing.T) {
+	t.Parallel()
 	j := journalFixture(t, nil)
 	id := journalReserve(t, j, true)
 	p, w, grant, physical := checkpointFixture("participant"), checkpointFixture("work"), checkpointFixture("grant"), checkpointFixture("physical")

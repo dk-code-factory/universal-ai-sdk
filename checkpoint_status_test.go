@@ -102,6 +102,7 @@ func statusCorruptions(t *testing.T, document checkpointStateDocument, stage boo
 	}
 }
 func TestCheckpointStatusRejectHistoryThenUniqueTerminal(t *testing.T) {
+	t.Parallel()
 	reject := errors.New("private rejection")
 	reason := strings.Repeat("\x00", 2048)
 	f, input := statusFixture(t, []string{"reports", "work_messages"}, func(_ context.Context, r WorkReport, s AssignedWorkSnapshot) (WorkStatusDecision, error) {
@@ -212,6 +213,7 @@ func statusHeld(t *testing.T, id string) (*assignedFixture, []collaborationToolS
 	return f, sessions, unblock
 }
 func TestCheckpointStatusHeldReentrantReturnAfterTerminal(t *testing.T) {
+	t.Parallel()
 	f, sessions, unblock := statusHeld(t, "held")
 	facts := statusFacts(t, f.h)
 	invoked := facts[len(facts)-1]
@@ -238,6 +240,7 @@ func TestCheckpointStatusHeldReentrantReturnAfterTerminal(t *testing.T) {
 	ownerDocumentValid(t, f.h)
 }
 func TestCheckpointStatusUninvokedProtectedReturn(t *testing.T) {
+	t.Parallel()
 	for _, categories := range [][]string{nil, {"reports"}, {"reports", "work_messages"}} {
 		messages := len(categories) == 2
 		calls := make(chan struct{}, 1)
@@ -306,6 +309,7 @@ func TestCheckpointStatusUninvokedProtectedReturn(t *testing.T) {
 	}
 }
 func TestCheckpointStatusBlockedResultPublication(t *testing.T) {
+	t.Parallel()
 	f, sessions, unblock := statusHeld(t, "blocked")
 	f.h.mu.Lock()
 	for len(f.h.assigned.results) < cap(f.h.assigned.results) {
@@ -322,6 +326,7 @@ func TestCheckpointStatusBlockedResultPublication(t *testing.T) {
 	ownerDocumentValid(t, f.h)
 }
 func TestCheckpointStatusPartialOutcomeOriginalAccounting(t *testing.T) {
+	t.Parallel()
 	backend := backendFunc(func(context.Context, Request, func(Event)) (Response, error) {
 		return Response{Text: "genuine partial answer"}, errors.New("private diagnostic")
 	})
@@ -374,6 +379,7 @@ func TestCheckpointStatusPartialOutcomeOriginalAccounting(t *testing.T) {
 }
 
 func TestCheckpointStatusPipelineReportsKeepOriginalOutput(t *testing.T) {
+	t.Parallel()
 	graph := pipelineLinearFixture(true)
 	graph.Stages[0].ID = strings.Repeat("\x01", 128)
 	graph.Edges[0].From = graph.Stages[0].ID
@@ -433,6 +439,7 @@ func TestCheckpointStatusPipelineReportsKeepOriginalOutput(t *testing.T) {
 }
 
 func TestCheckpointStatusUnacceptedOriginalIntent(t *testing.T) {
+	t.Parallel()
 	f, input := pipelineFixture(t, pipelineLinearFixture(false), false, pipelinePolicy, func(o *collaborationOptions) {
 		o.Delivery = &WorkDeliveryOptions{MaxActive: 2}
 		o.Journal = &CheckpointJournalOptions{}
@@ -470,6 +477,7 @@ func TestCheckpointStatusUnacceptedOriginalIntent(t *testing.T) {
 }
 
 func TestCheckpointStatusEnvelopeAllocationBound(t *testing.T) {
+	t.Parallel()
 	j := journalFixture(t, func(o *checkpointJournalOptions) {
 		o.MaxRecordBytes = 64 << 10
 		o.Content = checkpointContentConfiguration{Policy: checkpointContentPolicy{Categories: []string{"work_messages"}}, WorkMessages: checkpointContentBounds{MaxBytes: 16 << 20}}
@@ -495,6 +503,7 @@ func TestCheckpointStatusEnvelopeAllocationBound(t *testing.T) {
 }
 
 func TestCheckpointFailedWorkWritePreservesOwnerProjection(t *testing.T) {
+	t.Parallel()
 	f, input := statusFixture(t, nil, func(context.Context, WorkReport, AssignedWorkSnapshot) (WorkStatusDecision, error) {
 		return WorkStatusDecision{}, nil
 	})

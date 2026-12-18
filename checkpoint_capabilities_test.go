@@ -36,6 +36,7 @@ func capabilityFixture(t *testing.T, content *CheckpointContentPolicy) *particip
 	return f
 }
 func TestCheckpointCapabilityLifecycleAndPrivacy(t *testing.T) {
+	t.Parallel()
 	for _, content := range []*CheckpointContentPolicy{nil, {Categories: []string{"metadata"}, MetadataKeys: []string{"status"}}} {
 		t.Run(map[bool]string{true: "off", false: "allowlist"}[content == nil], func(t *testing.T) {
 			f := capabilityFixture(t, content)
@@ -98,6 +99,7 @@ func TestCheckpointCapabilityLifecycleAndPrivacy(t *testing.T) {
 	}
 }
 func TestCheckpointCapabilityDirectOwnershipAndRejectedCut(t *testing.T) {
+	t.Parallel()
 	f := capabilityFixture(t, nil)
 	a := f.start(t, "direct", "a")
 	coordinatorFinishOnCleanup(t, a)
@@ -135,6 +137,7 @@ func TestCheckpointCapabilityDirectOwnershipAndRejectedCut(t *testing.T) {
 	ownerDocumentValid(t, f.h)
 }
 func TestCheckpointCapabilityBatchAbortAndReservationIsolation(t *testing.T) {
+	t.Parallel()
 	h := newRuntimeJournalTest(t, CollaborationOptions{}, &CheckpointJournalOptions{})
 	before, rows, _ := runtimeJournalState(t, h)
 	b, err := h.journal.beginBatch()
@@ -170,6 +173,7 @@ func TestCheckpointCapabilityBatchAbortAndReservationIsolation(t *testing.T) {
 	journalFailIf(t, !errors.Is(h.context.Err(), nil), "owner stopped")
 }
 func TestCheckpointCapabilityHostRejectionPolicyRevokeAndPermitExpiry(t *testing.T) {
+	t.Parallel()
 	f := capabilityFixture(t, nil)
 	a := f.start(t, "policy", "a")
 	coordinatorFinishOnCleanup(t, a)
@@ -213,6 +217,7 @@ func TestCheckpointCapabilityHostRejectionPolicyRevokeAndPermitExpiry(t *testing
 	ownerDocumentValid(t, f.h)
 }
 func TestCheckpointCapabilityCoordinatorReassignmentSharesCut(t *testing.T) {
+	t.Parallel()
 	input := make(chan AssignedWork, 1)
 	clock := newCoordinatorClock()
 	f := newPipelineAssignedFixture(t, false, 2, collaborationOptions{Journal: &CheckpointJournalOptions{}, CollaborationOptions: CollaborationOptions{AssignedWork: &AssignedWorkOptions{Work: input, StatusPolicy: rejectWorkPolicy}, Peers: &PeerOptions{}, Coordinator: &CoordinatorOptions{Clock: clock, Decisions: make(chan CoordinatorDecision), ValidateGrants: func(context.Context, CoordinatorRequest, CoordinatorDecision) error { return nil }}, Participants: &ParticipantOptions{SelfUpdates: map[string]RestrictedSelfUpdatePolicy{"a": {Keys: []string{"status"}, MaxUses: 1, MaxValueBytes: 32, MaxLifetime: time.Second}}}}}, pipelineOwnershipOptions)
@@ -271,6 +276,7 @@ func TestCheckpointCapabilityCoordinatorReassignmentSharesCut(t *testing.T) {
 	ownerDocumentValid(t, f.h)
 }
 func TestCheckpointCapabilityNoopMetadataReleasesCapacity(t *testing.T) {
+	t.Parallel()
 	h, _, agent := ownerJournalFixture(t, CollaborationOptions{Work: make(chan Work), Peers: &PeerOptions{}, Coordinator: &CoordinatorOptions{}}, &CheckpointJournalOptions{}, backendFunc(func(context.Context, Request, func(Event)) (Response, error) { return Response{}, nil }))
 	journalError(t, h.Detach("p"), nil)
 	before, _, _ := runtimeJournalState(t, h)
@@ -286,6 +292,7 @@ func TestCheckpointCapabilityNoopMetadataReleasesCapacity(t *testing.T) {
 	ownerDocumentValid(t, h)
 }
 func TestCheckpointCapabilityRestoredOperationsProtectCombinedTerminal(t *testing.T) {
+	t.Parallel()
 	operations := make([]CollaborationOperation, 64)
 	names := make([]string, 64)
 	for i := range operations {
@@ -320,6 +327,7 @@ func TestCheckpointCapabilityRestoredOperationsProtectCombinedTerminal(t *testin
 	ownerDocumentValid(t, h)
 }
 func TestCheckpointCapabilityFullTableNoopRetirement(t *testing.T) {
+	t.Parallel()
 	for name, updates := range map[string][]map[string]string{"never": nil, "empty": {{}}, "present": {{"status": "approved"}}, "deleted": {{"status": "approved"}, {}}, "reattach": {{}}} {
 		t.Run(name, func(t *testing.T) {
 			h, _, agent := ownerJournalFixture(t, CollaborationOptions{Work: make(chan Work), Peers: &PeerOptions{}, Coordinator: &CoordinatorOptions{}}, &CheckpointJournalOptions{MaxReservations: map[string]uint64{"never": 3}[name], Content: CheckpointJournalContent{Policy: CheckpointContentPolicy{Categories: []string{"metadata"}, MetadataKeys: []string{"status"}}}}, backendFunc(func(context.Context, Request, func(Event)) (Response, error) { return Response{}, nil }))
@@ -357,6 +365,7 @@ func TestCheckpointCapabilityFullTableNoopRetirement(t *testing.T) {
 	}
 }
 func TestCheckpointCapabilityConfiguredGroupsBindAtomically(t *testing.T) {
+	t.Parallel()
 	for _, reject := range []bool{false, true} {
 		t.Run(map[bool]string{false: "retained", true: "rejected"}[reject], func(t *testing.T) {
 			groups := []PeerGroup{{Name: "both", Participants: []string{"a", "b"}}}

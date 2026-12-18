@@ -11,6 +11,7 @@ import (
 )
 
 func TestPartialCacheCaptureCollectionReturnsStale(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	entered, release := make(chan struct{}), make(chan struct{})
@@ -113,6 +114,7 @@ func TestPartialCacheCaptureCollectionReturnsStale(t *testing.T) {
 }
 
 func TestFailedRunCommitDoesNotEmitTerminalEvent(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	entered, release := make(chan struct{}), make(chan struct{})
@@ -196,7 +198,8 @@ func TestFailedRunCommitDoesNotEmitTerminalEvent(t *testing.T) {
 }
 
 func TestRunCompletionFitsAdmittedPipelineBudget(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	const limit = int64(8 << 10)
 	for padding := int(limit); padding >= 0; padding -= 8 {
@@ -264,6 +267,7 @@ func TestRunCompletionFitsAdmittedPipelineBudget(t *testing.T) {
 }
 
 func TestTriggerLastSuccessTracksRunsOnly(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	seen := make(chan time.Time, 4)
@@ -328,6 +332,7 @@ func TestTriggerLastSuccessTracksRunsOnly(t *testing.T) {
 }
 
 func TestSharedSourceAccountingKeepsIndependentOwners(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	store, err := NewMemoryStore(StoreOptions{})

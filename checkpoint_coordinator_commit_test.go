@@ -20,6 +20,7 @@ func coordinatorDecisionFacts(t *testing.T, h *Collaboration) (checkpointJournal
 	return s, out
 }
 func TestCheckpointCoordinatorAtomicMixedHeldValidation(t *testing.T) {
+	t.Parallel()
 	entered, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
 	f := coordinatorJournalFixture(t, false, func(o *CoordinatorOptions) {
@@ -117,6 +118,7 @@ func TestCheckpointCoordinatorAtomicMixedHeldValidation(t *testing.T) {
 	capturedCheckpoint(t, f.h)
 }
 func TestCheckpointCoordinatorRejectedConflictingAndRetryAudits(t *testing.T) {
+	t.Parallel()
 	f := coordinatorJournalFixture(t, false, nil, &CheckpointJournalOptions{})
 	s := f.start(t, "audits", "a")
 	coordinatorFinishOnCleanup(t, s)
@@ -149,6 +151,7 @@ func TestCheckpointCoordinatorRejectedConflictingAndRetryAudits(t *testing.T) {
 	ownerDocumentValid(t, f.h)
 }
 func TestCheckpointCoordinatorProtectedRejectionAfterReservationFailure(t *testing.T) {
+	t.Parallel()
 	for _, bound := range []string{"entries", "bytes", "history", "physical", "reservations", "validation"} {
 		t.Run(bound, func(t *testing.T) {
 			entered, release := make(chan struct{}), make(chan struct{})
@@ -228,6 +231,7 @@ func TestCheckpointCoordinatorProtectedRejectionAfterReservationFailure(t *testi
 }
 
 func TestCheckpointCoordinatorAtomicNativeClaim(t *testing.T) {
+	t.Parallel()
 	for _, reject := range []bool{false, true} {
 		t.Run(map[bool]string{false: "commit", true: "physical_capacity"}[reject], func(t *testing.T) {
 			f := checkpointEffectFixture(t, func(context.Context) (string, error) { return "", nil }, CheckpointJournalOptions{}, func(o *collaborationOptions) { o.Limits = &CollaborationLimits{}; o.Coordinator.Clock = nil })
@@ -309,6 +313,7 @@ func TestCheckpointCoordinatorAtomicNativeClaim(t *testing.T) {
 }
 
 func TestCheckpointCoordinatorRejectedAuditEdges(t *testing.T) {
+	t.Parallel()
 	for name, reason := range map[string]string{"invalid_utf8": "\xff", "oversized": strings.Repeat("x", 101), "pending_conflict": "conflict", "record_bytes": strings.Repeat("x", 16<<10), "encoded_bytes": strings.Repeat("\x01", 12000)} {
 		t.Run(name, func(t *testing.T) {
 			entered, release := make(chan struct{}), make(chan struct{})

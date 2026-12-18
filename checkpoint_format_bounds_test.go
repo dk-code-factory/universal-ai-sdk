@@ -18,6 +18,10 @@ func checkpointBoundLabels(n int) []string {
 }
 
 func TestCheckpointEnvelopeArrayBoundsBeforeTypedAllocation(t *testing.T) {
+	if isolatedTestProcess(t) {
+		return
+	}
+
 	codec := checkpointTestCodec(t, checkpointReadLimits{})
 	for _, tc := range []struct {
 		name string
@@ -54,6 +58,7 @@ func TestCheckpointEnvelopeArrayBoundsBeforeTypedAllocation(t *testing.T) {
 }
 
 func TestCheckpointFormatCountLimitsAtBoundaries(t *testing.T) {
+	t.Parallel()
 	for _, n := range []int{63, 64, 65} {
 		t.Run(fmt.Sprintf("schema-features-%d", n), func(t *testing.T) {
 			schema := checkpointTestSchema()
@@ -115,6 +120,7 @@ func TestCheckpointFormatCountLimitsAtBoundaries(t *testing.T) {
 }
 
 func TestCheckpointRuntimeRecordLimit(t *testing.T) {
+	t.Parallel()
 	for _, n := range []uint64{1, 2, 3} {
 		t.Run(fmt.Sprintf("records-%d", n), func(t *testing.T) {
 			schema := checkpointTestSchema()
@@ -162,6 +168,7 @@ func TestCheckpointRuntimeRecordLimit(t *testing.T) {
 }
 
 func TestCheckpointDecodeRejectsLexicalPayloadBeforeSchema(t *testing.T) {
+	t.Parallel()
 	for _, raw := range []string{
 		`{"origin":"origin-1","origin":"origin-1","work":[]}`,
 		`{"origin":"` + string(bytes.Repeat([]byte{'x'}, 257)) + `","work":[]}`,
@@ -189,6 +196,7 @@ func TestCheckpointDecodeRejectsLexicalPayloadBeforeSchema(t *testing.T) {
 }
 
 func TestCheckpointSchemaRequiresPayloadIdentityAndRevisionBinding(t *testing.T) {
+	t.Parallel()
 	schema := checkpointTestSchema()
 	schema.bind = nil
 	if _, err := newCheckpointCodec(schema, checkpointReadLimits{}); !errors.Is(err, errCheckpointUnsupported) {

@@ -40,6 +40,7 @@ func (c *advanceCollectionContext) Err() error {
 }
 
 func TestAdvanceRetainsAcquiredPinThroughScopedOpen(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []StorageMode{Durable, Cache, Ephemeral} {
 		t.Run(string(mode), func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -138,6 +139,7 @@ func TestAdvanceRetainsAcquiredPinThroughScopedOpen(t *testing.T) {
 }
 
 func TestEmptyToolExportEnforcesEncodedArrayBound(t *testing.T) {
+	t.Parallel()
 	for _, limit := range []int{1, 2} {
 		for _, nonempty := range []bool{false, true} {
 			name := "one-byte/empty"

@@ -12,6 +12,7 @@ type checkpointFSWriter func([]byte) (int, error)
 func (w checkpointFSWriter) Write(b []byte) (int, error) { return w(b) }
 
 func TestCheckpointFSCompleteWrites(t *testing.T) {
+	t.Parallel()
 	var out bytes.Buffer
 	partial := checkpointFSWriter(func(b []byte) (int, error) {
 		if len(b) > 2 {

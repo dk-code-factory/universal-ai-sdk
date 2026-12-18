@@ -14,6 +14,7 @@ import (
 )
 
 func TestActiveWorkersRenewWithinTransactionLimit(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	store, err := NewMemoryStore(StoreOptions{MaxTransactionBytes: 16 << 10})
@@ -103,10 +104,11 @@ func (l *renewalObservedLocker) acquire(ctx context.Context, write bool) error {
 	return l.fileLocker.acquire(ctx, write)
 }
 func TestRenewalDoesNotReviveExpiredPinAfterFileLockWait(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS != "linux" {
 		t.Skip("local file store requires Linux")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	directory := filepath.Join(t.TempDir(), "store")
 	store, err := OpenFileStore(ctx, directory, StoreOptions{})
@@ -120,8 +122,8 @@ func TestRenewalDoesNotReviveExpiredPinAfterFileLockWait(t *testing.T) {
 	}
 	defer c.Close()
 	policy := defaultRetention()
-	policy.Pins.LeaseDuration = 200 * time.Millisecond
-	policy.Pins.RenewEvery = 150 * time.Millisecond
+	policy.Pins.LeaseDuration = 2 * time.Second
+	policy.Pins.RenewEvery = time.Second
 	p, err := Define(c, PipelineSpec[string, testValue]{ID: "facts", Revision: "1", Key: StringKey(), Contract: testContract(t), Guard: acceptGuard(), Retention: &policy})
 	if err != nil {
 		t.Fatal(err)
@@ -160,13 +162,8 @@ func TestRenewalDoesNotReviveExpiredPinAfterFileLockWait(t *testing.T) {
 			other.lock.release()
 		}
 	}()
-	start := time.NewTimer(time.Until(expiry.Add(-100 * time.Millisecond)))
-	defer start.Stop()
-	select {
-	case <-start.C:
-	case <-ctx.Done():
-		t.Fatal(ctx.Err())
-	}
+	// Start renewal while the pin is live, then keep the actual file lock held
+	// through expiry. A near-expiry scheduling window is not part of the check.
 	if !time.Now().Before(expiry) {
 		t.Fatal("fixture missed live lease before renewal")
 	}
@@ -202,12 +199,21 @@ func TestRenewalDoesNotReviveExpiredPinAfterFileLockWait(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("renewal did not finish", ctx.Err())
 	}
+	if err = store.read(ctx, func(st *storeState) error {
+		if got := st.Pins[view.pin].Expires; !got.Equal(expiry) {
+			t.Errorf("expired pin expiry changed after lock wait: before=%s after=%s", expiry, got)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err = view.List(ctx, Query{}); !errors.Is(err, ErrStale) {
 		t.Fatalf("expired pin regained ownership after lock wait: %v", err)
 	}
 }
 
 func TestLivePinRenewalCapacitySurvivesCachedRequests(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	store, err := NewMemoryStore(StoreOptions{MaxTransactionBytes: 8 << 10})

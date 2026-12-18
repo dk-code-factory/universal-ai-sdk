@@ -22,6 +22,7 @@ func capturedCheckpoint(t *testing.T, h *Collaboration) *Checkpoint {
 }
 
 func TestCheckpointCaptureMissingOwnerAndLimits(t *testing.T) {
+	t.Parallel()
 	f := coordinatorJournalFixture(t, false, nil, &CheckpointJournalOptions{})
 	s := f.start(t, "coverage", "a")
 	coordinatorFinishOnCleanup(t, s)
@@ -67,6 +68,7 @@ func TestCheckpointCaptureMissingOwnerAndLimits(t *testing.T) {
 }
 
 func TestCheckpointCaptureOverlappingCutsAndLineage(t *testing.T) {
+	t.Parallel()
 	f := coordinatorJournalFixture(t, false, nil, &CheckpointJournalOptions{})
 	s := f.start(t, "overlap", "a")
 	coordinatorFinishOnCleanup(t, s)
@@ -134,6 +136,7 @@ func TestCheckpointCaptureOverlappingCutsAndLineage(t *testing.T) {
 }
 
 func TestCheckpointCaptureRealOwners(t *testing.T) {
+	t.Parallel()
 	h := newRuntimeJournalTest(t, CollaborationOptions{}, &CheckpointJournalOptions{})
 	capturedCheckpoint(t, h)
 	_ = collabClose(t, h)
@@ -161,6 +164,7 @@ type checkpointInspectContext struct {
 
 func (c checkpointInspectContext) Err() error { c.inspect(); return c.Context.Err() }
 func TestCheckpointCaptureContextOutsideLocks(t *testing.T) {
+	t.Parallel()
 	for _, options := range []bool{false, true} {
 		h := newRuntimeJournalTest(t, CollaborationOptions{}, &CheckpointJournalOptions{})
 		ctx := checkpointInspectContext{Context: context.Background(), inspect: func() { _ = h.Snapshot() }}

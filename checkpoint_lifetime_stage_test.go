@@ -37,6 +37,7 @@ func lifetimeDeadline(t *testing.T, v checkpointLifetimeEvidence, kind, id strin
 	return checkpointRecoveryDeadline{}
 }
 func TestCheckpointLifetimeStageCountsAndAbsoluteBoundaries(t *testing.T) {
+	t.Parallel()
 	clock := manualClockForTest(t, manualClockTestTime)
 	entered, finish, backend := ownerBlockedBackend(nil)
 	defer finish()
@@ -104,6 +105,7 @@ func TestCheckpointLifetimeStageCountsAndAbsoluteBoundaries(t *testing.T) {
 	journalFailIf(t, settled.Counts.Accepted != 1 || settled.Counts.Reserved != 0 || settled.Counts.Claims != 2 || settled.Counts.Work[0].Attempts[1].State != "rejected", "later exact evidence lost", settled.Counts)
 }
 func TestCheckpointLifetimeStageClockAndJournalFailures(t *testing.T) {
+	t.Parallel()
 	clock := manualClockForTest(t, manualClockTestTime)
 	entered, finish, backend := ownerBlockedBackend(nil)
 	defer finish()
@@ -150,6 +152,7 @@ func TestCheckpointLifetimeStageClockAndJournalFailures(t *testing.T) {
 	collabReceive(t, f.h.Outcomes())
 }
 func TestCheckpointLifetimeStageLogicalRetirementKeepsPhysicalPing(t *testing.T) {
+	t.Parallel()
 	f, clock := checkpointTimerFixture(t, false, nil)
 	initial := checkpointTimerStart(t, f, "retired-clock")
 	checkpointTimerInitialDone(t, f, initial)
@@ -180,6 +183,7 @@ func TestCheckpointLifetimeStageLogicalRetirementKeepsPhysicalPing(t *testing.T)
 }
 
 func TestCheckpointLifetimeStageSelectedMoneyIsReadOnly(t *testing.T) {
+	t.Parallel()
 	for _, policy := range []UnknownCostPolicy{DenyUnknownCost, ReserveUnknownCost} {
 		for _, valuation := range []SpendingValuation{EstimatedValuation, ReportedValuation} {
 			for _, kind := range []string{"known", "partial", "unknown"} {
@@ -232,6 +236,7 @@ func TestCheckpointLifetimeStageSelectedMoneyIsReadOnly(t *testing.T) {
 	}
 }
 func TestCheckpointLifetimeStageOriginalAndSeparateFinancialDomains(t *testing.T) {
+	t.Parallel()
 	limit := func(v float64) SpendingLimit {
 		return SpendingLimit{LimitUSD: v, ReservationUSD: 1, Valuation: ReportedValuation, UnknownCost: DenyUnknownCost}
 	}
@@ -304,6 +309,7 @@ func TestCheckpointLifetimeStageOriginalAndSeparateFinancialDomains(t *testing.T
 }
 
 func TestCheckpointLifetimeStageOverflowAndFeatureContract(t *testing.T) {
+	t.Parallel()
 	base := historyFixture(t, false)
 	base.Features = checkpointTimeFeatures()
 	stamp, _ := checkpointTime(manualClockTestTime)
@@ -366,6 +372,7 @@ func TestCheckpointLifetimeStageOverflowAndFeatureContract(t *testing.T) {
 }
 
 func TestCheckpointLifetimeStageRoomElapsedAndOrder(t *testing.T) {
+	t.Parallel()
 	for _, persistent := range []bool{false, true} {
 		t.Run(map[bool]string{false: "bounded", true: "persistent"}[persistent], func(t *testing.T) {
 			clock := manualClockForTest(t, manualClockTestTime)

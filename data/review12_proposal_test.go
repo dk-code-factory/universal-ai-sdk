@@ -12,6 +12,7 @@ import (
 )
 
 func TestHostRevisionCorrectsIngestionClaims(t *testing.T) {
+	t.Parallel()
 	for _, status := range []ReviewKind{ReportConflict, Reject} {
 		for _, rename := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/rename=%t", status, rename), func(t *testing.T) {

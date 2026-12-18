@@ -78,6 +78,7 @@ func checkpointTestCandidate(t *testing.T) *checkpointCandidate {
 	return c
 }
 func TestCheckpointFormatGolden(t *testing.T) {
+	t.Parallel()
 	candidate := checkpointTestCandidate(t)
 	path := filepath.Join("testdata", "checkpoints", "storage-envelope-v1.json")
 	if os.Getenv("UPDATE_CHECKPOINT_FIXTURES") == "1" {
@@ -110,6 +111,7 @@ func TestCheckpointFormatGolden(t *testing.T) {
 	}
 }
 func TestCheckpointLexicalBoundsBeforeSchema(t *testing.T) {
+	t.Parallel()
 	l, _ := (checkpointReadLimits{MaxBytes: 4096, MaxStringBytes: 256, MaxDepth: 4, MaxValues: 32, MaxRecords: 16}).normalized()
 	tests := []struct {
 		name, raw string
@@ -174,6 +176,7 @@ func checkpointTestAlter(t *testing.T, c *checkpointCodec, edit func(*checkpoint
 	return append(b, '\n')
 }
 func TestCheckpointFormatRejectsIncompatibleAndCorruptData(t *testing.T) {
+	t.Parallel()
 	c := checkpointTestCodec(t, checkpointReadLimits{})
 	cases := []struct {
 		name   string
@@ -223,6 +226,7 @@ func TestCheckpointFormatRejectsIncompatibleAndCorruptData(t *testing.T) {
 	}
 }
 func TestCheckpointTypedSchemaCannotBeBypassed(t *testing.T) {
+	t.Parallel()
 	if _, err := newCheckpointCodec(checkpointPayloadSchema{}, checkpointReadLimits{}); !errors.Is(err, errCheckpointUnsupported) {
 		t.Fatal(err)
 	}
@@ -254,6 +258,7 @@ func TestCheckpointTypedSchemaCannotBeBypassed(t *testing.T) {
 	}
 }
 func TestCheckpointReadAndCountBounds(t *testing.T) {
+	t.Parallel()
 	raw := checkpointTestCandidate(t).bytes
 	c := checkpointTestCodec(t, checkpointReadLimits{MaxBytes: 512, MaxStringBytes: 256})
 	if _, err := c.decode(bytes.NewReader(raw)); !errors.Is(err, errCheckpointLimit) {
@@ -274,6 +279,7 @@ type checkpointFailReader struct{}
 func (checkpointFailReader) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }
 
 func TestCheckpointMandatoryFeaturesAndSafeExtensionErrors(t *testing.T) {
+	t.Parallel()
 	schema := checkpointTestSchema()
 	schema.requiredFeatures = []string{"absent-owner"}
 	if _, err := newCheckpointCodec(schema, checkpointReadLimits{}); !errors.Is(err, errCheckpointUnsupported) {
@@ -309,6 +315,7 @@ func TestCheckpointMandatoryFeaturesAndSafeExtensionErrors(t *testing.T) {
 }
 
 func TestCheckpointCanonicalEnvelopeRejectsSemanticAliases(t *testing.T) {
+	t.Parallel()
 	codec := checkpointTestCodec(t, checkpointReadLimits{})
 	candidate := checkpointTestCandidate(t)
 	alias := bytes.Replace(candidate.bytes, []byte(`"header":`), []byte(`"Header":`), 1)
@@ -337,6 +344,7 @@ func (checkpointHostileError) Is(error) bool { panic("Is inspected") }
 func (checkpointHostileError) Unwrap() error { panic("Unwrap inspected") }
 
 func TestCheckpointHeaderBindingReceivesIndependentCopiesAndSafeErrors(t *testing.T) {
+	t.Parallel()
 	schema := checkpointTestSchema()
 	calls := 0
 	bind := schema.bind

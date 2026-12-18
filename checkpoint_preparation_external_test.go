@@ -14,6 +14,7 @@ import (
 var _ func(context.Context, agents.CheckpointPreparationRequest) (*agents.Collaboration, agents.CheckpointPreparationReceipt, error) = (*agents.CheckpointPreparation)(nil).Prepare
 
 func TestCheckpointPreparationPublicOwnerIsInert(t *testing.T) {
+	t.Parallel()
 	backend := &inertCheckpointBackend{}
 	var callbacks atomic.Int32
 	team, err := agents.New(agents.Options{Backend: backend, OnEvent: func(agents.Event) { callbacks.Add(1) }, Agents: map[string]agents.AgentConfig{

@@ -79,6 +79,7 @@ func nativeLast(t *testing.T, h *Collaboration) checkpointNativeRecord {
 }
 
 func TestCheckpointNativeOwnerPhases(t *testing.T) {
+	t.Parallel()
 	for _, generic := range []bool{false, true} {
 		for _, delivery := range []bool{false, true} {
 			t.Run(strings.Join([]string{map[bool]string{false: "named", true: "generic"}[generic], map[bool]string{false: "immediate", true: "fair"}[delivery]}, "/"), func(t *testing.T) {
@@ -267,6 +268,7 @@ func nativeDocumentRecount(t *testing.T, d *checkpointStateDocument) {
 }
 
 func TestCheckpointNativeQueuedCancellationAccounting(t *testing.T) {
+	t.Parallel()
 	for _, variant := range []struct{ generic, limited bool }{{false, false}, {true, false}, {false, true}, {true, true}} {
 		generic, limited := variant.generic, variant.limited
 		t.Run(map[bool]string{false: "named-", true: "generic-"}[generic]+map[bool]string{false: "unknown", true: "verified-zero"}[limited], func(t *testing.T) {
@@ -341,6 +343,7 @@ func (c *nativeAcceptanceGate) Done() <-chan struct{} {
 	return c.Context.Done()
 }
 func TestCheckpointNativeAcceptedBeforeQueuedAndContextWrappers(t *testing.T) {
+	t.Parallel()
 	entered, release := make(chan struct{}, 1), make(chan struct{})
 	var releaseOnce sync.Once
 	defer releaseOnce.Do(func() { close(release) })
@@ -381,6 +384,7 @@ func TestCheckpointNativeAcceptedBeforeQueuedAndContextWrappers(t *testing.T) {
 }
 
 func TestCheckpointNativeCapacityRejectsBeforeSubmission(t *testing.T) {
+	t.Parallel()
 	for name, bounds := range map[string]CheckpointJournalOptions{"entries": {MaxEntries: 21}, "physical": {MaxPhysical: 9}, "history": {MaxHistory: 23, MaxRecordHistory: 10}, "per_record_history": {MaxRecordHistory: 9}, "bytes": {MaxBytes: 1 << 20}, "validation_immediate": {}, "validation_fair": {}} {
 		t.Run(name, func(t *testing.T) {
 			validation := strings.HasPrefix(name, "validation_")
@@ -447,6 +451,7 @@ func TestCheckpointNativeCapacityRejectsBeforeSubmission(t *testing.T) {
 	}
 }
 func TestCheckpointNativeTerminalFailures(t *testing.T) {
+	t.Parallel()
 	for fault, runErr := range map[string]error{"ledger": nil, "validation": nil, "cancelled": context.Canceled, "projection": nil, "record": nil} {
 		t.Run(fault, func(t *testing.T) {
 			accounting := testAccounting()
@@ -506,6 +511,7 @@ func TestCheckpointNativeTerminalFailures(t *testing.T) {
 }
 
 func TestCheckpointNativeReservationOwnership(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"native", "work"} {
 		t.Run(kind, func(t *testing.T) {
 			j := journalFixture(t, nil)

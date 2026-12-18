@@ -23,6 +23,7 @@ func (c runResultGateContract) Decode(raw json.RawMessage) (testValue, error) {
 }
 
 func TestPendingRunRetainsPublishedResult(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []StorageMode{Durable, Cache, Ephemeral} {
 		t.Run(string(mode), func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -122,6 +123,7 @@ func (c runResultCollectionContext) Err() error {
 }
 
 func TestRequireCurrentRetainsCompletedResultThroughOpen(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []StorageMode{Durable, Cache, Ephemeral} {
 		t.Run(string(mode), func(t *testing.T) {
 			base, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -176,6 +178,7 @@ func TestRequireCurrentRetainsCompletedResultThroughOpen(t *testing.T) {
 }
 
 func TestRequireCurrentPinsSharedSupersededResult(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []StorageMode{Durable, Cache, Ephemeral} {
 		t.Run(string(mode), func(t *testing.T) {
 			base, cancel := context.WithTimeout(context.Background(), 5*time.Second)

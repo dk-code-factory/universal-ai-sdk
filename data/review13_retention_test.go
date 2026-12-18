@@ -11,6 +11,7 @@ import (
 )
 
 func TestRejectedIngestionProposalRetainsRevisionDependencies(t *testing.T) {
+	t.Parallel()
 	for _, sourceTTL := range []time.Duration{0, time.Nanosecond} {
 		t.Run(sourceTTL.String(), func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
@@ -107,6 +108,7 @@ func TestRejectedIngestionProposalRetainsRevisionDependencies(t *testing.T) {
 }
 
 func TestRejectedBodyCollectionReleasesDependencies(t *testing.T) {
+	t.Parallel()
 	for _, pressure := range []string{"history-ttl", "pipeline-budget"} {
 		t.Run(pressure, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)

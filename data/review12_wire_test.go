@@ -26,6 +26,7 @@ func (c failingWireContract) Encode(value customNumber) (json.RawMessage, error)
 }
 
 func TestSnapshotWireIntegrationsPreserveEmptyOrderAndErrors(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	store, err := NewMemoryStore(StoreOptions{})

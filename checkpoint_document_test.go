@@ -41,6 +41,7 @@ func documentFixture(t *testing.T, n int) checkpointStateDocument {
 }
 
 func TestCheckpointDocumentReadsLegacyCountReservation(t *testing.T) {
+	t.Parallel()
 	d := documentFixture(t, 3)
 	o := d.Journal.Options
 	r := checkpointJournalReservationRecord{ID: "legacy-count", Kind: "limit_claim", Normal: checkpointJournalBudget{Entries: 2, Bytes: 2 * o.MaxRecordBytes, History: 2}, Terminal: checkpointJournalBudget{Entries: 1, Bytes: o.MaxRecordBytes, History: 1}, TerminalValidation: 3*o.MaxBytes + o.MaxRecordBytes}
@@ -127,6 +128,7 @@ func documentResign(t *testing.T, e checkpointEnvelope) []byte {
 	return append(documentJSON(t, e), '\n')
 }
 func TestCheckpointDocumentProductionRoundTripAndBinding(t *testing.T) {
+	t.Parallel()
 	d := documentFixture(t, 4)
 	c := documentCodec(t, checkpointReadLimits{})
 	candidate, err := c.encode(documentHeader(d), documentJSON(t, d))
@@ -190,6 +192,7 @@ func TestCheckpointDocumentProductionRoundTripAndBinding(t *testing.T) {
 	}
 }
 func TestCheckpointDocumentStrictSchemaAndCorruption(t *testing.T) {
+	t.Parallel()
 	d := documentFixture(t, 3)
 	raw := documentJSON(t, d)
 	c := documentCodec(t, checkpointReadLimits{})
@@ -233,6 +236,7 @@ func TestCheckpointDocumentStrictSchemaAndCorruption(t *testing.T) {
 	}
 }
 func TestCheckpointDocumentHistoricalPrefixesAndTerminalRewrites(t *testing.T) {
+	t.Parallel()
 	// The final group is valid after its participant appears, but its original
 	// historical cut is not. Matching final snapshots must not conceal that.
 	d := documentFixture(t, 4)
@@ -293,6 +297,7 @@ func TestCheckpointDocumentHistoricalPrefixesAndTerminalRewrites(t *testing.T) {
 	}
 }
 func TestCheckpointDocumentSnapshotAccountingAndBounds(t *testing.T) {
+	t.Parallel()
 	edits := map[string]func(*checkpointStateDocument){
 		"used": func(d *checkpointStateDocument) { d.Journal.Used.Bytes++ }, "validation": func(d *checkpointStateDocument) { d.Journal.ValidationUsed-- }, "reserved": func(d *checkpointStateDocument) { d.Journal.Reserved.Entries++ }, "validation-reserved": func(d *checkpointStateDocument) { d.Journal.ValidationReserved++ },
 		"missing": func(d *checkpointStateDocument) { d.Journal.Reservations = nil }, "consumed": func(d *checkpointStateDocument) { d.Journal.Reservations[0].Consumed.History++ }, "unaccepted": func(d *checkpointStateDocument) { d.Journal.Reservations[0].Accepted = false }, "cancelled": func(d *checkpointStateDocument) { d.Journal.Reservations[0].Cancelled = true }, "terminal-budget": func(d *checkpointStateDocument) { d.Journal.Reservations[0].Terminal.Bytes = 1 },
@@ -332,6 +337,7 @@ func TestCheckpointDocumentSnapshotAccountingAndBounds(t *testing.T) {
 	}
 }
 func TestCheckpointDocumentPure500RecordHistory(t *testing.T) {
+	t.Parallel()
 	d := documentFixture(t, 500)
 	if len(d.Journal.Records) != 500 || len(d.Records) != 500 {
 		t.Fatal("fixture size")
@@ -347,6 +353,7 @@ func TestCheckpointDocumentPure500RecordHistory(t *testing.T) {
 }
 
 func TestCheckpointDocumentRealJournalSnapshots(t *testing.T) {
+	t.Parallel()
 	j := journalFixture(t, nil)
 	accepted := journalReserve(t, j, true)
 	roots := []checkpointJournalChange{{After: func() *checkpointStateRecord { r := checkpointFixture("genesis"); r.ID = "genesis"; return &r }()}, {After: func() *checkpointStateRecord { r := checkpointFixture("lifecycle"); r.ID = "lifecycle"; return &r }()}}
@@ -403,6 +410,7 @@ func TestCheckpointDocumentRealJournalSnapshots(t *testing.T) {
 	}
 }
 func TestCheckpointDocumentContentPolicyIsExplicitAndInert(t *testing.T) {
+	t.Parallel()
 	d := documentFixture(t, 3)
 	work := checkpointFixture("work")
 	d.Journal.Records[2].Changes[0].After = &work
@@ -420,6 +428,7 @@ func TestCheckpointDocumentContentPolicyIsExplicitAndInert(t *testing.T) {
 }
 
 func TestCheckpointDocumentTerminalWorkOutcomeFrozen(t *testing.T) {
+	t.Parallel()
 	for _, rewrite := range []bool{false, true} {
 		d := documentFixture(t, 4)
 		before := checkpointFixture("work")
@@ -452,6 +461,7 @@ func TestCheckpointDocumentTerminalWorkOutcomeFrozen(t *testing.T) {
 }
 
 func TestCheckpointDocumentJournalBoundsRemainIndependent(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"batch", "tiny", "text", "depth", "collections"} {
 		t.Run(kind, func(t *testing.T) {
 			o := checkpointJournalOptions{MaxEntries: 2, MaxBytes: 1 << 20, MaxHistory: 8, MaxPhysical: 1, MaxReservations: 1, MaxRecordBytes: 512 << 10, MaxRecordHistory: 2, MaxValidationBytes: 1 << 24}
@@ -529,6 +539,7 @@ func TestCheckpointDocumentJournalBoundsRemainIndependent(t *testing.T) {
 }
 
 func TestCheckpointDocumentOutstandingTerminalHistory(t *testing.T) {
+	t.Parallel()
 	j := journalFixture(t, func(o *checkpointJournalOptions) { o.MaxRecordHistory = 4 })
 	roots := journalReserve(t, j, true)
 	g, l := checkpointFixture("genesis"), checkpointFixture("lifecycle")
@@ -560,6 +571,7 @@ func TestCheckpointDocumentOutstandingTerminalHistory(t *testing.T) {
 }
 
 func TestCheckpointDocumentHistoricalTerminalHistory(t *testing.T) {
+	t.Parallel()
 	d := documentFixture(t, 7)
 	d.Journal.Options.MaxRecordHistory = 4
 	before := *d.Journal.Records[1].Changes[0].After
@@ -611,6 +623,7 @@ func TestCheckpointDocumentHistoricalTerminalHistory(t *testing.T) {
 }
 
 func TestCheckpointDocumentAdmittedHistoricalProfile(t *testing.T) {
+	t.Parallel()
 	j := journalFixture(t, nil)
 	id := journalReserve(t, j, true)
 	g, l, w, profile := checkpointFixture("genesis"), checkpointFixture("lifecycle"), checkpointFixture("work"), checkpointFixture("profile")

@@ -11,6 +11,7 @@ import (
 var _ func(*agents.Collaboration, context.Context) (*agents.Checkpoint, error) = (*agents.Collaboration).CaptureCheckpoint
 
 func TestCheckpointRuntimePublicOptInGuard(t *testing.T) {
+	t.Parallel()
 	options := agents.CheckpointCollaborationOptions{Journal: &agents.CheckpointJournalOptions{
 		Content:    agents.CheckpointJournalContent{Policy: agents.CheckpointContentPolicy{Categories: []string{"reports"}}, Reports: agents.CheckpointContentBounds{MaxBytes: 4096}},
 		MaxEntries: 32, MaxReservations: 16,

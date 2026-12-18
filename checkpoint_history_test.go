@@ -59,6 +59,7 @@ func historyStage(t *testing.T, d checkpointStateDocument) (checkpointHistoryPla
 }
 
 func TestCheckpointHistoryPendingWithoutTaskAndCopies(t *testing.T) {
+	t.Parallel()
 	d := historyFixture(t, false)
 	raw := documentJSON(t, d)
 	p, err := checkpointStageHistory(raw, checkpointReadLimits{})
@@ -98,6 +99,7 @@ func TestCheckpointHistoryPendingWithoutTaskAndCopies(t *testing.T) {
 }
 
 func TestCheckpointHistoryTerminalAndIdentityConflicts(t *testing.T) {
+	t.Parallel()
 	for _, state := range []string{"completed", "failed", "cancelled"} {
 		t.Run(state, func(t *testing.T) {
 			d := historyFixture(t, false)
@@ -153,6 +155,7 @@ func TestCheckpointHistoryTerminalAndIdentityConflicts(t *testing.T) {
 }
 
 func TestCheckpointHistoryContentOffEmptyAndMoney(t *testing.T) {
+	t.Parallel()
 	for _, included := range []bool{false, true} {
 		d := historyFixture(t, true)
 		if included {
@@ -213,6 +216,7 @@ func TestCheckpointHistoryContentOffEmptyAndMoney(t *testing.T) {
 }
 
 func TestCheckpointHistoryStrictReaderAndBounds(t *testing.T) {
+	t.Parallel()
 	d := historyFixture(t, false)
 	raw := documentJSON(t, d)
 	for _, bad := range [][]byte{bytes.Replace(raw, []byte(`"schema":1`), []byte(`"schema":1,"schema":1`), 1), bytes.Replace(raw, []byte(`"schema":1`), []byte(`"extra":1,"schema":1`), 1)} {
@@ -241,6 +245,7 @@ func TestCheckpointHistoryStrictReaderAndBounds(t *testing.T) {
 }
 
 func TestCheckpointHistoryAssignmentGapsAndRevisionDomains(t *testing.T) {
+	t.Parallel()
 	d := historyFixture(t, true)
 	w, a, m := checkpointFixture("work"), checkpointFixture("assignment"), checkpointFixture("money")
 	w.ID, w.Work.OwnerRevision, w.Work.AdmissionRevision = "work-a", 7, 3
@@ -272,6 +277,7 @@ func TestCheckpointHistoryAssignmentGapsAndRevisionDomains(t *testing.T) {
 }
 
 func TestCheckpointHistoryActualOwnersAndInertPreparation(t *testing.T) {
+	t.Parallel()
 	var calls atomic.Int64
 	team, h, input := nativeJournalFixture(t, false, backendFunc(func(context.Context, Request, func(Event)) (Response, error) {
 		calls.Add(1)
@@ -331,6 +337,7 @@ func TestCheckpointHistoryActualOwnersAndInertPreparation(t *testing.T) {
 }
 
 func TestCheckpointHistoryActualStatusDoesNotRepublish(t *testing.T) {
+	t.Parallel()
 	var policyCalls atomic.Int64
 	f, input := statusFixture(t, []string{"reports", "work_messages"}, func(_ context.Context, _ WorkReport, s AssignedWorkSnapshot) (WorkStatusDecision, error) {
 		policyCalls.Add(1)

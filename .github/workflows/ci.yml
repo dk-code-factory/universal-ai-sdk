@@ -16,6 +16,25 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  capacity:
+    name: Checkpoint capacity (Go ${{ matrix.go }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        go: ['1.22.x', stable]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ matrix.go }}
+          cache: true
+      # Keep the stress workload off the race runners, while both jobs run
+      # concurrently. The race suite retains the other capacity scenarios.
+      - run: go test -count=1 -run '^TestCheckpointCapacityDefaultActual500$' .
   test:
     name: Go ${{ matrix.go }}
     runs-on: ubuntu-latest
@@ -41,14 +60,8 @@ jobs:
           fi
       - run: go mod download
       - run: go mod verify
-      - name: Check default checkpoint capacity
-        run: go test -count=1 -run '^TestCheckpointCapacityDefaultActual500$' .
-      # Each package has parallel suites and native subprocess fixtures. Run
-      # packages one at a time so their bounded deadlines do not compete.
-      # The actual-500 stress case runs above. Race checks retain the admission,
-      # saturation, held physical completion and concurrent owner scenarios.
-      # Allow the complete suite to finish on newer Go race runtimes; individual
-      # fixture deadlines still bound each operation.
+      # Each package schedules its independent tests in parallel. Keep packages
+      # serial here so the largest race suites do not compete on one runner.
       - run: go test -race -count=1 -timeout=20m -p 1 -skip '^TestCheckpointCapacityDefaultActual500$' ./...
         env:
           # Native fixtures also run this race-instrumented test binary.

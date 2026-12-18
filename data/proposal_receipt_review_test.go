@@ -13,6 +13,7 @@ import (
 )
 
 func TestRevisionRetrySurvivesRetainedBodyRemoval(t *testing.T) {
+	t.Parallel()
 	for _, removal := range []string{"ttl", "transaction-limit"} {
 		for _, toolMode := range []bool{false, true} {
 			name := removal + "/host"
@@ -164,6 +165,7 @@ func TestRevisionRetrySurvivesRetainedBodyRemoval(t *testing.T) {
 }
 
 func TestMixedRetractionUsesSequentialRecordState(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		sources  int

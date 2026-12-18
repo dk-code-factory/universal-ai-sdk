@@ -96,6 +96,7 @@ func get(t *testing.T, i *Instance[string, testValue], key string) Record[testVa
 	return r
 }
 func TestContractsAndKeys(t *testing.T) {
+	t.Parallel()
 	type key struct {
 		Repo   string `json:"repo"`
 		Number int    `json:"number"`
@@ -137,6 +138,7 @@ func TestContractsAndKeys(t *testing.T) {
 	}
 }
 func TestAtomicPublicationRenameAndIdempotency(t *testing.T) {
+	t.Parallel()
 	_, i := fixture(t, nil)
 	state := publish(t, i, "first", put("a", "one", 0), put("b", "two", 0))
 	a := get(t, i, "a")
@@ -167,6 +169,7 @@ func TestAtomicPublicationRenameAndIdempotency(t *testing.T) {
 	}
 }
 func TestToolBindingsScopeAndCopies(t *testing.T) {
+	t.Parallel()
 	_, i := fixture(t, func(spec *PipelineSpec[string, testValue]) {
 		spec.Scope = Scope{Labels: map[string]string{"repo": "x"}, Paths: []string{"src"}}
 		policy := EditorPolicy()
@@ -245,6 +248,7 @@ func TestToolBindingsScopeAndCopies(t *testing.T) {
 	}
 }
 func TestReadModesAndStablePagination(t *testing.T) {
+	t.Parallel()
 	_, i := fixture(t, nil)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -334,6 +338,7 @@ func TestReadModesAndStablePagination(t *testing.T) {
 	}
 }
 func TestConcurrentRevalidationAndStalePolicy(t *testing.T) {
+	t.Parallel()
 	for _, policy := range []ConcurrencyPolicy{Revalidate, RejectStale} {
 		t.Run(string(policy), func(t *testing.T) {
 			entered := make(chan struct{}, 2)
@@ -392,6 +397,7 @@ func TestConcurrentRevalidationAndStalePolicy(t *testing.T) {
 	}
 }
 func TestConflictApprovalExactAndRepair(t *testing.T) {
+	t.Parallel()
 	var guardCalls atomic.Int32
 	_, i := fixture(t, func(spec *PipelineSpec[string, testValue]) {
 		spec.Guard = GuardFunc[string, testValue](func(ctx context.Context, r ReviewRequest[string, testValue]) (ReviewDecision, error) {
@@ -444,6 +450,7 @@ func TestConflictApprovalExactAndRepair(t *testing.T) {
 	}
 }
 func TestCancellationAndClosingAccessDoNotLoseAdmittedWork(t *testing.T) {
+	t.Parallel()
 	entered := make(chan struct{}, 2)
 	release := make(chan struct{})
 	_, i := fixture(t, func(spec *PipelineSpec[string, testValue]) {
@@ -478,6 +485,7 @@ func TestCancellationAndClosingAccessDoNotLoseAdmittedWork(t *testing.T) {
 	}
 }
 func TestDefinitionMismatchAndNamespaceSeparation(t *testing.T) {
+	t.Parallel()
 	store, _ := NewMemoryStore(StoreOptions{})
 	defer store.Close()
 	contract := testContract(t)
@@ -526,6 +534,7 @@ func TestDefinitionMismatchAndNamespaceSeparation(t *testing.T) {
 	}
 }
 func TestFileStoreProcesses(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS != "linux" {
 		t.Skip("Linux local file store")
 	}
@@ -551,6 +560,33 @@ func TestFileStoreProcesses(t *testing.T) {
 		i, _ := p.For("key")
 		key := os.Getenv("DATA_TEST_RECORD")
 		publish(t, i, key, put(key, key, 0))
+		// Either catalog can claim either process's queued proposal. Keep both
+		// alive until both publications finish so shutdown cannot cancel a peer.
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		tick := time.NewTicker(10 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			published := 0
+			if err := store.read(ctx, func(st *storeState) error {
+				for _, proposal := range st.Proposals {
+					if proposal.State.Status == Published {
+						published++
+					}
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if published == 2 {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				t.Fatal("peer publication did not finish", ctx.Err())
+			case <-tick.C:
+			}
+		}
 		return
 	}
 	dir := filepath.Join(t.TempDir(), "store")
@@ -604,6 +640,7 @@ func TestFileStoreProcesses(t *testing.T) {
 	}
 }
 func TestRetentionPinsAndBudget(t *testing.T) {
+	t.Parallel()
 	_, i := fixture(t, func(spec *PipelineSpec[string, testValue]) {
 		p := defaultRetention()
 		p.Snapshots.KeepLast = 0
@@ -651,6 +688,7 @@ func TestRetentionPinsAndBudget(t *testing.T) {
 	}
 }
 func TestManagedWorkers(t *testing.T) {
+	t.Parallel()
 	store, _ := NewMemoryStore(StoreOptions{})
 	defer store.Close()
 	var calls atomic.Int32
@@ -690,6 +728,7 @@ func (f backendFunc) Run(ctx context.Context, r agents.Request, emit func(agents
 	return f(ctx, r, emit)
 }
 func TestJSONCopyPrecision(t *testing.T) {
+	t.Parallel()
 	m := map[string]any{"large": json.Number("9007199254740993")}
 	if !reflect.DeepEqual(m, copyJSON(m)) {
 		t.Fatal("precision lost")
@@ -697,6 +736,7 @@ func TestJSONCopyPrecision(t *testing.T) {
 }
 
 func TestCatalogDiscoveryScopeAndPagination(t *testing.T) {
+	t.Parallel()
 	c, i := fixture(t, nil)
 	publish(t, i, "first", put("a", "one", 0))
 	other, e := i.pipeline.For("another")
@@ -721,6 +761,7 @@ func TestCatalogDiscoveryScopeAndPagination(t *testing.T) {
 	}
 }
 func TestRenewalNeverResurrectsExpiredPins(t *testing.T) {
+	t.Parallel()
 	c, i := fixture(t, nil)
 	view, e := i.Acquire(context.Background(), AcquireOptions{})
 	if e != nil {
@@ -746,6 +787,7 @@ func TestRenewalNeverResurrectsExpiredPins(t *testing.T) {
 	}
 }
 func TestPendingLimitCancellationAndSearchExport(t *testing.T) {
+	t.Parallel()
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	var calls atomic.Int32
@@ -819,6 +861,7 @@ func (numberContract) Decode(raw json.RawMessage) (customNumber, error) {
 	return customNumber(number), e
 }
 func TestCustomContractWireUsedByToolsAndManagedWorkers(t *testing.T) {
+	t.Parallel()
 	store, _ := NewMemoryStore(StoreOptions{})
 	defer store.Close()
 	backend := backendFunc(func(_ context.Context, r agents.Request, _ func(agents.Event)) (agents.Response, error) {
@@ -875,6 +918,7 @@ func TestCustomContractWireUsedByToolsAndManagedWorkers(t *testing.T) {
 }
 
 func TestProposalToolsDecodeCustomContract(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	store, _ := NewMemoryStore(StoreOptions{})

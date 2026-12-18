@@ -52,6 +52,7 @@ func checkpointTimerInitialDone(t *testing.T, f *assignedFixture, s collaboratio
 	collabDone(t, r.done)
 }
 func TestCheckpointLivenessOriginalUpdateAndPhysical(t *testing.T) {
+	t.Parallel()
 	for _, prebound := range []bool{false, true} {
 		t.Run(map[bool]string{false: "generic", true: "prebound"}[prebound], func(t *testing.T) {
 			f, clock := checkpointTimerFixture(t, prebound, nil)
@@ -90,6 +91,7 @@ func TestCheckpointLivenessOriginalUpdateAndPhysical(t *testing.T) {
 // Exercise the actual controller/workload boundary while deliberately retaining
 // h.mu, so the infrastructure queued callback cannot refresh its W4 receipt.
 func TestCheckpointLivenessAcceptedBeforeQueuedAndRejectedPermit(t *testing.T) {
+	t.Parallel()
 	for _, reject := range []bool{false, true} {
 		t.Run(map[bool]string{false: "lagging_receipt", true: "queue_reject"}[reject], func(t *testing.T) {
 			f, clock := checkpointTimerFixture(t, false, nil)
@@ -161,7 +163,6 @@ func TestCheckpointLivenessAcceptedBeforeQueuedAndRejectedPermit(t *testing.T) {
 				f.h.mu.Lock()
 				f.h.liveness.pingSettledLocked(p, Result{}, e)
 				f.h.mu.Unlock()
-				close(initial.finish)
 			} else {
 				journalError(t, e, nil)
 				session := collabReceive(t, f.sessions)
@@ -179,12 +180,18 @@ func TestCheckpointLivenessAcceptedBeforeQueuedAndRejectedPermit(t *testing.T) {
 			journalFailIf(t, !got.Retired || got.Physical || len(got.Pings) != 1, got)
 			n := nativeLast(t, f.h)
 			journalFailIf(t, n.Liveness == nil || n.Physical.Accepted == reject || !n.Physical.Settled, n)
+			if reject {
+				// Keep the original native return from superseding the rejected
+				// ping's last observation until that observation has been checked.
+				close(initial.finish)
+			}
 			checkpointPipelineDocument(t, f.h)
 		})
 	}
 }
 
 func TestCheckpointLivenessReplacementOriginalLifetime(t *testing.T) {
+	t.Parallel()
 	for _, overflow := range []bool{false, true} {
 		t.Run(map[bool]string{false: "updated", true: "receipt_overflow"}[overflow], func(t *testing.T) {
 			f, clock := checkpointTimerFixture(t, true, func(o *collaborationOptions) {
@@ -246,6 +253,7 @@ func TestCheckpointLivenessReplacementOriginalLifetime(t *testing.T) {
 }
 
 func TestCheckpointLivenessLegacyCloseAndAdmissionRollback(t *testing.T) {
+	t.Parallel()
 	clock := newCoordinatorClock()
 	input := make(chan Work, 2)
 	entered, finish, backend := ownerBlockedBackend(nil)
@@ -288,6 +296,7 @@ func TestCheckpointLivenessLegacyCloseAndAdmissionRollback(t *testing.T) {
 }
 
 func TestCheckpointLivenessProtectedReturnAndHandlerReferences(t *testing.T) {
+	t.Parallel()
 	entered, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
 	var f *assignedFixture
@@ -345,6 +354,7 @@ func TestCheckpointLivenessProtectedReturnAndHandlerReferences(t *testing.T) {
 }
 
 func TestCheckpointLivenessStrictOriginalBinding(t *testing.T) {
+	t.Parallel()
 	f, clock := checkpointTimerFixture(t, true, nil)
 	initial := checkpointTimerStart(t, f, "strict")
 	checkpointTimerInitialDone(t, f, initial)
@@ -372,6 +382,7 @@ func TestCheckpointLivenessStrictOriginalBinding(t *testing.T) {
 }
 
 func TestCheckpointLivenessClaimAndProtectedValidation(t *testing.T) {
+	t.Parallel()
 	f, clock := checkpointTimerFixture(t, true, nil)
 	w := ownershipWork("claim", "")
 	w.Assignments[0].Claimable = true

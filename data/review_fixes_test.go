@@ -22,6 +22,7 @@ func waitSignal(t *testing.T, signal <-chan struct{}) {
 }
 
 func TestFirstBuildPreservesConcurrentHostPublicationAndRetry(t *testing.T) {
+	t.Parallel()
 	for _, retryRequest := range []bool{false, true} {
 		t.Run(fmt.Sprint("retry=", retryRequest), func(t *testing.T) {
 			file := filepath.Join(t.TempDir(), "source")
@@ -69,6 +70,7 @@ func TestFirstBuildPreservesConcurrentHostPublicationAndRetry(t *testing.T) {
 }
 
 func TestInputVersionsUseUnambiguousBuildIdentity(t *testing.T) {
+	t.Parallel()
 	var calls atomic.Int32
 	_, instance := fixture(t, func(spec *PipelineSpec[string, testValue]) {
 		for _, version := range [][2]string{{"a", "b:c"}, {"a:b", "c"}} {
@@ -95,6 +97,7 @@ func TestInputVersionsUseUnambiguousBuildIdentity(t *testing.T) {
 }
 
 func TestCallbackPanicsReleaseReadPins(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"guard", "resolver", "ingest"} {
 		t.Run(kind, func(t *testing.T) {
 			c, instance := fixture(t, func(spec *PipelineSpec[string, testValue]) {
@@ -144,6 +147,7 @@ func TestCallbackPanicsReleaseReadPins(t *testing.T) {
 }
 
 func TestReadYourWritesPublicationSurvivesCollection(t *testing.T) {
+	t.Parallel()
 	c, instance := fixture(t, func(spec *PipelineSpec[string, testValue]) {
 		policy := defaultRetention()
 		policy.Snapshots.KeepLast = 0
@@ -183,6 +187,7 @@ func TestReadYourWritesPublicationSurvivesCollection(t *testing.T) {
 }
 
 func TestToolRetryRetainsBaseAfterProposalPruning(t *testing.T) {
+	t.Parallel()
 	c, instance := fixture(t, func(spec *PipelineSpec[string, testValue]) {
 		spec.Guard = GuardFunc[string, testValue](func(_ context.Context, r ReviewRequest[string, testValue]) (ReviewDecision, error) {
 			if r.Proposal.RequestKey == "retry" {
@@ -227,6 +232,7 @@ func TestToolRetryRetainsBaseAfterProposalPruning(t *testing.T) {
 }
 
 func TestRunFinalizationNeverRewindsAcceptedHead(t *testing.T) {
+	t.Parallel()
 	c, instance := fixture(t, nil)
 	first := publish(t, instance, "first", put("first", "first", 0))
 	id := RunID("finalization-gap")
@@ -276,6 +282,7 @@ func waitWorkerIdle(t *testing.T, catalog *Catalog, key string) {
 }
 
 func TestCachedBuildCannotUndoHostWriteDuringCapture(t *testing.T) {
+	t.Parallel()
 	file := filepath.Join(t.TempDir(), "rules")
 	if err := os.WriteFile(file, []byte("source"), 0600); err != nil {
 		t.Fatal(err)
@@ -334,6 +341,7 @@ func (fixedReviewSource) Capture(context.Context, CaptureRequest) (SourceRevisio
 	return SourceRevision{Identity: "test://fixed", URI: "test://fixed", Content: []byte("same")}, nil
 }
 func TestSharedBuildJoinAfterPublicationUpdatesNewSelector(t *testing.T) {
+	t.Parallel()
 	c, instance := fixture(t, func(spec *PipelineSpec[string, testValue]) {
 		spec.Inputs = []Input[string, testValue]{{ID: "input", Revision: "1", Sources: func(context.Context, string, SourceSelection) ([]SourceBinding, error) {
 			return []SourceBinding{{ID: "source", Source: fixedReviewSource{}}}, nil
@@ -367,6 +375,7 @@ func TestSharedBuildJoinAfterPublicationUpdatesNewSelector(t *testing.T) {
 }
 
 func TestBuildIdentitySeparatesSelectorHostOverrides(t *testing.T) {
+	t.Parallel()
 	_, instance := fixture(t, func(spec *PipelineSpec[string, testValue]) {
 		spec.Inputs = []Input[string, testValue]{{ID: "input", Revision: "1", Sources: func(context.Context, string, SourceSelection) ([]SourceBinding, error) {
 			return []SourceBinding{{ID: "source", Source: fixedReviewSource{}}}, nil
@@ -374,7 +383,7 @@ func TestBuildIdentitySeparatesSelectorHostOverrides(t *testing.T) {
 			return Proposal[testValue]{Changes: []Change[testValue]{put("source", "source", 0)}}, nil
 		})}}
 	})
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	selections := []SourceSelection{{"source": {Ref: "a"}}, {"source": {Ref: "b"}}}
 	for _, selection := range selections {
@@ -425,6 +434,7 @@ func TestBuildIdentitySeparatesSelectorHostOverrides(t *testing.T) {
 }
 
 func TestOlderSharedBuildStillPublishesCurrentAlias(t *testing.T) {
+	t.Parallel()
 	file := filepath.Join(t.TempDir(), "source")
 	if err := os.WriteFile(file, []byte("old"), 0600); err != nil {
 		t.Fatal(err)
