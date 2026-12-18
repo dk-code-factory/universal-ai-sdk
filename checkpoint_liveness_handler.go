@@ -123,6 +123,9 @@ func (l *collaborationLiveness) checkpointHandlerAdmitLocked(e *workLivenessEsca
 	h.journal.mu.Unlock()
 	row := e.record.row
 	p := checkpointPhysicalRecord{Handler: &checkpointHandlerLineage{Timer: checkpointReference{"timer", ref.ID, ref.Version}, Ordinal: row.Escalations[e.index].Ordinal, Deadline: stamp, State: "running", LogicalError: checkpointClassifyError(nil)}, WorkID: row.WorkID, AssignmentID: row.AssignmentID, Epoch: row.Epoch, Participant: row.Participant, AgentID: row.AgentID, Owner: "liveness", Kind: "handler", Generation: e.generation, Phase: "pending", InvocationKnown: true, Acceptance: "not_accepted", Effects: "not_started", Accounting: "not_applicable", Error: checkpointClassifyError(nil)}
+	if p.AssignmentID == "" {
+		p.Epoch = 0
+	}
 	probe := p
 	detail := *p.Handler
 	detail.State, detail.Late, detail.Incomplete = "stale", true, true

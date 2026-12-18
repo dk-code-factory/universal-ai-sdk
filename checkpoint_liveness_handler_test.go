@@ -11,14 +11,7 @@ import (
 
 func checkpointHandlerFixture(t *testing.T, prebound bool, handler func(context.Context, WorkEscalation) error) (*assignedFixture, *coordinatorFakeClock) {
 	t.Helper()
-	input := make(chan AssignedWork, 8)
-	clock := newCoordinatorClock()
-	opts := collaborationOptions{Journal: &CheckpointJournalOptions{}, CollaborationOptions: CollaborationOptions{AssignedWork: &AssignedWorkOptions{Work: input, StatusPolicy: rejectWorkPolicy}, Peers: &PeerOptions{}, Coordinator: &CoordinatorOptions{Clock: clock}, Participants: &ParticipantOptions{}, WorkLiveness: livenessOptions(clock)}}
-	opts.WorkLiveness.Handler = handler
-	ownershipOptions(&opts.CollaborationOptions)
-	f := newPipelineAssignedFixture(t, prebound, 1, opts, nil)
-	f.input = input
-	return f, clock
+	return checkpointLivenessFixture(t, prebound, 1, func(o *collaborationOptions) { o.WorkLiveness.Handler = handler })
 }
 func checkpointHandlers(t *testing.T, h *Collaboration) []checkpointStateRecord {
 	t.Helper()
@@ -405,4 +398,37 @@ func TestCheckpointLivenessHandlerExclusiveReservation(t *testing.T) {
 	journalFailIf(t, !checked, "missing second admission")
 	close(ping.finish)
 	once.Do(func() { close(release) })
+}
+
+func TestCheckpointLivenessHandlerLegacyWork(t *testing.T) {
+	input := make(chan Work, 1)
+	clock := newCoordinatorClock()
+	entered, finish, backend := ownerBlockedBackend(nil)
+	handlerEntered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	options := livenessOptions(clock)
+	options.Handler = func(context.Context, WorkEscalation) error { close(handlerEntered); <-release; return nil }
+	h, _, _ := ownerJournalFixture(t, CollaborationOptions{Work: input, WorkLiveness: options}, &CheckpointJournalOptions{}, backend)
+	t.Cleanup(finish)
+	t.Cleanup(func() { once.Do(func() { close(release) }) })
+	input <- Work{ID: "legacy-handler", Assignee: "p", Goal: "private"}
+	receipt := collabReceive(t, h.Admissions())
+	journalFailIf(t, !receipt.Admitted, receipt)
+	collabReceive(t, entered)
+	livenessTick(h, clock, 100*time.Millisecond)
+	livenessTick(h, clock, 50*time.Millisecond)
+	collabDone(t, handlerEntered)
+	p := checkpointHandlers(t, h)[0].Physical
+	timer := checkpointTimerRows(t, h)[0]
+	journalFailIf(t, p.AssignmentID != "" || p.Epoch != 0 || timer.Epoch != 0 || timer.OriginalEpoch != 1 || !p.Invoked, p, timer)
+	checkpointPipelineDocument(t, h)
+	closed := make(chan struct{})
+	go func() { h.Close(); close(closed) }()
+	collabEventually(t, func() bool { return checkpointTimerRows(t, h)[0].Retired })
+	journalFailIf(t, checkpointHandlers(t, h)[0].Physical.Returned, "legacy handler gate lost")
+	finish()
+	once.Do(func() { close(release) })
+	collabDone(t, closed)
+	journalFailIf(t, h.Err() != nil, h.Err())
+	checkpointPipelineDocument(t, h)
 }
