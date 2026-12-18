@@ -382,8 +382,10 @@ func TestCheckpointLivenessHandlerRetiredBeforeClaim(t *testing.T) {
 	checkpointTimerInitialDone(t, f, initial)
 	livenessTick(f.h, clock, 100*time.Millisecond)
 	ping := collabReceive(t, f.sessions)
-	clock.Advance(50 * time.Millisecond)
 	f.h.mu.Lock()
+	// Keep the automatic timer loop from claiming the handler between the
+	// deadline advance and this test's deliberate retirement.
+	clock.Advance(50 * time.Millisecond)
 	f.h.advanceLivenessLocked()
 	f.h.liveness.retireLocked(f.h.liveness.rows[0], "cancelled")
 	f.h.mu.Unlock()
