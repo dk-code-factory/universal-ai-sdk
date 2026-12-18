@@ -128,8 +128,10 @@ it with a recapture, stale parent or another artifact after uncertain publicatio
 | Corrupt/truncated/incompatible target | Open/read fails; temporary files are not treated as a committed fallback. |
 
 Cleanup can itself fail, leaving an owned temporary file and causing subsequent
-commits on that open store to return Busy. `Close` retries retained cleanup;
-check its returned error. Closing and reopening does not guarantee removal of
+commits on that open store to return Busy. For failed commits that retained a
+successfully constructed temporary, `Close` attempts removal again. Failures
+during temporary construction can leave files outside that retry. Check the
+returned close error; even successful closure does not guarantee removal of
 every leftover file. Reopened target bytes remain pending until explicitly
 confirmed, as described below.
 
