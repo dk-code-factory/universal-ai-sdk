@@ -128,11 +128,9 @@ func (r *SDKRuntime) openClaudeConnection(ctx context.Context, n *nativeAgent, e
 	if ws.Subprotocol() != ClaudeBridgeProtocol {
 		return nil, typed(ErrProtocolFailure, "Claude bridge protocol mismatch")
 	}
-	maximum := r.MaxEventBytes
-	if maximum <= 0 {
-		maximum = 16 << 20
-	}
-	ws.SetReadLimit(int64(maximum))
+	// The small bridge readiness envelope is independent of the caller's
+	// native output frame bound, which is installed after the envelope.
+	ws.SetReadLimit(64 << 10)
 	_ = ws.SetWriteDeadline(time.Now().Add(30 * time.Second))
 	start := claudeBridgeStart{Protocol: ClaudeBridgeProtocol, Config: copyConfig(n.config), Billing: billing, Source: source, Conversation: n.conversation, ToolsURL: toolsURL}
 	// Handlers and tool definitions stay in Go; only endpoint credentials cross
@@ -162,6 +160,9 @@ func (r *SDKRuntime) openClaudeConnection(ctx context.Context, n *nativeAgent, e
 	}
 	c := newConnection(false, r.MaxEventBytes, n.callback)
 	c.ws = ws
+	ws.SetReadLimit(int64(c.maximum))
+	shutdownContext, cancelShutdown := context.WithCancel(context.Background())
+	c.cancelClose = cancelShutdown
 	base, _ := url.Parse(server.Endpoint)
 	if base.Scheme == "wss" {
 		base.Scheme = "https"
@@ -170,9 +171,13 @@ func (r *SDKRuntime) openClaudeConnection(ctx context.Context, n *nativeAgent, e
 	}
 	base.Path = "/v1/conversations/" + ready.ID
 	c.httpClose = func() {
+		// Disconnect first so a stalled DELETE cannot keep the native process
+		// running. The service owns cleanup on disconnect independently of HTTP.
+		_ = ws.Close()
+		defer cancelShutdown()
 		// DELETE acknowledges physical process cleanup. Failure still poisons the
 		// local conversation; it never licenses replay or successful settlement.
-		closeCtx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+		closeCtx, cancel := context.WithTimeout(shutdownContext, 35*time.Second)
 		defer cancel()
 		req, _ := http.NewRequestWithContext(closeCtx, "DELETE", base.String(), nil)
 		req.Header.Set("Authorization", "Bearer "+server.BearerToken)
@@ -183,7 +188,10 @@ func (r *SDKRuntime) openClaudeConnection(ctx context.Context, n *nativeAgent, e
 			_ = res.Body.Close()
 		}
 		client.CloseIdleConnections()
-		if cleanup() != nil {
+		cleanupErr := cleanup()
+		if owned {
+			confirmed = cleanupErr == nil
+		} else if cleanupErr != nil {
 			confirmed = false
 		}
 		if !confirmed {

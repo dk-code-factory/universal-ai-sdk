@@ -197,6 +197,13 @@ func TestNativeFixture(t *testing.T) {
 			prompt := fixtureContentText(p, message.Content)
 			turns++
 			send(map[string]any{"type": "system", "subtype": "init", "session_id": session})
+			if os.Getenv("FIXTURE_CLAUDE_LARGE_INPUT") == "1" {
+				if len(prompt) != 3<<20 || strings.Trim(prompt, "<") != "" {
+					os.Exit(37)
+				}
+				send(map[string]any{"type": "result", "subtype": "success", "session_id": session, "result": "large input accepted"})
+				continue
+			}
 			if fixtureClaudeTerminalCases(prompt, session, send) {
 				continue
 			}

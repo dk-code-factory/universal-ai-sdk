@@ -61,12 +61,18 @@ type claudeBridgeSession struct {
 // before the hosting process exits; http.Server.Shutdown alone does not close
 // upgraded connections. Runtime and configuration are immutable during use.
 type ClaudeService struct {
-	runtime  *SDKRuntime
-	token    string
-	maximum  int
-	mu       sync.Mutex
-	closed   bool
-	sessions map[string]*claudeBridgeSession
+	// MaxInputBytes optionally bounds each authenticated client message,
+	// including startup. Nonpositive values preserve the existing unbounded
+	// native stdin input contract. This is independent of MaxEventBytes, which
+	// bounds native output; admitted content can expand during JSON encoding.
+	// Configure before serving and do not mutate during use.
+	MaxInputBytes int64
+	runtime       *SDKRuntime
+	token         string
+	maximum       int
+	mu            sync.Mutex
+	closed        bool
+	sessions      map[string]*claudeBridgeSession
 	// Owned local services reuse startup's already verified runtime and lease.
 	launch func(context.Context, claudeBridgeStart) (*connection, error)
 }
@@ -163,7 +169,7 @@ func (s *ClaudeService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if maximum <= 0 {
 		maximum = 16 << 20
 	}
-	ws.SetReadLimit(int64(maximum))
+	ws.SetReadLimit(s.MaxInputBytes)
 	_ = ws.SetReadDeadline(time.Now().Add(30 * time.Second))
 	kind, data, err := ws.ReadMessage()
 	var start claudeBridgeStart

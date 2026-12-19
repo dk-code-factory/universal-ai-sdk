@@ -37,6 +37,7 @@ type wireFrame struct {
 type connection struct {
 	ws             *websocket.Conn
 	httpClose      func()
+	cancelClose    context.CancelFunc // Optional cancellation of a network shutdown acknowledgement.
 	cmd            *exec.Cmd
 	stdin          io.WriteCloser
 	stdout         io.ReadCloser
@@ -515,6 +516,31 @@ func (c *connection) close() {
 		close(c.closeDone)
 	})
 	<-c.closeDone
+}
+
+// Network shutdown remains owned by closeOnce even if its caller times out.
+// The lost recovery result must not turn an unacknowledged close into settlement.
+func (c *connection) closeContext(ctx context.Context) error {
+	if c.cancelClose == nil {
+		c.close()
+		return c.shutdownFailure()
+	}
+	select {
+	case <-c.closeDone:
+		return c.shutdownFailure()
+	default:
+	}
+	go c.close()
+	select {
+	case <-c.closeDone:
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return c.shutdownFailure()
+	case <-ctx.Done():
+		c.cancelClose()
+		return ctx.Err()
+	}
 }
 
 // RPC identities distinguish numbers from strings and compare decoded string

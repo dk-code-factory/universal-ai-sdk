@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -367,5 +368,257 @@ func TestClaudeBridgeUnconfirmedShutdownIsFailure(t *testing.T) {
 	snapshot, err := runtime.CloseAgentWithNativeChildren(ctx, "unconfirmed")
 	if !errors.Is(err, ErrConversationLost) || !snapshot.ObservationLost || snapshot.Err == nil {
 		t.Fatal("missing process shutdown acknowledgement became settlement", snapshot, err)
+	}
+}
+
+func TestClaudeBridgeAdmittedContentSurvivesJSONExpansion(t *testing.T) {
+	for _, borrowed := range []bool{false, true} {
+		t.Run(map[bool]string{false: "owned", true: "borrowed"}[borrowed], func(t *testing.T) {
+			var runtime *SDKRuntime
+			if borrowed {
+				runtime, _, _ = fixtureClaudeService(t, 1, "FIXTURE_CLAUDE_LARGE_INPUT=1")
+			} else {
+				runtime = fixtureRuntime(t, Claude, "FIXTURE_CLAUDE_LARGE_INPUT=1")
+			}
+			// The native event bound must never become a client input bound.
+			runtime.MaxEventBytes = 512
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			request := Request{AgentID: "large", Agent: AgentConfig{Provider: Claude}, Content: []ContentBlock{{Type: ContentText, Text: strings.Repeat("<", 3<<20)}}}
+			encoded, err := json.Marshal(request.Content)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(encoded) <= 16<<20 {
+				t.Fatal("fixture did not exceed old wire cap")
+			}
+			if err := runtime.Start(ctx, request); err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				cleanup, stop := context.WithTimeout(context.Background(), 5*time.Second)
+				defer stop()
+				if err := runtime.CloseAgent(cleanup, request.AgentID); err != nil {
+					t.Error(err)
+				}
+			}()
+			result, err := runtime.Run(ctx, request, nil)
+			if err != nil || result.Text != "large input accepted" {
+				t.Fatal("admitted content lost to JSON expansion", result.Text, err)
+			}
+		})
+	}
+}
+
+func TestClaudeBridgeStalledDeletionHonorsCloseDeadline(t *testing.T) {
+	t.Parallel()
+	provider := fixtureRuntime(t, Claude)
+	token := strings.Repeat("t", 32)
+	service, err := NewClaudeService(provider, token, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entered, release := make(chan struct{}), make(chan struct{})
+	returned := make(chan struct{})
+	var closingConnection *connection
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "DELETE" {
+			close(entered)
+			select {
+			case <-release:
+			case <-r.Context().Done():
+			}
+			http.Error(w, "uncertain", 503)
+			return
+		}
+		service.ServeHTTP(w, r)
+	}))
+	t.Cleanup(func() {
+		unblock()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := service.Close(ctx); err != nil {
+			t.Error(err)
+		}
+		host.Close()
+		if closingConnection != nil {
+			select {
+			case <-closingConnection.closeDone:
+			case <-ctx.Done():
+				t.Error("connection cleanup timed out")
+			}
+			select {
+			case <-returned:
+			case <-ctx.Done():
+				t.Error("close caller cleanup timed out")
+			}
+		}
+	})
+	runtime := &SDKRuntime{ClaudeServer: ClaudeServer{Endpoint: "ws" + strings.TrimPrefix(host.URL, "http") + "/v1/conversations", BearerToken: token}}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := runtime.Start(ctx, Request{AgentID: "stalled", Agent: AgentConfig{Provider: Claude}}); err != nil {
+		t.Fatal(err)
+	}
+	runtime.mu.Lock()
+	native := runtime.agents["stalled"]
+	runtime.mu.Unlock()
+	closingConnection = native.conn
+	finished := make(chan struct {
+		snapshot NativeChildSnapshot
+		err      error
+	}, 1)
+	closing, stop := context.WithTimeout(ctx, 2*time.Second)
+	defer stop()
+	go func() {
+		defer close(returned)
+		s, e := runtime.CloseAgentWithNativeChildren(closing, "stalled")
+		finished <- struct {
+			snapshot NativeChildSnapshot
+			err      error
+		}{s, e}
+	}()
+	select {
+	case <-entered:
+	case <-ctx.Done():
+		t.Fatal("DELETE was not stimulated", ctx.Err())
+	}
+	// Observe native cleanup while DELETE is still unanswered and the close
+	// context is still live. A later context cancellation cannot satisfy this.
+	physical := time.NewTimer(time.Second)
+	defer physical.Stop()
+	tick := time.NewTicker(time.Millisecond)
+	defer tick.Stop()
+	for {
+		service.mu.Lock()
+		remaining := len(service.sessions)
+		service.mu.Unlock()
+		if remaining == 0 {
+			break
+		}
+		select {
+		case <-physical.C:
+			unblock()
+			t.Fatal("socket remained live while DELETE stalled")
+		case <-tick.C:
+		}
+	}
+	if closing.Err() != nil {
+		t.Fatal("physical close was observed only after caller cancellation")
+	}
+	select {
+	case <-returned:
+		t.Fatal("close settled without an acknowledgement")
+	default:
+	}
+	select {
+	case result := <-finished:
+		if !errors.Is(result.err, context.DeadlineExceeded) || !result.snapshot.ObservationLost {
+			t.Fatal("unconfirmed close became settlement", result)
+		}
+	case <-time.After(3 * time.Second):
+		unblock()
+		t.Fatal("caller deadline did not bound network shutdown")
+	}
+	unblock()
+	select {
+	case <-native.conn.closeDone:
+	case <-ctx.Done():
+		t.Fatal("background close did not drain", ctx.Err())
+	}
+}
+
+func TestClaudeBridgeTaskCancellationWithStalledDeletion(t *testing.T) {
+	t.Parallel()
+	runtime, service, _ := fixtureClaudeService(t, 1)
+	release := make(chan struct{})
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "DELETE" {
+			select {
+			case <-release:
+			case <-r.Context().Done():
+			}
+			http.Error(w, "uncertain", http.StatusServiceUnavailable)
+			return
+		}
+		service.ServeHTTP(w, r)
+	}))
+	runtime.ClaudeServer.Endpoint = "ws" + strings.TrimPrefix(proxy.URL, "http") + "/v1/conversations"
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	request := Request{AgentID: "cancel-stalled", Agent: AgentConfig{Provider: Claude}, Prompt: "hang"}
+	if err := runtime.Start(ctx, request); err != nil {
+		unblock()
+		proxy.Close()
+		t.Fatal(err)
+	}
+	runtime.mu.Lock()
+	native := runtime.agents[request.AgentID]
+	runtime.mu.Unlock()
+	work, stop := context.WithCancel(ctx)
+	finished := make(chan error, 1)
+	returned := make(chan struct{})
+	t.Cleanup(func() {
+		stop()
+		unblock()
+		cleanup, done := context.WithTimeout(context.Background(), 5*time.Second)
+		defer done()
+		_ = runtime.CloseAgent(cleanup, request.AgentID)
+		proxy.Close()
+		select {
+		case <-native.conn.closeDone:
+		case <-cleanup.Done():
+			t.Error("cancelled connection cleanup did not drain")
+		}
+		select {
+		case <-returned:
+		case <-cleanup.Done():
+			t.Error("cancelled run cleanup did not drain")
+		}
+	})
+	go func() { defer close(returned); _, err := runtime.Run(work, request, nil); finished <- err }()
+	tick := time.NewTicker(time.Millisecond)
+	defer tick.Stop()
+	for {
+		service.mu.Lock()
+		started := false
+		for _, session := range service.sessions {
+			started = started || session.conversation != ""
+		}
+		service.mu.Unlock()
+		if started {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("native turn did not start")
+		case <-tick.C:
+		}
+	}
+	stop()
+	select {
+	case err := <-finished:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatal("cancelled turn result lost", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("cancellation waited for stalled DELETE")
+	}
+	for {
+		service.mu.Lock()
+		remaining := len(service.sessions)
+		service.mu.Unlock()
+		if remaining == 0 {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("cancelled native process remained live")
+		case <-tick.C:
+		}
 	}
 }

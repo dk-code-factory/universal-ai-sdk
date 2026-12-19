@@ -432,7 +432,7 @@ func (r *SDKRuntime) Run(ctx context.Context, request Request, emit func(Event))
 	n.tools.begin(callbackCtx, emit)
 	n.conn.beginMessageCallbacks(callbackCtx)
 	defer func() { n.conn.endMessageCallbacks(callbackCtx); n.tools.end() }()
-	stop := context.AfterFunc(runCtx, n.conn.close)
+	stop := context.AfterFunc(runCtx, func() { _ = n.conn.closeContext(runCtx) })
 	defer stop()
 	var response Response
 	err = nil
@@ -466,7 +466,7 @@ func (r *SDKRuntime) Run(ctx context.Context, request Request, emit func(Event))
 	if err != nil && !reusableInterrupt {
 		n.failed = true
 		n.capabilityState("lost")
-		n.conn.close()
+		err = errors.Join(err, n.conn.closeContext(runCtx))
 	}
 	if err == nil && n.conversation != "" && n.config.Provider == Claude {
 		available := true
@@ -511,11 +511,11 @@ func (r *SDKRuntime) CloseAgentWithNativeChildren(ctx context.Context, id string
 	defer n.exportMu.Unlock()
 	n.executionClosed = true
 	n.tools.close()
-	n.conn.close()
+	closeErr := n.conn.closeContext(ctx)
 	if n.cleanup != nil {
 		n.cleanup()
 	}
-	if shutdownErr := n.conn.shutdownFailure(); shutdownErr != nil {
+	if shutdownErr := closeErr; shutdownErr != nil {
 		var snapshot NativeChildSnapshot
 		if n.router != nil {
 			snapshot = n.router.snapshot()
