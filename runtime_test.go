@@ -48,6 +48,12 @@ func TestNativeFixture(t *testing.T) {
 	}
 	args := os.Args
 	if contains(args, "--version") {
+		if marker := os.Getenv("FIXTURE_VERSION_HANG"); marker != "" {
+			if os.WriteFile(marker, nil, 0600) != nil {
+				os.Exit(9)
+			}
+			time.Sleep(time.Hour)
+		}
 		fmt.Println(bindings()[p].VersionOutput)
 		return
 	}
@@ -148,6 +154,9 @@ func TestNativeFixture(t *testing.T) {
 			return
 		}
 		str := func(k string) string { var v string; _ = json.Unmarshal(f[k], &v); return v }
+		if p == Antigravity && str("jsonrpc") != "2.0" {
+			os.Exit(9)
+		}
 		fixtureRecordQuestionReply(f)
 		method := str("method")
 		params := object(f["params"])
@@ -261,6 +270,12 @@ func TestNativeFixture(t *testing.T) {
 		case "initialize":
 			initSeen = true
 			if p == Antigravity {
+				if marker := os.Getenv("FIXTURE_ACP_INIT_HANG"); marker != "" {
+					if os.WriteFile(marker, nil, 0600) != nil {
+						os.Exit(9)
+					}
+					time.Sleep(time.Hour)
+				}
 				appendSupported := os.Getenv("FIXTURE_NO_APPEND") != "1"
 				reply(map[string]any{"protocolVersion": 1, "authMethods": []any{map[string]any{"id": "gemini-api-key"}, map[string]any{"id": "agent-platform"}}, "agentInfo": map[string]any{"version": "1.5.28"}, "agentCapabilities": map[string]any{"promptCapabilities": fixturePromptCapabilities(), "mcpCapabilities": map[string]any{"http": true}, "_meta": map[string]any{"antigravity": map[string]any{"systemPrompt": map[string]any{"append": appendSupported}}}}})
 			} else {
@@ -269,6 +284,13 @@ func TestNativeFixture(t *testing.T) {
 			if p == Codex {
 				fixtureCodexStringStatuses("", send)
 			}
+		case "authenticate":
+			var method string
+			_ = json.Unmarshal(params["methodId"], &method)
+			if expected := os.Getenv("FIXTURE_ACP_AUTH_METHOD"); expected != "" && expected != method {
+				os.Exit(9)
+			}
+			reply(map[string]any{})
 		case "initialized":
 		case "account/read":
 			if string(params["refreshToken"]) != "true" {
@@ -349,6 +371,12 @@ func TestNativeFixture(t *testing.T) {
 			}
 		case "session/set_model":
 			reply(map[string]any{})
+			if marker := os.Getenv("FIXTURE_ACP_BLOCK_STDIN"); marker != "" {
+				if os.WriteFile(marker, nil, 0600) != nil {
+					os.Exit(9)
+				}
+				time.Sleep(time.Hour)
+			}
 		case "turn/start", "session/prompt":
 			turns++
 			turn := fmt.Sprintf("turn-%d", turns)
@@ -360,6 +388,16 @@ func TestNativeFixture(t *testing.T) {
 				reply(map[string]any{"turn": map[string]any{"id": turn}})
 			} else {
 				prompt = fixtureContentText(p, params["prompt"])
+			}
+			if p == Antigravity {
+				if marker := os.Getenv("FIXTURE_ACP_PROMPT_READY"); marker != "" {
+					if os.WriteFile(marker, nil, 0600) != nil {
+						os.Exit(9)
+					}
+				}
+				if os.Getenv("FIXTURE_ACP_LARGE_INPUT") == "1" {
+					prompt = "large input accepted"
+				}
 			}
 			if p == Codex {
 				fixtureCodexStringStatuses(session, send)
@@ -521,12 +559,16 @@ func fixturePrompt(prompt, endpoint, token string, send func(any)) string {
 	case "crash":
 		fmt.Fprintln(os.Stderr, "secret-credential-do-not-log")
 		os.Exit(7)
-	case "tool", "input", "invalid-tool", "structured-cancel":
+	case "tool", "input", "invalid-tool", "structured-cancel", "mcp-question":
 		name := "add"
 		args := `{"a":20,"b":22}`
 		if prompt == "input" {
 			name = "request_input"
 			args = `{"question":"Which language?"}`
+		}
+		if prompt == "mcp-question" {
+			name = "request_questions"
+			args = `{"questions":[{"id":"language","header":"Language","text":"Select a language","options":[{"id":"go","label":"Go"},{"id":"rust","label":"Rust"}]}]}`
 		}
 		if prompt == "invalid-tool" {
 			args = `{"a":"bad","b":22}`

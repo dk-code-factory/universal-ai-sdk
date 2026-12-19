@@ -153,6 +153,7 @@ func (r *SDKRuntime) openCodexConnection(ctx context.Context, executable string,
 		}
 		if err == nil {
 			c := newConnection(true, r.MaxEventBytes, handler)
+			c.omitJSONRPC = true
 			c.ws, c.cmd, c.exited = ws, command, exited
 			ws.SetReadLimit(int64(c.maximum))
 			go c.readFrames(func() ([]byte, error) {

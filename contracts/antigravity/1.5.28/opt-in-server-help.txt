@@ -1,0 +1,13 @@
+Usage: antigravity server [start|status|stop|restart|run]
+
+Run or manage the shared local CLI server so conversations and Agent View
+state stay alive across terminal sessions.
+
+Subcommands:
+  start    Start the shared local CLI server in the background
+  status   Show the shared local CLI server's status, skew, and active turns
+  stop     Stop the running shared local CLI server
+  restart  Safely restart the server (warns & lists active turns; --wait / --force)
+  run      Run the shared local CLI server in the foreground (default)
+
+Run "antigravity server <subcommand> --help" for flags.
