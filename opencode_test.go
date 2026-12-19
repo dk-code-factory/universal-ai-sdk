@@ -116,10 +116,12 @@ func openCodeNativeFixture() {
 			update("agent_message_chunk", map[string]any{"_meta": map[string]any{"opencode/child-session": map[string]any{"id": "child", "parentID": session, "depth": 1}}, "content": map[string]any{"type": "text", "text": "secret-projected-child"}})
 			update("tool_call", map[string]any{"toolCallId": "private-call", "kind": "read", "status": "completed", "content": []any{}})
 			update("agent_thought_chunk", map[string]any{"content": map[string]any{"type": "text", "text": "secret-thinking"}})
-			update("agent_message_chunk", map[string]any{"content": map[string]any{"type": "text", "text": fmt.Sprintf("%s:%d:%s", session, turns, text)}})
 			if prompt != "no-cost" {
 				update("usage_update", map[string]any{"used": 999999, "size": 1000000, "cost": map[string]any{"amount": float64(turns) * .01, "currency": "USD"}})
 			}
+			// A delivered answer delta now also proves the preceding native cost
+			// snapshot was consumed, allowing deterministic cancellation checks.
+			update("agent_message_chunk", map[string]any{"content": map[string]any{"type": "text", "text": fmt.Sprintf("%s:%d:%s", session, turns, text)}})
 			if prompt == "wait" || prompt == "ignore-cancel" {
 				pending, ignoreCancel = f.ID, prompt == "ignore-cancel"
 				continue
@@ -337,10 +339,33 @@ func TestOpenCodeLifecycleToolsAndAccounting(t *testing.T) {
 		t.Fatal("instances share a conversation")
 	}
 	mu.Lock()
+	toolCalls := make(map[string]bool)
+	statuses := make(map[string]bool)
+	approvals := 0
 	for _, e := range events {
 		if strings.Contains(string(e.Data), "secret-") || strings.Contains(string(e.Data), "private-call") {
 			t.Error("private native content leaked", e)
 		}
+		if e.Type == "tool.call" || e.Type == "tool.result" {
+			var data map[string]string
+			if json.Unmarshal(e.Data, &data) != nil || data["callId"] == "" {
+				t.Error("tool event lost its host identity", e)
+			}
+			if e.Type == "tool.call" {
+				toolCalls[data["callId"]] = true
+			} else {
+				if !toolCalls[data["callId"]] {
+					t.Error("tool result has no call event", e)
+				}
+				statuses[data["status"]] = true
+			}
+		}
+		if e.Type == "approval.request" {
+			approvals++
+		}
+	}
+	if len(toolCalls) != 2 || !statuses["succeeded"] || !statuses["invalid_arguments"] || approvals != 1 {
+		t.Error("tool/approval lifecycle events incomplete", toolCalls, statuses, approvals)
 	}
 	mu.Unlock()
 	if err := a.Close(); err != nil {
@@ -410,9 +435,13 @@ func TestOpenCodeRejectsUnsupportedBeforeSetup(t *testing.T) {
 	} {
 		if _, err := New(Options{Backend: &SDKRuntime{}, Agents: map[string]AgentConfig{"a": config}}); !errors.Is(err, ErrUnsupportedFeature) {
 			t.Fatal("constructor accepted unsupported capability", config, err)
+		} else if config.OutputSchema != nil && !errors.Is(err, ErrUnsupportedOutputSchema) {
+			t.Fatal("constructor lost specific unsupported-schema error", err)
 		}
 		if err := (&SDKRuntime{}).Start(context.Background(), Request{AgentID: "a", Agent: config}); !errors.Is(err, ErrUnsupportedFeature) {
 			t.Fatal("direct runtime reached setup", config, err)
+		} else if config.OutputSchema != nil && !errors.Is(err, ErrUnsupportedOutputSchema) {
+			t.Fatal("runtime lost specific unsupported-schema error", err)
 		}
 	}
 	s, err := ReviewedCapabilities(OpenCode)

@@ -43,6 +43,10 @@ credentials only through memory. It never copies a credential store into a log.
 A cached connection does not guarantee model entitlement
 or that credentials remain valid.
 
+Authentication probes also own their standalone process groups. Probe deadlines
+and inherited output pipes are bounded, and descendants are terminated even
+when the CLI exits successfully.
+
 OpenCode login/configuration state lives below `Directory/state/opencode`. Each
 agent receives separate data, cache and transient-state directories plus an
 ordinary disk-backed database beneath an owned `executions/agent-*` directory.
@@ -126,6 +130,36 @@ go test -run '^TestOpenCodeLiveSmoke$' -count=1 .
 ```
 
 Pinned evidence is in [`contracts/opencode/2.5.1`](../contracts/opencode/2.5.1).
+
+## Shared-provider conformance
+
+Select `Provider: agents.OpenCode` through the ordinary `AgentConfig`; the SDK
+never replaces it with Codex, Claude or Antigravity. Inspect
+`ReviewedCapabilities(agents.OpenCode)` before startup and `agent.Capabilities()`
+for cached negotiation afterward. A supported adapter feature does not establish
+credentials, model entitlement or successful live execution. Consumers that
+require unsupported features must keep their own `provider_unavailable` gate;
+this repository does not enable or modify external workflow gates.
+
+The deterministic subprocess suite exercises these contracts without credentials
+or model requests. Existing shared conformance tests additionally cover the queue,
+JSON Schema validator, tool events and ledger implementation used by this provider.
+
+| Requirement | Implementation | Deterministic evidence |
+| --- | --- | --- |
+| Pinned setup and authentication | Verified runtime installation, native login metadata, memory-only credential export/import | `TestOpenCodeCostGapAndNegotiation`, `TestOpenCodeAuthProbeOwnsStandaloneDescendants` (Linux), `TestOpenCodeSessionLogFailureAndCancellationCleanup` |
+| Fresh private sessions, FIFO, concurrency, outcomes and cleanup | Per-agent ACP process/session and disposable execution database; shared admission and ledger | `TestOpenCodeLifecycleToolsAndAccounting`, `TestOpenCodeFIFOAndProviderConcurrency`, `TestOpenCodeSessionLogExportAndIsolation` |
+| Queued and active cancellation, shutdown and explicit recovery | Pending cancellation never submits a prompt; hard cancellation loses the conversation; recovery requires a new agent | `TestOpenCodeInterruptionAndQueuedCancellation`, `TestOpenCodeActiveCancellationAccountingAndExplicitRecovery` |
+| Graceful settlement and uncertain interruption | `session/cancel` followed by original prompt completion, drained updates and backend return; no replay on uncertainty | `TestOpenCodeInterruptionAndQueuedCancellation`, `TestOpenCodeHardCancellationAndUncertainInterruption` |
+| Authenticated Go tools, local argument validation, events and callbacks | Bearer-protected HTTP MCP; shared JSON validation; allow-once/deny approvals and shared input/questions | `TestOpenCodeLifecycleToolsAndAccounting`, `TestOpenCodeToolAuthenticationInputAndApprovalDenial`, `TestMCPRejectedAttemptsHaveSafeFeedbackAndCorrelatedEvents`, `TestMCPQuestionsCompatibilityAndContentIsolation` |
+| Structured output | Unsupported by this binding: explicit `ErrUnsupportedOutputSchema` before runtime setup or model submission | `TestOpenCodeRejectsUnsupportedBeforeSetup` |
+| Task identity, partial accounting, unknown costs and child coverage | One ledger row per accepted task; native USD deltas include children; parent tokens do not imply complete estimates or charged costs | `TestOpenCodeCheckpointAccounting`, `TestOpenCodeActiveCancellationAccountingAndExplicitRecovery`, `TestOpenCodeFailurePreservesPartialAndPoisonsConversation`, `TestOpenCodeCostGapAndNegotiation`, `TestOpenCodeNativeCostResetAndChildCoverage` |
+
+Run the provider suite with `go test -race -run '^TestOpenCode' -count=1 .`.
+`TestOpenCodeLiveSmoke` is skipped unless explicitly enabled as above; offline
+conformance does not certify live credentials or entitlement. This acceptance
+scope uses ACP. Migration to the native network API remains tracked separately
+in [issue #168](https://github.com/dk-code-factory/universal-ai-sdk/issues/168).
 
 ## Retained logs
 
