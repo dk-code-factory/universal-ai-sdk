@@ -1,12 +1,11 @@
 package agents
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -43,9 +42,8 @@ func prepareOpenCode(env []string, config AgentConfig) ([]string, func(), error)
 func openCodeAuthStatus(ctx context.Context, path string, env []string) error {
 	probe, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(probe, path, "auth", "list", "--format", "json", "--standalone")
-	cmd.Env, cmd.Stderr = env, io.Discard
-	output, err := cmd.Output()
+	var output bytes.Buffer
+	err := openCodeCommand(probe, path, []string{"auth", "list", "--format", "json", "--standalone"}, env, "", nil, &output)
 	if probe.Err() != nil {
 		return probe.Err()
 	}
@@ -58,7 +56,7 @@ func openCodeAuthStatus(ctx context.Context, path string, env []string) error {
 			Status json.RawMessage `json:"status"`
 		} `json:"connections"`
 	}
-	if json.Unmarshal(output, &integrations) != nil {
+	if json.Unmarshal(output.Bytes(), &integrations) != nil {
 		return typed(ErrProtocolFailure, "invalid OpenCode authentication metadata")
 	}
 	for _, integration := range integrations {
