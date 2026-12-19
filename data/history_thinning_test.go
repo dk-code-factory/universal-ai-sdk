@@ -316,7 +316,7 @@ func TestHistoryThinningConcurrentProtectionAndPublication(t *testing.T) {
 	defer cancel()
 	var enabled atomic.Bool
 	entered := make(chan SnapshotInfo, 1)
-	resume := make(chan struct{})
+	resume := make(chan struct{}, 1)
 	defer close(resume)
 	p := thinningPolicy()
 	p.Snapshots.Rank = func(info SnapshotInfo) float64 {
@@ -509,7 +509,7 @@ func TestHistoryThinningPolicyChangeDuringCollection(t *testing.T) {
 	var enabled atomic.Bool
 	var callbacks atomic.Int32
 	entered := make(chan struct{}, 1)
-	release := make(chan struct{})
+	release := make(chan struct{}, 1)
 	defer close(release)
 	p := thinningPolicy()
 	p.Snapshots.Thinning = HistoryThinning{}
@@ -891,4 +891,45 @@ func TestHistoryThinningAdmissionRechecksPolicyAndRankPlan(t *testing.T) {
 	if err = i.CancelProposal(ctx, receipt.ID); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestHistoryThinningCollectionBudgetAcrossKeys(t *testing.T) {
+	t.Parallel()
+	policy := thinningPolicy()
+	policy.Snapshots.KeepLast = 100
+	c, first := fixture(t, func(spec *PipelineSpec[string, testValue]) { spec.Retention = &policy })
+	second, err := first.pipeline.For("other-key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Force the optional representative to the earlier address in the old
+	// comparator, independently of the digest ordering of human-readable keys.
+	if addressKey(first.address) > addressKey(second.address) {
+		first, second = second, first
+	}
+	base := time.Now().UTC().Truncate(24 * time.Hour).Add(-10 * 24 * time.Hour)
+	a := thinningPublications(t, first, base.Add(2*time.Hour), time.Now())
+	b := thinningPublications(t, second, base.Add(time.Hour), base.Add(2*time.Hour), time.Now())
+	if err = c.options.Store.update(context.Background(), func(st *storeState) error {
+		// The real empty initial snapshots are not part of this budget choice.
+		for id, s := range st.Snapshots {
+			if s.Info.Revision == 0 {
+				delete(st.Snapshots, id)
+			}
+		}
+		d := st.Definitions[definitionKey(c.options.Namespace, first.address.PipelineID)]
+		d.Retention.Budget.MaxBytes = pipelineBytes(st, first.address) - 1
+		st.Definitions[definitionKey(c.options.Namespace, first.address.PipelineID)] = d
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	report, err := c.Collect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Snapshots != 1 {
+		t.Fatalf("budget evicted %d snapshots, want exactly one", report.Snapshots)
+	}
+	requireThinningIDs(t, c, a[0], a[1], b[1], b[2])
 }

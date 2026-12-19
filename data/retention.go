@@ -609,9 +609,11 @@ func (c *Catalog) Collect(ctx context.Context) (RetentionReport, error) {
 		}
 		sort.Slice(candidates, func(i, j int) bool {
 			a, b := candidates[i], candidates[j]
-			ak, bk := addressKey(a.snapshot.Info.Address), addressKey(b.snapshot.Info.Address)
-			if ak != bk {
-				return ak < bk
+			// Budgets cover the entire pipeline, so thinning and eviction
+			// priority must span keys before applying each key's count floor.
+			ap, bp := a.snapshot.Info.Address.PipelineID, b.snapshot.Info.Address.PipelineID
+			if ap != bp {
+				return ap < bp
 			}
 			if preferred[a.snapshot.Info.ID] != preferred[b.snapshot.Info.ID] {
 				return !preferred[a.snapshot.Info.ID]

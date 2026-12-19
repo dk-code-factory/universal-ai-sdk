@@ -400,7 +400,11 @@ still collects optional history when references end.
 A byte budget can evict every optional snapshot, including dense history and
 representatives. Collection and admission/publication/terminal budget enforcement
 evict nonrepresentatives first, then dense snapshots and representatives; within
-each group the configured custom rank, cost, oldest-first or LRU order applies.
+each group the configured eviction order applies across the whole pipeline,
+including different keys. Collection and ordinary admission/publication can use
+an applicable custom rank with any eviction mode. Terminal bookkeeping uses a
+completed custom plan only with `CheapestToRebuild`; otherwise it uses the
+built-in oldest-first or LRU order without invoking callbacks.
 Thinning preferences are recomputed from the current transaction state even when
 a completed custom rank plan is available. Collection also discards precomputed
 custom ranks after a policy, definition, or eligible-membership change. Explicit
