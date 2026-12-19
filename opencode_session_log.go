@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -97,6 +98,15 @@ func (r *SDKRuntime) NativeSessionExporter(agentID string, provider Provider) (N
 		}
 		if !privateNativeKey(n.conversation) || strings.HasPrefix(n.conversation, "-") {
 			return typed(ErrProtocolFailure, "invalid owned native session")
+		}
+		if n.executable == "" {
+			res, err := n.openCode.do(ctx, "GET", "/api/experimental/session/"+url.PathEscape(n.conversation)+"/export", nil)
+			if err != nil {
+				return err
+			}
+			defer res.Body.Close()
+			_, err = io.Copy(writer, res.Body)
+			return err
 		}
 		return openCodeCommand(ctx, n.executable, []string{"session", "export", n.conversation, "--standalone"}, n.executionEnv, n.config.Directory, nil, writer)
 	}, nil

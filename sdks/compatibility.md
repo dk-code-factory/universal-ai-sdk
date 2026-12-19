@@ -10,7 +10,7 @@
 | Usage | Cumulative token deltas | Cumulative per-model and USD deltas | Context occupancy excluded; USD deltas when reported |
 | Native headless subscription login | Device authorization | Cached login or explicitly provisioned automation token | URL/code with Linux keyring |
 
-[OpenCode 2.5.1](opencode.md) uses private ACP stdio sessions, ambient instructions, authenticated HTTP MCP, allow-once approvals, streaming and settled cancellation. It reports parent-turn tokens and native USD deltas including children. Billing stays unknown; explicit API/subscription guarantees, output schemas, native forms and shared child/fork/resume operations are unsupported.
+[OpenCode 2.5.1](opencode.md) uses authenticated native HTTP/SSE sessions on private or explicitly caller-managed servers, ambient/session instructions, HTTP MCP, allow-once approvals, a native question subset, streaming and settled cancellation. It reports parent-step tokens and recursively composed native USD deltas including children. Billing stays unknown; explicit API/subscription guarantees, output schemas, unsupported native forms and shared child/fork/resume operations are rejected.
 
 The SDK preserves native loops and capabilities but does not promise identical tools, skill discovery, hooks, models, permissions, accounting or subscription eligibility. Each runtime stores private configuration under `Directory/state/<provider>`; API mode uses separate state. Installed binaries persist and never advance automatically. New agents start new conversations even across repeated workflow runs.
 

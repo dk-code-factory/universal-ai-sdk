@@ -50,7 +50,7 @@ func (n *nativeAgent) checkContent(content []ContentBlock) error {
 				return ErrUnsupportedContent
 			}
 			if n.config.Provider == OpenCode && block.Resource.MediaType != "text/plain" && strings.HasPrefix(block.Resource.URI, "data:") {
-				// Native OpenCode prefers this URI over the supplied blob.
+				// Identifying data URIs remain outside the reviewed resource subset.
 				return ErrUnsupportedContent
 			}
 			if n.config.Provider == Antigravity {

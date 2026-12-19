@@ -16,130 +16,6 @@ import (
 	"time"
 )
 
-func openCodeNativeFixture() {
-	if openCodeSessionFixtureCommand() {
-		return
-	}
-	if contains(os.Args, "--version") {
-		fmt.Println(bindings()[OpenCode].VersionOutput)
-		return
-	}
-	if contains(os.Args, "auth") {
-		if os.Getenv("FIXTURE_AUTH") == "expired" {
-			fmt.Println(`[]`)
-		} else {
-			fmt.Println(`[{"connections":[{"type":"credential","method":"oauth"}]}]`)
-		}
-		return
-	}
-	dec, enc := json.NewDecoder(os.Stdin), json.NewEncoder(os.Stdout)
-	send := func(v any) {
-		if enc.Encode(v) != nil {
-			os.Exit(2)
-		}
-	}
-	session := fmt.Sprintf("opencode-%d", os.Getpid())
-	var endpoint, token string
-	var pending json.RawMessage
-	var ignoreCancel bool
-	turns := 0
-	update := func(kind string, value map[string]any) {
-		value["sessionUpdate"] = kind
-		send(map[string]any{"jsonrpc": "2.0", "method": "session/update", "params": map[string]any{"sessionId": session, "update": value}})
-	}
-	finish := func(id json.RawMessage, reason string) {
-		send(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"stopReason": reason, "usage": map[string]any{"inputTokens": 100, "outputTokens": 20, "thoughtTokens": 5, "cachedReadTokens": 10}}})
-	}
-	for {
-		var f wireFrame
-		if dec.Decode(&f) != nil {
-			return
-		}
-		reply := func(value any) { send(map[string]any{"jsonrpc": "2.0", "id": f.ID, "result": value}) }
-		switch f.Method {
-		case "initialize":
-			version := bindings()[OpenCode].Version
-			if os.Getenv("FIXTURE_BAD_VERSION") == "1" {
-				version = "0.0.0"
-			}
-			reply(map[string]any{"protocolVersion": 1, "agentInfo": map[string]any{"version": version}, "agentCapabilities": map[string]any{"promptCapabilities": map[string]any{"image": true, "embeddedContext": true}, "mcpCapabilities": map[string]any{"http": os.Getenv("FIXTURE_NO_MCP") != "1"}}})
-		case "session/new":
-			writeOpenCodeFixtureSession(session, turns)
-			var p struct {
-				CWD        string `json:"cwd"`
-				MCPServers []struct {
-					URL     string                         `json:"url"`
-					Headers []struct{ Name, Value string } `json:"headers"`
-				} `json:"mcpServers"`
-			}
-			if json.Unmarshal(f.Params, &p) != nil || !filepath.IsAbs(p.CWD) {
-				os.Exit(3)
-			}
-			if len(p.MCPServers) > 0 {
-				endpoint = p.MCPServers[0].URL
-				for _, h := range p.MCPServers[0].Headers {
-					if h.Name == "Authorization" {
-						token = strings.TrimPrefix(h.Value, "Bearer ")
-					}
-				}
-			}
-			options := []any{}
-			for _, selection := range []struct{ id, value string }{{"model", "test/model"}, {"mode", "build"}} {
-				options = append(options, map[string]any{"id": selection.id, "currentValue": selection.value, "options": []any{map[string]any{"value": selection.value}}})
-			}
-			reply(map[string]any{"sessionId": session, "configOptions": options})
-		case "session/set_config_option":
-			reply(map[string]any{})
-		case "session/prompt":
-			turns++
-			writeOpenCodeFixtureSession(session, turns)
-			var p struct {
-				Prompt json.RawMessage `json:"prompt"`
-			}
-			_ = json.Unmarshal(f.Params, &p)
-			prompt := fixtureContentText(OpenCode, p.Prompt)
-			if prompt == "auth-error" {
-				send(map[string]any{"jsonrpc": "2.0", "id": f.ID, "error": map[string]any{"code": -32000, "message": "secret-credential"}})
-				continue
-			}
-			text := fixturePrompt(prompt, endpoint, token, send)
-			if prompt == "approval" {
-				send(map[string]any{"jsonrpc": "2.0", "id": "approval", "method": "session/request_permission", "params": map[string]any{"sessionId": session, "toolCall": map[string]any{"toolCallId": "private-call", "content": []any{}}, "options": []any{map[string]any{"optionId": "once", "kind": "allow_once"}, map[string]any{"optionId": "always", "kind": "allow_always"}, map[string]any{"optionId": "reject", "kind": "reject_once"}}}})
-				var answer wireFrame
-				if dec.Decode(&answer) != nil {
-					return
-				}
-				text = string(answer.Result)
-			}
-			// Child/diagnostic content and array-valued tool content stay separate.
-			send(map[string]any{"jsonrpc": "2.0", "method": "session/update", "params": map[string]any{"sessionId": "other", "update": map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": "secret-child"}}}})
-			update("agent_message_chunk", map[string]any{"_meta": map[string]any{"opencode/child-session": map[string]any{"id": "child", "parentID": session, "depth": 1}}, "content": map[string]any{"type": "text", "text": "secret-projected-child"}})
-			update("tool_call", map[string]any{"toolCallId": "private-call", "kind": "read", "status": "completed", "content": []any{}})
-			update("agent_thought_chunk", map[string]any{"content": map[string]any{"type": "text", "text": "secret-thinking"}})
-			if prompt != "no-cost" {
-				update("usage_update", map[string]any{"used": 999999, "size": 1000000, "cost": map[string]any{"amount": float64(turns) * .01, "currency": "USD"}})
-			}
-			// A delivered answer delta now also proves the preceding native cost
-			// snapshot was consumed, allowing deterministic cancellation checks.
-			update("agent_message_chunk", map[string]any{"content": map[string]any{"type": "text", "text": fmt.Sprintf("%s:%d:%s", session, turns, text)}})
-			if prompt == "wait" || prompt == "ignore-cancel" {
-				pending, ignoreCancel = f.ID, prompt == "ignore-cancel"
-				continue
-			}
-			if prompt == "fail-after-usage" {
-				send(map[string]any{"jsonrpc": "2.0", "id": f.ID, "error": map[string]any{"code": -32603, "message": "secret-provider-error"}})
-				continue
-			}
-			finish(f.ID, "end_turn")
-		case "session/cancel":
-			if pending != nil && !ignoreCancel {
-				finish(pending, "cancelled")
-				pending = nil
-			}
-		}
-	}
-}
-
 func TestOpenCodeContentAdmissionAndSnapshots(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := contentTestContext(t)
@@ -176,12 +52,12 @@ func TestOpenCodeContentAdmissionAndSnapshots(t *testing.T) {
 		t.Fatal(result, err)
 	}
 	captures := readContentCaptures(t, path)
-	var wire []struct {
-		Type, Data string
-		Resource   struct{ URI, Text, Blob string }
+	var wire struct {
+		Text  string
+		Files []struct{ URI string }
 	}
-	if len(captures) != 1 || json.Unmarshal(captures[0].Blocks, &wire) != nil || len(wire) != 4 || wire[1].Resource.Text != "snapshot text" || wire[2].Data != base64.StdEncoding.EncodeToString(image.Image.Data) || wire[3].Resource.URI != "urn:pdf" || wire[3].Resource.Blob != "JVBERi1B" {
-		t.Fatal("accepted snapshots changed", captures)
+	if len(captures) != 1 || json.Unmarshal(captures[0].Blocks, &wire) != nil || wire.Text != "content-fixturesnapshot text" || len(wire.Files) != 2 || wire.Files[0].URI != "data:image/png;base64,"+base64.StdEncoding.EncodeToString(image.Image.Data) || wire.Files[1].URI != "data:application/pdf;base64,JVBERi1B" {
+		t.Fatal("accepted native HTTP snapshots changed", captures)
 	}
 }
 
@@ -473,6 +349,9 @@ func TestOpenCodeFailurePreservesPartialAndPoisonsConversation(t *testing.T) {
 			}
 			if prompt == "fail-after-usage" && (!strings.Contains(response.Text, prompt) || response.Accounting.ReportedUSD == nil) {
 				t.Fatal("available partial result lost", response)
+			}
+			if prompt == "fail-after-usage" && !errors.Is(err, ErrNativeFailure) {
+				t.Fatal("valid native failure misclassified", err)
 			}
 			if _, err := r.Run(ctx, request, nil); !errors.Is(err, ErrConversationLost) {
 				t.Fatal("uncertain work replayed", err)

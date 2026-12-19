@@ -104,8 +104,10 @@ func ReviewedCapabilities(p Provider) (CapabilitySnapshot, error) {
 			supported = p != Codex
 		case FeatureResourceLinks:
 			supported = p == Antigravity
-		case FeatureStructuredOutput, FeatureQuestions:
+		case FeatureStructuredOutput:
 			supported = p == Codex || p == Claude
+		case FeatureQuestions:
+			supported = p == Codex || p == Claude || p == OpenCode
 		case FeatureInterrupt:
 			supported = p == Codex || p == OpenCode
 		case FeatureFork:

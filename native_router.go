@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"sync"
 )
 
@@ -86,11 +87,26 @@ func (r *nativeRouter) begin(request Request) (*nativeTurnScope, error) {
 	return s, nil
 }
 func (r *nativeRouter) end(s *nativeTurnScope) {
+	var pending []wireFrame
 	r.mu.Lock()
 	if r.active == s {
 		r.active = nil
+		if r.n.config.Provider == OpenCode {
+			for count := len(s.events); count > 0; count-- {
+				f, ok := <-s.events
+				if !ok {
+					break
+				}
+				if f.Method == "permission.asked" || f.Method == "form.created" {
+					pending = append(pending, f)
+				}
+			}
+		}
 	}
 	r.mu.Unlock()
+	for _, f := range pending {
+		r.n.rejectIdleOpenCodeInteraction(f)
+	}
 }
 func (r *nativeRouter) bindTurn(s *nativeTurnScope, turn string) error {
 	if !privateNativeKey(turn) {
@@ -109,7 +125,7 @@ func (r *nativeRouter) bindTurn(s *nativeTurnScope, turn string) error {
 	}
 	s.turn = turn
 	if r.n.config.Provider == OpenCode {
-		// ACP cancellation needs a live turn marker, but this adapter does not
+		// Native cancellation needs a live turn marker, but this adapter does not
 		// observe children or retain synthetic identities as child origins.
 		r.mu.Unlock()
 		return nil
@@ -211,12 +227,12 @@ func (r *nativeRouter) route(f wireFrame) {
 		r.mu.Unlock()
 		return
 	}
-	// History can change between host turns. Observe owned ACP updates here,
+	// History can change between host turns. Observe owned native updates here,
 	// before deciding whether there is an active turn to receive the frame.
 	historyDirty := false
-	if r.n.config.Provider == OpenCode && r.n.nativeHistoryDirty != nil && f.Method == "session/update" && r.root != "" {
+	if r.n.config.Provider == OpenCode && r.n.nativeHistoryDirty != nil && strings.HasPrefix(f.Method, "session.") && r.root != "" {
 		var update struct {
-			SessionID string `json:"sessionId"`
+			SessionID string `json:"sessionID"`
 		}
 		historyDirty = json.Unmarshal(f.Params, &update) == nil && update.SessionID == r.root
 	}
@@ -241,7 +257,11 @@ func (r *nativeRouter) route(f wireFrame) {
 			close(s.settled)
 		}
 	}
+	idleInteraction := r.n.config.Provider == OpenCode && r.active == nil && (f.Method == "permission.asked" || f.Method == "form.created")
 	r.mu.Unlock()
+	if idleInteraction {
+		r.n.rejectIdleOpenCodeInteraction(f)
+	}
 	if historyDirty {
 		r.n.nativeHistoryDirty()
 	}

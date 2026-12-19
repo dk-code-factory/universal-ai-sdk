@@ -159,14 +159,16 @@ The optional `BackendNativeSessionExporter` interface preserves the existing
 returned function resolves the owned session when invoked after initialization.
 It may run alongside `Run` and remains usable until backend close begins.
 
-For OpenCode, the SDK separates persistent login/configuration state from each
-agent's disposable disk database. It uses supported native credential export and
+For owned OpenCode servers, the SDK separates persistent login/configuration state
+from each agent's disposable disk database. It uses supported native credential export and
 stdin import, holding credentials only in memory during transfer. Session
 archives use `opencode session export <owned-session-id> --standalone` with the
-same private execution environment while ACP may remain active. The final
+same private execution environment while the native server may remain active. The final
 archive is attempted before releasing execution storage, including failed
 startup after a session was created, cancellation and timeout. Only owned
 processes and directories are cleaned; selected log destinations remain.
 
-Shared OpenCode servers and native exports for other providers are separate
-follow-up work described in [the integration backlog](session-log-followups.md).
+Caller-managed OpenCode endpoints export the owned session through authenticated
+native HTTP. Their process, credentials, configuration and database remain
+caller-owned. SDK-managed server pooling and native exports for other providers
+remain [follow-up work](session-log-followups.md).

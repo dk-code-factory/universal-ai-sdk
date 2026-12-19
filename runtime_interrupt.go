@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/url"
 )
 
 type nativeInterrupt struct {
@@ -62,9 +63,15 @@ func (r *SDKRuntime) Interrupt(ctx context.Context, request InterruptRequest) (I
 	defer stop()
 	var err error
 	if n.config.Provider == OpenCode {
-		// ACP cancellation is a notification. Only the original prompt's terminal
-		// response, drained updates and completed Run can establish settlement.
-		err = n.conn.notify("session/cancel", map[string]any{"sessionId": thread})
+		// Acknowledgement alone is insufficient: Run must observe the original
+		// execution terminal and wait for native settlement before reuse.
+		var acknowledgement struct {
+			Interrupted *bool `json:"interrupted"`
+		}
+		err = n.openCode.request(ctx, "POST", "/api/session/"+url.PathEscape(thread)+"/interrupt", nil, &acknowledgement)
+		if err == nil && acknowledgement.Interrupted == nil {
+			err = typed(ErrProtocolFailure, "invalid OpenCode interruption acknowledgement")
+		}
 	} else {
 		var acknowledgement map[string]json.RawMessage
 		err = n.conn.call(ctx, "turn/interrupt", map[string]any{"threadId": thread, "turnId": turn}, &acknowledgement)

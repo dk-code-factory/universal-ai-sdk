@@ -4,25 +4,37 @@
   "source": "https://github.com/anomalyco/opencode/tree/v2.5.1",
   "release": "https://github.com/anomalyco/opencode/releases/tag/v2.5.1",
   "contracts": {
-    "transport": "packages/cli/src/acp/service.ts; ACP 1 NDJSON over stdio with private native server",
-    "selection": "packages/cli/src/acp/config-option.ts; session/new.configOptions and session/set_config_option",
-    "instructions": "packages/schema/src/config.ts; instructions contains private ambient instruction file paths",
-    "authentication": "packages/cli/src/commands/handlers/auth/list.ts; auth list --format json --standalone returns connection metadata",
-    "permissions": "packages/cli/src/acp/permission.ts; select only allow_once/reject_once option IDs",
-    "cancellation": "packages/cli/src/acp/turn.ts; session/cancel notification settles original prompt with cancelled or end_turn",
-    "accounting": "packages/cli/src/acp/translate.ts; per-turn parent counters; output excludes reasoning; absent optional positive counters are zero",
-    "cost": "packages/cli/src/acp/turn.ts sendUsageUpdate; session cost plus subagentCost, cumulative USD, used/size are context occupancy",
-    "content": "packages/cli/src/acp/content.ts; base64 images, resource text and data URLs; adapter rejects resource links",
+    "transport": "packages/cli/src/server-process.ts and packages/cli/src/commands/handlers/serve.ts: serve --stdio --hostname 127.0.0.1 --port 0, JSON {url} readiness, stdin EOF lifetime; no ACP fallback",
+    "readiness": "packages/protocol/src/groups/server.ts: GET /api/info exact version 2.5.1; authenticated event stream server.connected boundary before creating session",
+    "authentication": "packages/cli/src/env.ts, server-process.ts, packages/server/src/auth.ts and middleware/authorization.ts: OPENCODE_PASSWORD; Basic username opencode and explicit password on HTTP and SSE; remote HTTPS only, no redirects",
+    "sessions": "packages/protocol/src/groups/session.ts: POST /api/session data.id with location.directory, model {providerID,id,variant?}, agent; SDK owns fresh sessions on owned and caller-managed endpoints; caller owns borrowed process/state",
+    "selection": "packages/protocol/src/groups/model.ts and agent.ts: location-scoped catalog snapshots; explicit unavailable selections fail startup; snapshot may precede plugin settlement",
+    "prompt": "POST /api/session/{id}/prompt: PromptInput.text, files[].uri data URLs; data.id is a queue receipt only; session.inbox.delivered correlates the submitted msg_ ID; only root output/tokens/terminal after matching inbox delivery contribute to this queued host prompt; matching inbox delivery establishes promotion into execution even when a steer coalesces with a busy period that started before the host turn",
+    "events": "packages/protocol/src/groups/event.ts, packages/server/src/handlers/event.ts, event-feed.ts, packages/schema/src/session-event.ts: /api/event SSE data frames, initial server.connected, native sessionID filtering. Volatile feed; no reconnect/replay. Main session.text.delta/ended only, native message/ordinal identity; tool/reasoning/other-session payloads excluded; ignore unconsumed event kinds before typed decoding (instructions.updated.delta is an object, unlike text.delta); wait has no SSE watermark: original text through its observed terminal and already-observed successor periods define the return cutoff; wholly unseen later periods are outside text cutoff, but settled snapshot cost can include them; fresh inbox delivery excludes their delayed text from the next prompt. No universal feed-drain guarantee",
+    "permissions": "packages/schema/src/permission.ts and protocol/src/groups/permission.ts: permission.asked, POST session permission reply decision once/reject; never always; cancel request callback on permission.replied or host completion; service owned descendants; no active host turn means bounded default reject/cancel without host callbacks; protocol/errors.ts PermissionNotFoundError404 with matching requestID and FormNotFoundError404/FormAlreadySettledError409 with matching id are already-resolved interaction results, not transport failures; contain approval handler/event panics and reject without granting authority",
+    "questions": "packages/schema/src/form.ts, core/src/form.ts and core/src/tool/plugin/question.ts:toField: session-owned string and multiselect forms, including built-in omitted-required/custom=true fields. Shared responses answer every field or cancel all; no per-field omission or mixed custom multiselect lists. Text is one custom multiselect value, not a delimited list. Preserve optional empty strings and empty multiselect option values; cancel required empty strings. Unsupported conditional/constrained/hidden/default/numeric/external forms cancel explicitly; Go MCP input/questions retain validation; explicit empty closed string options cancel rather than become free text",
+    "cancellation": "POST session/{id}/interrupt {interrupted:bool} acknowledges only. Require original submitted inbox delivery into execution, subsequent terminal, POST experimental/session/{id}/wait and backend Run completion before reuse. Steers coalesce into an existing busy period; pinned cli/src/acp/translate.ts marks started on matching delivery, so a new execution.started is not required. Hard cancel/disconnect/uncertain submit fail instance. No automatic retries even with native idempotency support; run-coordinator.ts awaitIdle can follow a late subagent-report successor, so event/interaction intake continues during wait and accounting; original terminal outcome remains latched; server/event-feed.ts queues SSE independently of wait completion: known root busy periods must reach feed terminals before return, with a fresh wait/cost snapshot after a changed period",
+    "accounting": "packages/schema/src/token-usage.ts, session-event.ts Step.Ended/Failed; normalize and deduplicate parent step tokens by assistantMessageID; reasoning separate from output. core/session/usage.ts may adjust tokens using contextTokens, so they do not prove complete billable coverage",
+    "cost": "session.Info.cost excludes descendants; nativeCost mirrors cli/acp/turn.ts subagentCost via bounded paginated recursive native session.list. Compose every descendant once. Missing/invalid/decreasing snapshots leave unknown deltas, missing breaks baseline. Partial snapshots unknown when descendant coverage incomplete. Native USD may be provider-reported or catalog-priced; never claim ChargedUSD; preflight only discovers first-child existence, never recomposes a known descendant tree; independent sibling listings bounded to pinned concurrency4, cancellation joins workers",
+    "instructions": "owned servers use schema/config.ts private ambient instruction files; borrowed sessions use experimental instructions entries {value: JSON string}; retain project configuration/plugins/skills",
+    "tools": "protocol/src/groups/mcp.ts experimental.mcp.add RemoteConfig (unique location-scoped name, bearer HTTP endpoint); core/tool/mcp.ts supplies context.sessionID and core/mcp/client.ts injects _meta[ai.opencode/sessionID]. Borrowed calls validate root or bounded parentID chain before handlers; remote forwarding explicitly caller-configured. Native location catalog remains shared; caller server trusted",
+    "credentialTransfer": "cli auth export/import --standalone transfers credentials in memory; owned execution data/cache/state and OPENCODE_DB isolated; borrowed credentials/configuration remain caller-owned",
+    "nativeArchive": "owned CLI session export --standalone against execution environment; borrowed GET /api/experimental/session/{id}/export through configured endpoint; final archive before own session/storage cleanup; never database/credential copy",
     "unsupported": [
-      "conversation OutputSchema",
-      "explicit API/subscription enforcement",
-      "native form elicitation",
-      "shared native-child observation",
-      "shared fork/resume"
+      "OutputSchema (no conversation constraint in selected prompt/session schemas)",
+      "API/subscription enforcement",
+      "shared native child observation",
+      "SDK fork/resume",
+      "remote Go MCP without explicit ForwardTools reachability",
+      "native forms outside documented shared Question subset"
     ],
-    "credentialTransfer": "packages/cli/src/commands/handlers/auth/export.ts and auth/import.ts; standalone export to memory, standalone import from stdin; persistent configuration with per-execution disk data/cache/state",
-    "executionDatabase": "packages/cli/src/database-path.ts; execution pins OPENCODE_DB to an owned private disk path; caller overrides are rejected",
-    "nativeArchive": "opencode session export <owned-session-id> --standalone against the same execution environment while ACP is alive; stream only session JSON, never database/credential store; final export before cleanup"
+    "errors": "core/session/to-session-error.ts: native execution.failed error.type provider.auth maps authentication required; other valid failures remain generic native errors. HTTP401 independently maps server authentication."
   },
-  "tests": "opencode_test.go: deterministic subprocess conformance; separately opt-in TestOpenCodeLiveSmoke"
+  "tests": "Native HTTP/SSE deterministic fixture subprocesses and caller-managed httptest fixtures; TestOpenCode* conformance; separately opt-in TestOpenCodeLiveSmoke (not run for this migration)",
+  "schemaEvidence": {
+    "path": "native-api.openapi.json",
+    "upstream": "packages/protocol/openapi.json",
+    "upstreamSHA256": "c0cdde374b805791d9bedb8308b7874c12063a13f3225f94fcb07eb2dd4d6b24",
+    "selection": "verbatim selected routes and transitive schema references, plus consumed native event schemas; no generated field substitutions"
+  }
 }

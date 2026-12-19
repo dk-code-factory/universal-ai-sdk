@@ -351,12 +351,12 @@ func TestOpenCodeSessionLogIdleHistoryUpdates(t *testing.T) {
 		return err
 	})
 	router := &nativeRouter{n: &nativeAgent{config: AgentConfig{Provider: OpenCode}, nativeHistoryDirty: log.NativeHistoryDirty}, root: "owned-session"}
-	router.route(wireFrame{Method: "session/update", Params: json.RawMessage(`{"sessionId":"other-session","update":{"sessionUpdate":"agent_message_chunk"}}`)})
+	router.route(wireFrame{Method: "session.text.ended", Params: json.RawMessage(`{"sessionID":"other-session"}`)})
 	clock.advance(time.Minute)
 	if exports.Load() != 0 {
 		t.Fatal("unowned history triggered export")
 	}
-	router.route(wireFrame{Method: "session/update", Params: json.RawMessage(`{"sessionId":"owned-session","update":{"sessionUpdate":"usage_update"}}`)})
+	router.route(wireFrame{Method: "session.usage.updated", Params: json.RawMessage(`{"sessionID":"owned-session"}`)})
 	clock.advance(time.Minute)
 	if exports.Load() != 1 || router.active != nil {
 		t.Fatal("idle owned history was not exported", exports.Load())

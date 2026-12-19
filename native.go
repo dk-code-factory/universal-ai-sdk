@@ -158,7 +158,7 @@ func (n *nativeAgent) arguments(env []string) []string {
 	case Codex:
 		return []string{"app-server"}
 	case OpenCode:
-		return []string{"acp"}
+		return []string{"serve", "--stdio", "--hostname", "127.0.0.1", "--port", "0"}
 	case Antigravity:
 		// gemini-dir selects the private storage root. In 1.5.28 app-data-dir
 		// instead names a relative language-server namespace beneath that root.
@@ -269,7 +269,7 @@ func (n *nativeAgent) callback(parent context.Context, f wireFrame) (any, error)
 			}
 			return map[string]any{"behavior": "deny", "message": "Request denied by host"}, err
 		}
-	case Antigravity, OpenCode:
+	case Antigravity:
 		if f.Method == "session/request_permission" {
 			var p struct {
 				SessionID string `json:"sessionId"`
