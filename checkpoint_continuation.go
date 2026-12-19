@@ -9,7 +9,7 @@ import (
 // CheckpointContinuation supplies new instructions for one exact imported slot.
 // WorkTransaction.ID is the fresh intent's retry key and native intent identity.
 // Incarnation comes from Snapshot.Recovery; Revision/Epoch identify the current
-// slot. An empty AssignmentID/Epoch addresses legacy work without an old slot.
+// slot. The source must have an original ownership slot.
 // Content is required even when the source retained its original messages.
 type CheckpointContinuation struct {
 	// PipelineInput is new typed root content, required for pipeline work.
@@ -36,11 +36,7 @@ func (h *Collaboration) prepareCheckpointContinuationLocked(input WorkTransactio
 		if f.work != w {
 			continue
 		}
-		if f.historical != nil {
-			if f.disposition == nil || !checkpointOneOf(f.disposition.Outcome, "not_started", "settled", "failed") {
-				return nil, ErrWorkUnresolved
-			}
-		} else if !f.row.Reconciled || !h.fenceSettledLocked(f) {
+		if !h.fenceAllowsContinuationLocked(f) {
 			return nil, ErrWorkUnresolved
 		}
 	}
@@ -54,9 +50,6 @@ func (h *Collaboration) prepareCheckpointContinuationLocked(input WorkTransactio
 		}
 	} else {
 		old = w.legacyOwner
-		if old == nil && w.historical && c.AssignmentID == "" && c.Epoch == 0 {
-			old = &assignedAssignment{historical: true, workID: c.WorkID, row: WorkAssignmentSnapshot{WorkAssignment: WorkAssignment{Participant: w.row.Participant}}}
-		}
 	}
 	if old == nil || !old.historical || old.retired || old.row.AssignmentID != c.AssignmentID || old.row.Epoch != c.Epoch || old.row.Participant != c.Participant || old.lease != nil {
 		return nil, ErrWorkOwnership
@@ -113,9 +106,6 @@ func (h *Collaboration) prepareCheckpointContinuationLocked(input WorkTransactio
 		return nil, ErrWorkOwnership
 	}
 	id := old.row.AssignmentID
-	if id == "" {
-		id = newID()
-	}
 	next := &assignedAssignment{workID: c.WorkID, freshIntentID: input.ID, pipelineStage: old.pipelineStage, ready: make(chan struct{}), lease: l, content: c.Content, row: WorkAssignmentSnapshot{AssignmentID: id, AgentID: l.agent.c.id, Epoch: old.row.Epoch + 1, PipelineStageID: old.row.PipelineStageID, WorkAssignment: WorkAssignment{Participant: c.Participant, Responsibility: c.Content, Supervisor: old.row.Supervisor}}}
 	return &workEffectsPlan{continuation: true, freshInput: root, changes: []plannedOwnership{{input: WorkOwnershipChange{WorkID: c.WorkID, AssignmentID: id, Participant: c.Participant, Kind: "recover", Content: c.Content}, work: w, old: old, next: next, index: index}}}, nil
 }

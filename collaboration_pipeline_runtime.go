@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strconv"
 )
 
 func (h *Collaboration) pipelineEligibleLocked(w *collaborationWork, a *assignedAssignment) bool {
@@ -691,8 +692,12 @@ func (h *Collaboration) advancePipelineLocked() {
 			}
 		}
 		if all && w.callbacks == 0 && w.assigned.workers == 0 {
-			if w.assigned.reports[workReportKey("host", 0, "pipeline-final")] == nil {
-				_, err := h.admitWorkReportLocked(w, WorkReport{Host: true, Proposal: WorkStatusProposal{WorkID: w.row.WorkID, Revision: w.assigned.row.Revision, Key: "pipeline-final", Kind: "completion", Content: "All pipeline stage dispositions are available for final host policy"}})
+			key := "pipeline-final"
+			if w.freshInstructions {
+				key += "-" + strconv.FormatUint(w.assigned.assignments[0].row.Epoch, 10)
+			}
+			if w.assigned.reports[workReportKey("host", 0, key)] == nil {
+				_, err := h.admitWorkReportLocked(w, WorkReport{Host: true, Proposal: WorkStatusProposal{WorkID: w.row.WorkID, Revision: w.assigned.row.Revision, Key: key, Kind: "completion", Content: "All pipeline stage dispositions are available for final host policy"}})
 				if err != nil {
 					h.assignedCancelLocked(w, err)
 				}

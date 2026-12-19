@@ -69,7 +69,7 @@ func checkpointLivenessRow(r *workLivenessRecord) (checkpointStateRecord, error)
 			}
 		}
 	}
-	if r.key.work != nil && r.key.work.historical && r.checkpoint != nil && r.checkpoint.row.Timer != nil {
+	if r.historical && r.checkpoint != nil && r.checkpoint.row.Timer != nil {
 		v.Handlers = slices.Clone(r.checkpoint.row.Timer.Handlers)
 	}
 	id := r.checkpointID

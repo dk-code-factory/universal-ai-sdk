@@ -75,6 +75,7 @@ type workLivenessKey struct {
 	assignment *assignedAssignment // nil denotes the original legacy assignment
 }
 type workLivenessRecord struct {
+	historical         bool
 	checkpointPrepared bool
 	owner              *collaborationLiveness
 	checkpointID       string
@@ -344,7 +345,7 @@ func (l *collaborationLiveness) invalidateLocked(r *workLivenessRecord, reason s
 	r.row.LogicalOutstanding = false
 }
 func (l *collaborationLiveness) retireLocked(r *workLivenessRecord, reason string) {
-	if r.key.work != nil && r.key.work.historical {
+	if r.historical || r.key.work != nil && r.key.work.historical {
 		return
 	}
 	l.invalidateLocked(r, reason)

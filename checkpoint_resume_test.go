@@ -25,6 +25,7 @@ func resumeCandidatesBackend(t *testing.T, source *Checkpoint, options Checkpoin
 	}
 	pr := preparationRequest(t, source)
 	pr.Policies = authorityIdentities(t, source)
+
 	h, receipt, err := p.PrepareRecovery(context.Background(), pr, configuration)
 	journalError(t, err, nil)
 	t.Cleanup(func() { collabClose(t, h) })

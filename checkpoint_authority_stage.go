@@ -270,12 +270,15 @@ func (r *CheckpointReservation) stageAuthority(ctx context.Context, options coll
 	if supervisors > 1 || supervisors != 0 && (current.coordinator == nil || current.coordinator.options.Decisions != nil) || supervisors == 0 && current.coordinator != nil && current.coordinator.options.Decisions == nil {
 		return fail(checkpointFailure(errCheckpointUnsupported, "authority_consumer", nil))
 	}
-	// A finite copy budget precedes serialization of this closed data-only DTO.
+	// Source was independently decoded under read limits and is owned here.
+	// Copy only fresh authority data; source history needs no second allocation.
 	budget := min(uint64(limits.MaxBytes)*8, limits.MaxValidationBytes, 1<<30)
+	v.Source = checkpointStateDocument{}
 	copy, err := checkpointCopyData(v, budget)
 	if err != nil {
 		return fail(err)
 	}
+	copy.Source = d
 	raw, err := json.Marshal(copy)
 	if err != nil || uint64(len(raw)) > budget {
 		return fail(checkpointFailure(errCheckpointLimit, "authority_bytes", nil))

@@ -13,14 +13,19 @@ import (
 )
 
 func continuationFixture(t *testing.T, generic, assigned bool, validate func(context.Context, WorkTransaction, WorkOwnershipSnapshot) error, backend Backend, adjust ...func(*CollaborationOptions)) (*Collaboration, *Orchestrator, *atomic.Int32, *atomic.Int32) {
+	return continuationFixtureCut(t, generic, assigned, validate, backend, nil, adjust...)
+}
+
+func continuationFixtureCut(t *testing.T, generic, assigned bool, validate func(context.Context, WorkTransaction, WorkOwnershipSnapshot) error, backend Backend, cut func(*Collaboration), adjust ...func(*CollaborationOptions)) (*Collaboration, *Orchestrator, *atomic.Int32, *atomic.Int32) {
 	t.Helper()
 	entered, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
 	finish := func() { once.Do(func() { close(release) }) }
 	t.Cleanup(finish)
 	effects := new(atomic.Int32)
+	var first sync.Once
 	oldBackend := backendFunc(func(ctx context.Context, _ Request, _ func(Event)) (Response, error) {
-		close(entered)
+		first.Do(func() { close(entered) })
 		select {
 		case <-release:
 		case <-ctx.Done():
@@ -33,6 +38,9 @@ func continuationFixture(t *testing.T, generic, assigned bool, validate func(con
 	o := CollaborationOptions{WorkOwnership: &WorkOwnershipOptions{Validate: func(context.Context, WorkTransaction, WorkOwnershipSnapshot) error { return nil }}}
 	for _, f := range adjust {
 		f(&o)
+	}
+	if o.WorkLiveness != nil && o.WorkLiveness.Handler != nil {
+		identities = append(identities, CheckpointPolicyRequirement{Kind: "liveness_handler", HostID: "handler", Version: "v1"})
 	}
 	var old *Collaboration
 	var oldTeam *Orchestrator
@@ -54,9 +62,12 @@ func continuationFixture(t *testing.T, generic, assigned bool, validate func(con
 		input <- Work{ID: "original", Assignee: "a", Goal: "secret old goal"}
 	}
 	collabDone(t, entered)
+	if cut != nil {
+		cut(old)
+	}
 	source := capturedCheckpoint(t, old)
 	finish()
-	collabEventually(t, func() bool { return len(oldTeam.Ledger().Entries()) == 1 })
+	collabEventually(t, func() bool { return len(oldTeam.Ledger().Entries()) >= 1 })
 	current := CheckpointCollaborationOptions{CollaborationOptions: CollaborationOptions{WorkOwnership: &WorkOwnershipOptions{Validate: validate}}}
 	if assigned {
 		current.AssignedWork = &AssignedWorkOptions{StatusPolicy: rejectWorkPolicy}
@@ -307,7 +318,13 @@ func TestCheckpointContinuationOriginalFIFOAndFailure(t *testing.T) {
 func TestCheckpointContinuationPipelineFreshInputsAndEpochs(t *testing.T) {
 	for _, generic := range []bool{false, true} {
 		t.Run(map[bool]string{false: "tools", true: "bridge"}[generic], func(t *testing.T) {
-			f, input := pipelineFixture(t, pipelineLinearFixture(true), !generic, pipelinePolicy, func(o *collaborationOptions) {
+			policy := func(ctx context.Context, r PipelineWorkReport, s PipelineWorkSnapshot) (PipelineStatusDecision, error) {
+				if generic && r.Host {
+					return rejectPipelinePolicy(ctx, r, s)
+				}
+				return pipelinePolicy(ctx, r, s)
+			}
+			f, input := pipelineFixture(t, pipelineLinearFixture(true), !generic, policy, func(o *collaborationOptions) {
 				pipelineOwnershipOptions(o)
 				o.Journal = &CheckpointJournalOptions{PolicyRequirements: []CheckpointPolicyRequirement{{Kind: "pipeline_status", HostID: "status", Version: "v1"}, {Kind: "ownership_validator", HostID: "ownership", Version: "v1"}}}
 			})
@@ -316,9 +333,21 @@ func TestCheckpointContinuationPipelineFreshInputsAndEpochs(t *testing.T) {
 			finishPeerSession(first)
 			last := collabReceive(t, f.sessions)
 			coordinatorFinishOnCleanup(t, last)
-			source := capturedCheckpoint(t, f.h)
-			finishPeerSession(last)
-			collabReceive(t, f.h.AssignedOutcomes())
+			var source *Checkpoint
+			if generic {
+				finishPeerSession(last)
+				collabEventually(t, func() bool {
+					f.h.mu.Lock()
+					defer f.h.mu.Unlock()
+					r := f.h.byID["original"].assigned.reports[workReportKey("host", 0, "pipeline-final")]
+					return r != nil && r.result.State != ""
+				})
+				source = capturedCheckpoint(t, f.h)
+			} else {
+				source = capturedCheckpoint(t, f.h)
+				finishPeerSession(last)
+				collabReceive(t, f.h.AssignedOutcomes())
+			}
 			requests := make(chan Request, 2)
 			r, req, _ := resumeCandidatesBackend(t, source, CheckpointCollaborationOptions{Pipeline: &CollaborationPipelineOptions{Graph: f.h.pipeline.Graph, StatusPolicy: pipelinePolicy}, CollaborationOptions: CollaborationOptions{Coordinator: &CoordinatorOptions{Decisions: make(chan CoordinatorDecision)}, WorkOwnership: &WorkOwnershipOptions{Validate: func(context.Context, WorkTransaction, WorkOwnershipSnapshot) error { return nil }}}}, generic, backendFunc(func(_ context.Context, r Request, _ func(Event)) (Response, error) {
 				requests <- r
@@ -491,4 +520,39 @@ func TestCheckpointContinuationActualParentChildFinancialDomain(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestCheckpointContinuationLivenessHistory(t *testing.T) {
+	clock, entered, running := newCoordinatorClock(), make(chan struct{}), make(chan struct{}, 1)
+	source := true
+	h, _, _, _ := continuationFixtureCut(t, false, true, func(context.Context, WorkTransaction, WorkOwnershipSnapshot) error { return nil }, backendFunc(func(ctx context.Context, _ Request, _ func(Event)) (Response, error) {
+		running <- struct{}{}
+		<-ctx.Done()
+		return Response{}, ctx.Err()
+	}), func(old *Collaboration) {
+		livenessTick(old, clock, 100*time.Millisecond)
+		collabEventually(t, func() bool { old.mu.Lock(); defer old.mu.Unlock(); return old.liveness.rows[0].row.PingsIssued == 1 })
+		livenessTick(old, clock, 50*time.Millisecond)
+		collabDone(t, entered)
+	}, func(o *CollaborationOptions) {
+		o.WorkLiveness = livenessOptions(clock)
+		if source {
+			o.WorkLiveness.Handler = func(ctx context.Context, _ WorkEscalation) error { close(entered); <-ctx.Done(); return ctx.Err() }
+			source = false
+		} else {
+			o.WorkLiveness.Handler = func(context.Context, WorkEscalation) error { return nil }
+		}
+	})
+	_, err := h.ApplyWorkTransaction(context.Background(), dispositionTransaction(t, h, "resolved"))
+	journalError(t, err, nil)
+	_, err = h.ApplyWorkTransaction(context.Background(), continuationTransaction(t, h, "fresh"))
+	journalError(t, err, nil)
+	collabReceive(t, running)
+	h.mu.Lock()
+	old, next := h.liveness.rows[0], h.liveness.rows[len(h.liveness.rows)-1]
+	pings, escalations, _, _ := h.liveness.slotLifetimeLocked(next)
+	valid := next.row.Deadline.Equal(old.row.Deadline) && !next.row.Deadline.IsZero() && pings == old.row.PingsIssued && escalations == old.row.EscalationsIssued
+	h.mu.Unlock()
+	journalFailIf(t, !valid, "original timer deadline/count domain lost")
+	capturedCheckpoint(t, h)
 }
