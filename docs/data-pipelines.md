@@ -388,10 +388,12 @@ err = instance.RecordLifecycle(ctx, data.LifecycleEvent{
 })
 ```
 
-An empty `Grace` disables lifecycle archival. Otherwise `Revision` must be
-nonempty, `MaxEvents` positive, and each configured grace duration nonnegative;
-zero grace is immediate. Unsupported kinds are rejected. A key's event stream
-spans all four kinds and is scoped to its exact namespace, pipeline, and canonical
+Set `policy.Lifecycle = data.LifecycleArchival{}` to disable lifecycle archival.
+An empty `Grace` requires an empty `Revision` and zero `MaxEvents`; retaining
+either field while clearing `Grace` returns `ErrInvalidConfig`. Enabled policies
+require a nonempty `Revision`, positive `MaxEvents`, and nonnegative grace
+durations; zero grace is immediate. Unsupported kinds are rejected. A key's event
+stream spans all four kinds and is scoped to its exact namespace, pipeline, and canonical
 data key. The host assigns a positive `Sequence` in authoritative transition
 order, independent of delivery order and timestamps. An event ID identifies one
 immutable payload. An exact retry, including an equivalent timestamp in another

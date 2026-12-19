@@ -17,8 +17,9 @@ const (
 )
 
 // LifecycleArchival makes unprotected history eligible at OccurredAt+grace.
-// An empty Grace disables archival. Enabled policies require a nonempty Revision
-// and positive MaxEvents: the maximum lifetime event receipts per exact key.
+// The zero value disables archival. An empty Grace requires an empty Revision
+// and zero MaxEvents. Enabled policies require a nonempty Revision and positive
+// MaxEvents: the maximum lifetime event receipts per exact key.
 // Changing Revision requires a new event before the new policy can archive data.
 type LifecycleArchival struct {
 	Revision  string
