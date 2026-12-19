@@ -3,6 +3,7 @@ package agents
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/url"
@@ -194,6 +195,10 @@ func (r *SDKRuntime) openClaudeConnection(ctx context.Context, n *nativeAgent, e
 	go c.readFrames(func() ([]byte, error) {
 		kind, frame, err := ws.ReadMessage()
 		if err != nil {
+			var closed *websocket.CloseError
+			if errors.Is(err, websocket.ErrReadLimit) || (errors.As(err, &closed) && (closed.Code == websocket.CloseProtocolError || closed.Code == websocket.CloseMessageTooBig || closed.Code == websocket.CloseInvalidFramePayloadData)) {
+				return nil, typed(ErrProtocolFailure, "Claude bridge reported an invalid native frame or frame limit failure")
+			}
 			return nil, typed(ErrConversationLost, "Claude bridge disconnected or frame exceeded limit; submitted work is not replayed")
 		}
 		if kind != websocket.TextMessage {

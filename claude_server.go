@@ -2,6 +2,7 @@ package agents
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/subtle"
 	"encoding/json"
@@ -166,7 +167,9 @@ func (s *ClaudeService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_ = ws.SetReadDeadline(time.Now().Add(30 * time.Second))
 	kind, data, err := ws.ReadMessage()
 	var start claudeBridgeStart
-	if err != nil || kind != websocket.TextMessage || json.Unmarshal(data, &start) != nil || start.Protocol != ClaudeBridgeProtocol || start.Config.Provider != Claude {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	if err != nil || kind != websocket.TextMessage || !json.Valid(data) || decoder.Decode(&start) != nil || start.Protocol != ClaudeBridgeProtocol || start.Config.Provider != Claude {
 		return
 	}
 	if start.Billing == "" || start.Billing == UnknownBilling {
@@ -228,17 +231,23 @@ func (s *ClaudeService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				Parent  *string `json:"parent_tool_use_id"`
 			}
 			if json.Unmarshal(frame, &identity) != nil {
+				_ = ws.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseProtocolError, "invalid native frame"), time.Now().Add(time.Second))
 				return
 			}
 			if identity.Type == "system" && identity.Subtype == "init" && identity.Parent == nil {
 				s.mu.Lock()
-				session.conversation = identity.Session
+				if session.conversation == "" {
+					session.conversation = identity.Session
+				}
 				s.mu.Unlock()
 			}
 			_ = ws.SetWriteDeadline(time.Now().Add(30 * time.Second))
 			if ws.WriteMessage(websocket.TextMessage, frame) != nil {
 				return
 			}
+		}
+		if scanner.Err() != nil {
+			_ = ws.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseProtocolError, "native read failed or frame exceeded limit"), time.Now().Add(time.Second))
 		}
 	}()
 	defer process.close()
