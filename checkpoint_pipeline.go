@@ -22,6 +22,11 @@ func (h *Collaboration) checkpointPipelineRef(id string) checkpointReference {
 func (h *Collaboration) checkpointPipelineAssignment(w *collaborationWork, a *assignedAssignment, retired bool) (checkpointStateRecord, error) {
 	row := a.row
 	row.Retired, row.ContinuationBlocked, row.Unowned = retired, a.blocked, a.lease == nil
+	if a.sourceAssignment != nil {
+		v := *a.sourceAssignment
+		v.Retired, v.ContinuationBlocked = retired, a.blocked
+		return checkpointStateRecord{Kind: "assignment", ID: row.AssignmentID + "-" + strconv.FormatUint(row.Epoch, 10), Assignment: &v}, nil
+	}
 	v, err := checkpointProjectAssignment(h.journal.snapshot.Options.Content, w.row.WorkID, row, a.content)
 	return checkpointStateRecord{Kind: "assignment", ID: row.AssignmentID + "-" + strconv.FormatUint(row.Epoch, 10), Assignment: &v}, err
 }
@@ -41,7 +46,7 @@ func (h *Collaboration) checkpointPipelineEpochsLocked(plan *workEffectsPlan) er
 			seen[change.work] = true
 		}
 		for _, a := range []*assignedAssignment{change.old, change.next} {
-			if a == nil {
+			if a == nil || a.row.AssignmentID == "" {
 				continue
 			}
 			project := a

@@ -78,6 +78,8 @@ type WorkTransaction struct {
 	Reconciliations []WorkReconciliation
 	// Dispositions is a host-only historical command; it cannot mix with live effects.
 	Dispositions []CheckpointDisposition
+	// Continuation is host-only fresh input, separate from historical disposition.
+	Continuation *CheckpointContinuation
 }
 type WorkTransactionResult struct {
 	ID          string // SDK-generated receipt identity; Transaction.ID is the caller retry key.
@@ -130,6 +132,7 @@ type WorkOwnershipSnapshot struct {
 // outside-lock request, actual acceptance and physical settlement. TaskID is set
 // only by the existing task.queued owner.
 type WorkExecutionRecord struct {
+	IntentID                                                           string
 	WorkID, AssignmentID, Participant, AgentID, Purpose, State, TaskID string
 	Epoch                                                              uint64
 	Retired, Settled                                                   bool
@@ -172,6 +175,8 @@ type workOwnershipPending struct {
 }
 
 type workEffectsPlan struct {
+	continuation         bool
+	freshInput           *PipelineValue
 	graph                *collaborationDependencyGraph
 	changes              []plannedOwnership
 	reconciliations      []plannedReconciliation
@@ -431,6 +436,14 @@ func (h *Collaboration) ownershipRevisionLocked() CoordinatorRevision {
 	return r
 }
 func copyWorkTransaction(t WorkTransaction) WorkTransaction {
+	if t.Continuation != nil {
+		v := *t.Continuation
+		if v.PipelineInput != nil {
+			p := copyPipelineValue(*v.PipelineInput)
+			v.PipelineInput = &p
+		}
+		t.Continuation = &v
+	}
 	t.Dependencies = append([]WorkDependency(nil), t.Dependencies...)
 	t.Ownership = append([]WorkOwnershipChange(nil), t.Ownership...)
 	t.Reconciliations = append([]WorkReconciliation(nil), t.Reconciliations...)
@@ -485,7 +498,7 @@ func (h *Collaboration) ownershipSnapshotLocked() *WorkOwnershipSnapshot {
 						state = "rejected"
 					}
 				}
-				s.Executions = append(s.Executions, WorkExecutionRecord{WorkID: w.row.WorkID, AssignmentID: a.row.AssignmentID, Participant: a.row.Participant, AgentID: a.row.AgentID, Purpose: r.intent.kind, State: state, TaskID: r.taskID, Epoch: a.row.Epoch, Retired: a.retired, Settled: r.finished})
+				s.Executions = append(s.Executions, WorkExecutionRecord{IntentID: a.freshIntentID, WorkID: w.row.WorkID, AssignmentID: a.row.AssignmentID, Participant: a.row.Participant, AgentID: a.row.AgentID, Purpose: r.intent.kind, State: state, TaskID: r.taskID, Epoch: a.row.Epoch, Retired: a.retired, Settled: r.finished})
 			}
 		}
 	}
@@ -606,7 +619,7 @@ func (h *Collaboration) prepareWorkEffectsLocked(e CoordinatorEffects) (*workEff
 				return nil, ErrWorkOwnership
 			}
 			for _, f := range s.fences {
-				if f.work == w && f.row.AssignmentID == c.AssignmentID && (!f.row.Reconciled || !h.fenceSettledLocked(f)) {
+				if f.work == w && f.row.AssignmentID == c.AssignmentID && !h.fenceAllowsContinuationLocked(f) {
 					return nil, ErrWorkUnresolved
 				}
 			}
@@ -660,7 +673,7 @@ func (h *Collaboration) prepareWorkEffectsLocked(e CoordinatorEffects) (*workEff
 			}
 			// A preceding epoch fence also prevents bypass through another reassignment.
 			for _, f := range s.fences {
-				if f.work == w && f.row.AssignmentID == c.AssignmentID && (!f.row.Reconciled || !h.fenceSettledLocked(f)) {
+				if f.work == w && f.row.AssignmentID == c.AssignmentID && !h.fenceAllowsContinuationLocked(f) {
 					p.next.blocked = true
 				}
 			}
@@ -724,7 +737,7 @@ func (h *Collaboration) finalWorkEffectsLocked(p *workEffectsPlan, members map[s
 				return ErrPipeline
 			}
 		}
-		if c.closed || c.membership != l || members[v.input.Participant] != l.agent || l.context.Err() != nil || !c.collaborationTools.grants["work"] {
+		if c.closed || c.membership != l || members[v.input.Participant] != l.agent || l.context.Err() != nil || v.work.assigned != nil && !c.collaborationTools.grants["work"] {
 			return ErrCollaborationTools
 		}
 		if g, ok := grants[v.input.Participant]; ok && !g["work"] {
@@ -739,6 +752,11 @@ func (h *Collaboration) applyWorkEffectsLocked(p *workEffectsPlan, deferStart ..
 	}
 	s := h.ownership
 	s.revision++
+	if p.continuation && p.changes[0].work.assigned == nil {
+		h.applyCheckpointContinuationLocked(p)
+		h.signal()
+		return
+	}
 	h.applyCheckpointDispositions(p.dispositions)
 	if p.graph != nil {
 		s.graph = *p.graph
@@ -801,6 +819,9 @@ func (h *Collaboration) applyWorkEffectsLocked(p *workEffectsPlan, deferStart ..
 	}
 	for w := range changed {
 		w.assigned.row.Revision++
+	}
+	if p.continuation {
+		h.applyCheckpointContinuationLocked(p)
 	}
 	for _, v := range starts {
 		if len(deferStart) != 0 {
@@ -995,6 +1016,9 @@ func (h *Collaboration) ownershipWorkBusyLocked(w *collaborationWork) bool {
 		return false
 	}
 	for _, p := range h.ownership.pending {
+		if p.transaction.Continuation != nil && p.transaction.Continuation.WorkID == w.row.WorkID {
+			return true
+		}
 		for _, c := range p.transaction.Ownership {
 			if c.WorkID == w.row.WorkID {
 				return true
@@ -1012,7 +1036,7 @@ func (h *Collaboration) ownershipWorkBusyLocked(w *collaborationWork) bool {
 		}
 	}
 	for _, e := range h.ownership.effects {
-		if e.work == w && !e.row.Settled {
+		if e.work == w && e.historical == nil && !e.row.Settled {
 			return true
 		}
 	}
@@ -1044,7 +1068,7 @@ func (h *Collaboration) ApplyWorkTransaction(ctx context.Context, input WorkTran
 	stop := context.AfterFunc(s.context, func() { cancel(context.Canceled) })
 	defer cancel(context.Canceled)
 	defer stop()
-	if !checkpointDispositionsBounded(input.Dispositions, s.options.MaxEffects, s.options.MaxTextBytes) {
+	if !checkpointDispositionsBounded(input.Dispositions, s.options.MaxEffects, s.options.MaxTextBytes) || input.Continuation != nil && (len(input.Continuation.Content) > s.options.MaxTextBytes || input.Continuation.PipelineInput != nil && (len(input.Continuation.PipelineInput.Text) > s.options.MaxTextBytes || len(input.Continuation.PipelineInput.Structured) > s.options.MaxTextBytes)) {
 		return WorkTransactionResult{}, ErrWorkLimit
 	}
 	input = copyWorkTransaction(input)
@@ -1062,7 +1086,7 @@ func (h *Collaboration) ApplyWorkTransaction(ctx context.Context, input WorkTran
 		return WorkTransactionResult{}, ErrWorkOwnership
 	}
 	e := CoordinatorEffects{Dependencies: input.Dependencies, Ownership: input.Ownership, Reconciliations: input.Reconciliations}
-	if !peerName(input.ID) || (!hasWorkEffects(e) && len(input.Dispositions) == 0) || !workEffectsBounded(e, s.options.MaxEffects, s.options.MaxTextBytes) || !checkpointDispositionsBounded(input.Dispositions, s.options.MaxEffects, s.options.MaxTextBytes) {
+	if !peerName(input.ID) || (!hasWorkEffects(e) && len(input.Dispositions) == 0 && input.Continuation == nil) || !workEffectsBounded(e, s.options.MaxEffects, s.options.MaxTextBytes) || !checkpointDispositionsBounded(input.Dispositions, s.options.MaxEffects, s.options.MaxTextBytes) {
 		h.mu.Unlock()
 		return WorkTransactionResult{}, ErrWorkOwnership
 	}
@@ -1116,6 +1140,9 @@ func (h *Collaboration) ApplyWorkTransaction(ctx context.Context, input WorkTran
 	}
 	for _, c := range input.Reconciliations {
 		boundWorkDeadline(h.byID[c.WorkID])
+	}
+	if input.Continuation != nil {
+		boundWorkDeadline(h.byID[input.Continuation.WorkID])
 	}
 	pending := &workOwnershipPending{input, callbackCtx, cancel, deadline}
 	s.pending[input.ID] = pending
@@ -1323,6 +1350,9 @@ func (h *Collaboration) retireAssignmentDeliveriesLocked(w *collaborationWork, a
 		return
 	}
 	for _, r := range h.peers.routes {
+		if r.historical {
+			continue
+		}
 		if r.work != w {
 			continue
 		}

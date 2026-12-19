@@ -33,6 +33,9 @@ func (h *Collaboration) pipelinePromptLocked(w *collaborationWork, a *assignedAs
 		Input                         json.RawMessage
 		Tools                         string
 	}{w.row.WorkID, r.row.StageID, a.row.AssignmentID, w.row.Goal, a.row.Epoch, a.row.Responsibility, a.content, data, "Use work.inspect/progress/change/completion with your exact assignmentId and epoch. Native answers and reports never set host work status."}
+	if w.freshInstructions {
+		notice.Goal, notice.Responsibility = a.content, a.content
+	}
 	encoded, err := json.Marshal(notice)
 	if err != nil || len(encoded) > h.options.Delivery.MaxIntentBytes {
 		return nil

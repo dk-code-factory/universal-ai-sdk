@@ -191,8 +191,8 @@ recorded limits. A source with missing supervisor bounds cannot authorize recove
 of that adapter. Identical concurrent retries share one receipt; changed payloads
 conflict without another authorization call. Failed attempts release their own
 reservations and leave borrowed agents open. The receipt is in memory and does not
-confirm checkpoint durability. Explicit historical dispositions use the host entry documented below; continuation remains tracked
-in issue #121; the complete recovery feature remains tracked in #44.
+confirm checkpoint durability. Explicit historical dispositions and fresh
+continuation use the host entries below; complete recovery remains tracked in #44.
 
 ## Integrated acceptance evidence
 
@@ -231,4 +231,38 @@ in-memory effects. Only a separate explicit checkpoint/store operation establish
 durability. Recapture and another recovery retain observations with their original
 provenance; a new incarnation requires new exact targets. Captures containing the extended recovery origin or
 these observations require `historical_dispositions_v1`; older readers reject it.
-Native resume remains unsupported, and fresh continuation remains tracked in #121.
+Native conversation resume remains unsupported.
+
+## Intentional fresh continuation
+
+After exact host dispositions, pass a separate `WorkTransaction.Continuation` to
+`ApplyWorkTransaction`. Supply the current `Recovery.Incarnation`, original
+`WorkID`, exact current slot's `AssignmentID`, `Epoch`, `Revision`, and participant,
+plus bounded new `Content`. Copy the complete current `WorkOwnership.Revision`
+into the transaction. Its new ID identifies the fresh native intent; do not reuse
+a prior native intent ID or the reserved `ping-` prefix. Legacy work without an
+original slot uses an empty assignment ID and epoch zero.
+
+Every independent historical fence must have a `not_started`, `settled`, or
+`failed` disposition. `keep_unresolved` and `abandon` prevent continuation.
+Terminal work cannot reopen. The existing host ownership validator and final C3
+read set authorize a new generation on the current lease. Old prompts, routes,
+callbacks, grants and native conversations never become execution inputs.
+Historical reports, omitted content, physical facts and money retain their
+original identities. Provide any desired summary explicitly as new content.
+
+For multiple assignments, supply one intent per imported slot. The ordinary
+oldest-eligible delivery scheduler waits for all slots and dependencies before
+starting work. Pipelines additionally require a newly supplied `PipelineInput`
+for each intent, validated by the installed graph; all intents in that work must
+agree on the new typed root. New stage generations use the existing graph,
+policies and remaining attempt/history bounds.
+
+The transaction receipt confirms logical admission, not native task acceptance.
+Exact retries return the original receipt without another validator or task.
+Normal controller/provider and spending admission still apply, producing one
+ordinary ledger row per accepted task, including accepted financial denials;
+preaccept rejections produce none. Original count reservations, repair/ping
+history and absolute deadlines do not reset. Rebound agents use their actual
+Orchestrator's financial domain; source accounting stays descriptive and unknown
+amounts remain unknown. Disposition or policy waits acquire no native permit.

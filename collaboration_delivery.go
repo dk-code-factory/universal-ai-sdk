@@ -251,7 +251,12 @@ func (h *Collaboration) activateDeliveryLocked(w *collaborationWork, token bool)
 			h.startAssignmentLocked(w, a)
 		}
 	} else {
-		w.initial = h.enqueueNativeIntentLocked(w.context, collaborationNativeIntent{kind: "work", assignment: w.legacyOwner, lease: w.lease, correlation: w.row.Correlation, prompt: w.row.Goal, event: h.emit}, 0)
+		prompt := w.row.Goal
+		if a := w.legacyOwner; a != nil && a.freshIntentID != "" {
+			prompt = a.content
+			w.delivery.Announcements = []WorkAnnouncement{{Correlation: w.row.Correlation, AgentID: w.row.AgentID, Content: prompt, State: "pending"}}
+		}
+		w.initial = h.enqueueNativeIntentLocked(w.context, collaborationNativeIntent{kind: "work", assignment: w.legacyOwner, lease: w.lease, correlation: w.row.Correlation, prompt: prompt, event: h.emit}, 0)
 		go h.execute(w.context, w, w.lease)
 	}
 }

@@ -142,6 +142,9 @@ type AssignedWorkOutcome struct{ Work AssignedWorkSnapshot }
 
 type assignmentContextKey struct{}
 type assignedAssignment struct {
+	historical         bool
+	sourceAssignment   *checkpointAssignmentRecord
+	freshIntentID      string
 	checkpointNative   *checkpointNativeObserver
 	checkpointClaim    *collaborationAttemptClaim
 	checkpointPrompt   string
@@ -273,7 +276,7 @@ func (h *Collaboration) assignedSnapshotLocked(w *collaborationWork) AssignedWor
 	s.Assignments = nil
 	for _, a := range w.assigned.assignments {
 		row := a.row
-		if !w.historical {
+		if !a.historical {
 			row.Unowned = a.lease == nil
 		}
 		row.ContinuationBlocked = a.blocked
@@ -281,7 +284,7 @@ func (h *Collaboration) assignedSnapshotLocked(w *collaborationWork) AssignedWor
 	}
 	for _, a := range w.assigned.retired {
 		row := a.row
-		if !w.historical {
+		if !a.historical {
 			row.Unowned = a.lease == nil
 		}
 		row.Retired = true
@@ -622,6 +625,10 @@ func (h *Collaboration) assignmentIntent(w *collaborationWork, a *assignedAssign
 		notice.Assignments = append(notice.Assignments, v.row.WorkAssignment)
 	}
 	notice.Continuation = a.content
+	if w.freshInstructions {
+		notice.Goal, notice.Assignment.Responsibility = a.content, a.content
+		notice.Assignments = nil
+	}
 	encoded, _ := json.Marshal(notice)
 	correlation := Correlation{CollaborationID: h.id, WorkID: r.row.WorkID, Participant: a.row.Participant}
 	return collaborationNativeIntent{kind: "assignment", assignment: a, lease: a.lease, correlation: correlation, prompt: string(encoded), event: h.emit}
@@ -1062,9 +1069,20 @@ func (h *Collaboration) InterruptAssignmentEpoch(ctx context.Context, workID, as
 
 func (h *Collaboration) coordinatorWorkProjectionLocked(w *collaborationWork, source PeerProposal) CollaborationWork {
 	if w.assigned == nil {
-		return w.row
+		row := w.row
+		if w.freshInstructions {
+			row.Goal = w.legacyOwner.content
+		}
+		return row
 	}
 	row := CollaborationWork{Correlation: source.Correlation, AgentID: source.AgentID, Goal: w.assigned.row.Goal, State: string(w.assigned.row.Status)}
+	if w.freshInstructions {
+		for _, a := range w.assigned.assignments {
+			if a.row.AssignmentID == source.AssignmentID {
+				row.Goal = a.content
+			}
+		}
+	}
 	for _, a := range w.assigned.assignments {
 		row.Assignments = append(row.Assignments, a.row)
 	}

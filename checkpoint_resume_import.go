@@ -238,7 +238,18 @@ func checkpointRecoveryDraft(h *Collaboration, av checkpointAuthorityEvidence, h
 		}
 		s.work = append(s.work, w)
 		s.byID[v.WorkID] = w
-		s.checkpointOwners.works[w] = checkpointStateOwner{row: r}
+		owner := checkpointStateOwner{row: r}
+		for _, record := range av.Source.Journal.Records {
+			if record.Kind != "work" {
+				continue
+			}
+			for _, change := range record.Changes {
+				if change.After.Work != nil && change.After.Work.WorkID == v.WorkID {
+					owner.reservation = record.ReservationID
+				}
+			}
+		}
+		s.checkpointOwners.works[w] = owner
 	}
 	for _, r := range av.Source.Records {
 		if v := r.Assignment; v != nil {
@@ -246,7 +257,7 @@ func checkpointRecoveryDraft(h *Collaboration, av checkpointAuthorityEvidence, h
 			if w == nil {
 				return nil, checkpointFailure(errCheckpointInvalid, "recovery_work", nil)
 			}
-			a := &assignedAssignment{workID: v.WorkID, retired: v.Retired, blocked: true, ready: make(chan struct{}), row: WorkAssignmentSnapshot{WorkAssignment: WorkAssignment{Participant: v.Participant, Responsibility: checkpointRecoveryText(v.Responsibility), Candidates: slices.Clone(v.Candidates)}, AssignmentID: v.AssignmentID, AgentID: v.AgentID, TaskID: v.TaskID, Epoch: v.Epoch, PipelineStageID: v.PipelineStageID, Unowned: v.Unowned, ContinuationBlocked: true, Retired: v.Retired}, content: checkpointRecoveryText(v.Content)}
+			a := &assignedAssignment{historical: true, sourceAssignment: v, workID: v.WorkID, retired: v.Retired, blocked: true, ready: make(chan struct{}), row: WorkAssignmentSnapshot{WorkAssignment: WorkAssignment{Participant: v.Participant, Responsibility: checkpointRecoveryText(v.Responsibility), Candidates: slices.Clone(v.Candidates)}, AssignmentID: v.AssignmentID, AgentID: v.AgentID, TaskID: v.TaskID, Epoch: v.Epoch, PipelineStageID: v.PipelineStageID, Unowned: v.Unowned, ContinuationBlocked: true, Retired: v.Retired}, content: checkpointRecoveryText(v.Content)}
 			close(a.ready)
 			if w.assigned != nil {
 				if v.Retired {

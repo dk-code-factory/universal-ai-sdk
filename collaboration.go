@@ -161,10 +161,11 @@ type collaborationLease struct {
 	revision uint64
 }
 type collaborationWork struct {
-	historical     bool // Imported history has no live execution/publication obligation.
-	legacyOwner    *assignedAssignment
-	legacyRetired  []*assignedAssignment
-	legacyRevision uint64
+	freshInstructions bool // A host supplied new execution content after recovery.
+	historical        bool // Imported history has no live execution/publication obligation.
+	legacyOwner       *assignedAssignment
+	legacyRetired     []*assignedAssignment
+	legacyRevision    uint64
 
 	pipeline *pipelineRoot
 
