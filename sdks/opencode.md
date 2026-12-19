@@ -107,6 +107,10 @@ requests are denied and permanent grants are never sent. Native rules/plugins
 can still allow an operation without a callback. Callbacks run independently of
 event intake and are canceled on native resolution or host-message completion.
 User code must honor cancellation. A reply already in flight cannot be retracted.
+Owned native descendants receive the same callbacks during an active host turn;
+their answer text stays excluded. With no active host turn, owned permission asks
+are rejected and session forms canceled without invoking host callbacks. Foreign
+sessions never receive this controller's replies.
 
 Go MCP `request_input` and `request_questions` keep their shared validation.
 Native session forms map required string choices/free text and multiselect
@@ -117,6 +121,10 @@ custom-multiselect forms are canceled explicitly; invalid answers and callback
 failures also cancel rather than sending a weakened answer. Global/location-only
 elicitation is not attributed to a session and is ignored. Native forms have no
 shared sensitive-field marker; configure callbacks for the content you accept.
+
+The native event feed is server-wide. Sessions remain distinct, but unrelated
+traffic also consumes each connection's finite event backlog. Overflow fails
+the controller explicitly; it never reconnects or replays a prompt.
 
 Native prompt text combines text blocks and text resources in order; images and
 binary resources become supplied-content data URLs in `files[].uri`. Text must
@@ -152,11 +160,14 @@ adjustments and does not prove complete billable coverage. `EstimatedUSD` and
 `ChargedUSD` stay unknown; known parent valuations can appear in
 `KnownEstimatedUSD`. Native USD can be provider-reported or catalog-priced.
 Native session cost excludes descendants: the adapter composes a bounded,
-paginated descendant tree once per session, then uses private cumulative
+paginated descendant tree at settlement, visiting each session once per snapshot,
+then uses private cumulative
 baselines for task deltas. Missing/invalid/decreasing snapshots leave unknown
 deltas; missing snapshots break the next baseline. Partial answers/cost snapshots
 survive failure. Partial cost stays unknown when descendant coverage is
 incomplete. Child cost is never added twice.
+Preflight checks only for the first child; once child coverage is known, it does
+not scan the retained tree again before prompt submission.
 
 Native API access does not establish schema constraints or API/subscription
 billing enforcement. This pinned prompt/session contract has no reviewed
@@ -177,6 +188,8 @@ native-child observation remain unsupported even though native routes exist.
 | Uncertain submission/disconnect, partial data and no replay | `TestOpenCodeNativeUncertaintyNeverReplays`, `TestOpenCodeFailurePreservesPartialAndPoisonsConversation` |
 | Cumulative child-safe cost, pagination/gaps/decreases and unknown coverage | `TestOpenCodeNativeCostTree`, `TestOpenCodeNativeCostResetAndChildCoverage`, `TestOpenCodeCostGapAndNegotiation` |
 | Unsupported schema/billing and independent capabilities | `TestOpenCodeRejectsUnsupportedBeforeSetup`, static reviewed capabilities plus pinned operation/schema evidence above |
+| Native instructions event shape, provider authentication and child interactions | Instruction events in all native fixture runs; `TestOpenCodeFailurePreservesPartialAndPoisonsConversation`, `TestOpenCodeOwnedChildInteractions`, `TestOpenCodeIdleChildInteractionsDefaultDeny` |
+| Failed-connection request exclusion, bounded coverage probes and final sockets | `TestOpenCodeRequestsRejectClosedConnection`, `TestOpenCodeChildCoverageDoesNotRescanKnownTree`, `TestOpenCodeBorrowedCleanupClosesFinalHTTPConnection`, `TestOpenCodeFixtureConcurrentTerminal` |
 
 Fixtures use HTTP/SSE subprocesses and caller-managed test servers without model
 requests. Race-instrumented subprocess tests use the CI setting

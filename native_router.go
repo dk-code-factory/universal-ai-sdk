@@ -242,7 +242,11 @@ func (r *nativeRouter) route(f wireFrame) {
 			close(s.settled)
 		}
 	}
+	idleInteraction := r.n.config.Provider == OpenCode && r.active == nil && (f.Method == "permission.asked" || f.Method == "form.created")
 	r.mu.Unlock()
+	if idleInteraction {
+		r.n.rejectIdleOpenCodeInteraction(f)
+	}
 	if historyDirty {
 		r.n.nativeHistoryDirty()
 	}

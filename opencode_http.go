@@ -37,6 +37,8 @@ type openCodeHTTP struct {
 	cwd, session, mcp string
 	hasChildren       bool
 	borrowed          bool
+	idleInteractions  chan struct{}
+	idleWorkers       sync.WaitGroup
 }
 
 func validateOpenCodeServer(config OpenCodeServer) error {
@@ -92,15 +94,18 @@ func (h *openCodeHTTP) do(ctx context.Context, method, path string, payload any)
 	return res, nil
 }
 func (h *openCodeHTTP) request(ctx context.Context, method, path string, payload, result any) error {
-	// Active requests share the connection lifetime. Cleanup may deliberately
-	// issue ownership-only DELETEs after the event stream has been closed.
+	if h.conn.ctx.Err() != nil {
+		return h.conn.failure()
+	}
 	requestCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	if h.conn.ctx.Err() == nil {
-		stop := context.AfterFunc(h.conn.ctx, cancel)
-		defer stop()
-	}
-	ctx = requestCtx
+	stop := context.AfterFunc(h.conn.ctx, cancel)
+	defer stop()
+	return h.requestDetached(requestCtx, method, path, payload, result)
+}
+
+// Only bounded ownership cleanup may issue requests after connection loss.
+func (h *openCodeHTTP) requestDetached(ctx context.Context, method, path string, payload, result any) error {
 	res, err := h.do(ctx, method, path, payload)
 	if err != nil {
 		return err
@@ -120,7 +125,8 @@ func (r *SDKRuntime) openOpenCodeConnection(ctx context.Context, executable stri
 	c := newConnection(false, r.MaxEventBytes, nil)
 	stopStartup := context.AfterFunc(ctx, c.cancel)
 	defer stopStartup()
-	h := &openCodeHTTP{borrowed: r.OpenCodeServer.Endpoint != "", base: strings.TrimRight(r.OpenCodeServer.Endpoint, "/"), password: r.OpenCodeServer.Password, conn: c, client: &http.Client{Transport: &http.Transport{Proxy: nil}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	h := &openCodeHTTP{borrowed: r.OpenCodeServer.Endpoint != "", base: strings.TrimRight(r.OpenCodeServer.Endpoint, "/"), password: r.OpenCodeServer.Password, conn: c, client: &http.Client{Transport: &http.Transport{Proxy: nil, IdleConnTimeout: 30 * time.Second}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	h.idleInteractions = make(chan struct{}, 64)
 	defer func() {
 		if err != nil {
 			if c.cmd != nil && c.cmd.Process == nil {
@@ -144,12 +150,13 @@ func (r *SDKRuntime) openOpenCodeConnection(ctx context.Context, executable stri
 		}
 		session := h.session
 		h.mu.Unlock()
+		h.idleWorkers.Wait()
 		if h.borrowed && session != "" {
 			// Closing an SSE socket does not stop a caller-managed execution.
 			// Attempt interruption of only this controller's owned session;
 			// failure keeps the conversation uncertain and is never replayed.
 			stopCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-			_ = h.request(stopCtx, "POST", "/api/session/"+url.PathEscape(session)+"/interrupt", nil, nil)
+			_ = h.requestDetached(stopCtx, "POST", "/api/session/"+url.PathEscape(session)+"/interrupt", nil, nil)
 			cancel()
 		}
 		h.client.CloseIdleConnections()
@@ -340,13 +347,14 @@ func (n *nativeAgent) initOpenCode(ctx context.Context) error {
 	h.mu.Unlock()
 	prior := n.cleanup
 	n.cleanup = func() {
+		defer h.client.CloseIdleConnections()
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		// Only resources created by this controller are removed. The server is closed
 		// separately by connection ownership, never by an API shutdown request.
-		_ = h.request(cleanupCtx, "DELETE", "/api/session/"+url.PathEscape(h.session), nil, nil)
+		_ = h.requestDetached(cleanupCtx, "DELETE", "/api/session/"+url.PathEscape(h.session), nil, nil)
 		if h.mcp != "" {
-			_ = h.request(cleanupCtx, "DELETE", "/api/experimental/mcp/"+h.mcp+"?location[directory]="+url.QueryEscape(h.cwd), nil, nil)
+			_ = h.requestDetached(cleanupCtx, "DELETE", "/api/experimental/mcp/"+h.mcp+"?location[directory]="+url.QueryEscape(h.cwd), nil, nil)
 		}
 		if prior != nil {
 			prior()
@@ -470,6 +478,23 @@ func openCodePrompt(input []map[string]any) map[string]any {
 		result["files"] = files
 	}
 	return result
+}
+
+func (h *openCodeHTTP) refreshChildCoverage(ctx context.Context) error {
+	if h.hasChildren {
+		return nil
+	}
+	var page struct {
+		Data   []json.RawMessage     `json:"data"`
+		Cursor struct{ Next string } `json:"cursor"`
+	}
+	if err := h.request(ctx, "GET", "/api/session?parentID="+url.QueryEscape(h.session)+"&limit=1", nil, &page); err != nil {
+		return err
+	}
+	// A continuation without rows is incomplete coverage too. Either shape
+	// conservatively forbids a parent-only partial cost snapshot.
+	h.hasChildren = len(page.Data) != 0 || page.Cursor.Next != ""
+	return nil
 }
 
 // nativeCost reproduces the pinned client's recursive cost composition. Native

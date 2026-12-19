@@ -62,6 +62,8 @@ type openCodeFixtureSession struct {
 	done            chan struct{}
 	prompt          string
 	promptID        string
+	parentID        string
+	finishing       bool
 	endpoint, token string
 }
 
@@ -138,7 +140,15 @@ func (f *openCodeFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeOpenCodeFixtureSession(id, 0)
 		reply(map[string]any{"data": map[string]any{"id": id, "cost": 0}})
 	case path == "/api/session" && r.Method == "GET":
-		reply(map[string]any{"data": []any{}, "cursor": map[string]any{}})
+		f.mu.Lock()
+		children := []any{}
+		for _, s := range f.sessions {
+			if s.parentID != "" && s.parentID == r.URL.Query().Get("parentID") {
+				children = append(children, map[string]any{"id": s.id, "cost": s.cost})
+			}
+		}
+		f.mu.Unlock()
+		reply(map[string]any{"data": children, "cursor": map[string]any{}})
 	case path == "/api/agent":
 		reply(map[string]any{"data": []any{map[string]any{"id": "build"}}})
 	case path == "/api/model":
@@ -203,7 +213,7 @@ func (f *openCodeFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				w.WriteHeader(204)
 				return
 			}
-			reply(map[string]any{"data": map[string]any{"id": id, "cost": s.cost}})
+			reply(map[string]any{"data": map[string]any{"id": id, "cost": s.cost, "parentID": s.parentID}})
 		case "prompt":
 			var body map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&body)
@@ -215,14 +225,11 @@ func (f *openCodeFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			prompt, _ := body["text"].(string)
 			promptID, _ := body["id"].(string)
-			if prompt == "auth-error" {
-				w.WriteHeader(401)
-				return
-			}
 			f.mu.Lock()
 			s.turns++
 			turn := s.turns
 			s.done = make(chan struct{})
+			s.finishing = false
 			s.prompt = prompt
 			s.promptID = promptID
 			f.mu.Unlock()
@@ -283,6 +290,9 @@ func (f *openCodeFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 func (f *openCodeFixture) finish(s *openCodeFixtureSession, kind string) {
+	f.finishData(s, kind, map[string]any{})
+}
+func (f *openCodeFixture) finishData(s *openCodeFixtureSession, kind string, data map[string]any) {
 	f.mu.Lock()
 	select {
 	case <-s.done:
@@ -290,8 +300,13 @@ func (f *openCodeFixture) finish(s *openCodeFixtureSession, kind string) {
 		return
 	default:
 	}
+	if s.finishing {
+		f.mu.Unlock()
+		return
+	}
+	s.finishing = true
 	f.mu.Unlock()
-	f.event(kind, s.id, map[string]any{})
+	f.event(kind, s.id, data)
 	f.mu.Lock()
 	close(s.done)
 	f.mu.Unlock()
@@ -300,28 +315,40 @@ func (f *openCodeFixture) run(_ context.Context, s *openCodeFixtureSession, prom
 	id := s.id
 	f.event("session.execution.started", id, map[string]any{})
 	f.event("session.inbox.delivered", id, map[string]any{"inboxID": promptID})
+	f.event("session.instructions.updated", id, map[string]any{"delta": map[string]any{}})
+	f.event("session.instructions.updated", "ses_foreign", map[string]any{"delta": map[string]any{"entry": map[string]any{"value": "private instructions"}}})
 	if prompt == "auth-error" {
-		f.finish(s, "session.execution.failed")
+		f.finishData(s, "session.execution.failed", map[string]any{"error": map[string]any{"type": "provider.auth", "message": "secret-provider-error"}})
 		return
 	}
 	f.mu.Lock()
 	endpoint, token := s.endpoint, s.token
 	f.mu.Unlock()
 	text := openCodeFixturePrompt(prompt, endpoint, token, id)
-	if prompt == "approval" {
+	interactionSession := id
+	if prompt == "child-approval" || prompt == "child-question" {
+		interactionSession = "ses_" + newID()
+		child := &openCodeFixtureSession{id: interactionSession, parentID: id, cost: USD(0), done: make(chan struct{})}
+		close(child.done)
+		f.mu.Lock()
+		f.sessions[interactionSession] = child
+		f.mu.Unlock()
+		// Deliberately omit session.created: descendants can predate the turn.
+	}
+	if prompt == "approval" || prompt == "child-approval" {
 		ch := make(chan string, 1)
 		f.mu.Lock()
-		f.permissions[id] = ch
+		f.permissions[interactionSession] = ch
 		f.mu.Unlock()
-		f.event("permission.asked", id, map[string]any{"id": "per_fixture", "action": "read", "resources": []string{"fixture"}})
+		f.event("permission.asked", interactionSession, map[string]any{"id": "per_fixture", "action": "read", "resources": []string{"fixture"}})
 		text = <-ch
 	}
-	if prompt == "native-question" {
+	if prompt == "native-question" || prompt == "child-question" {
 		ch := make(chan string, 1)
 		f.mu.Lock()
-		f.permissions[id] = ch
+		f.permissions[interactionSession] = ch
 		f.mu.Unlock()
-		f.event("form.created", id, map[string]any{"form": map[string]any{"id": "frm_native", "sessionID": id, "title": "Language?", "fields": []any{map[string]any{"key": "language", "type": "string", "title": "Language?", "required": true}}}})
+		f.event("form.created", interactionSession, map[string]any{"form": map[string]any{"id": "frm_native", "sessionID": interactionSession, "title": "Language?", "fields": []any{map[string]any{"key": "language", "type": "string", "title": "Language?", "required": true}}}})
 		text = <-ch
 	}
 	f.event("session.text.delta", "ses_child", map[string]any{"assistantMessageID": "msg_child", "ordinal": 0, "delta": "secret-child"})

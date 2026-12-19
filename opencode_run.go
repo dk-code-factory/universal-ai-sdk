@@ -22,6 +22,15 @@ type openCodeEventData struct {
 	Delta, Text        string
 	Cost               *float64
 	Tokens             *openCodeTokens
+	Error              struct{ Type string } `json:"error"`
+}
+
+func openCodeConsumedEvent(kind string) bool {
+	switch kind {
+	case "session.created", "session.inbox.delivered", "session.execution.started", "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted", "session.text.delta", "session.text.ended", "session.step.ended", "session.step.failed", "session.usage.updated", "session.tool.input.started", "session.tool.called", "session.tool.progress", "session.tool.success", "session.tool.failed", "permission.asked", "permission.replied", "form.created", "form.replied", "form.cancelled":
+		return true
+	}
+	return false
 }
 
 func (n *nativeAgent) runOpenCode(ctx context.Context, input []map[string]any, emit func(Event), scope *nativeTurnScope) (response Response, err error) {
@@ -56,9 +65,9 @@ func (n *nativeAgent) runOpenCode(ctx context.Context, input []map[string]any, e
 	for count := len(scope.events); count > 0; count-- {
 		<-scope.events
 	}
-	// Native children may change between host messages. Refresh only coverage
-	// before submission; keep the previous charged baseline for the task delta.
-	if _, err = h.nativeCost(ctx); err != nil {
+	// Child coverage is monotonic. Discover only whether a first child exists;
+	// full recursive cost composition is needed only at settlement.
+	if err = h.refreshChildCoverage(ctx); err != nil {
 		return response, err
 	}
 	descendants = h.hasChildren
@@ -116,6 +125,7 @@ func (n *nativeAgent) runOpenCode(ctx context.Context, input []map[string]any, e
 	}
 	accepted, delivered, started := false, false, false
 	terminal := ""
+	terminalError := ""
 	finish := func() error {
 		if !accepted || !delivered || !started || terminal == "" {
 			return nil
@@ -145,7 +155,10 @@ func (n *nativeAgent) runOpenCode(ctx context.Context, input []map[string]any, e
 				n.terminalInterrupt(scope, InterruptInterrupted)
 				return response, errSettledInterrupt
 			case "session.execution.failed":
-				return response, typed(ErrProtocolFailure, "OpenCode execution failed")
+				if terminalError == "provider.auth" {
+					return response, typed(ErrAuthenticationRequired, "OpenCode provider authentication required")
+				}
+				return response, typed(ErrNativeFailure, "OpenCode execution failed")
 			default:
 				n.terminalInterrupt(scope, InterruptCompleted)
 			}
@@ -165,6 +178,9 @@ func (n *nativeAgent) runOpenCode(ctx context.Context, input []map[string]any, e
 			if !ok {
 				return response, n.conn.failure()
 			}
+			if !openCodeConsumedEvent(frame.Method) {
+				continue
+			}
 			var e openCodeEventData
 			if json.Unmarshal(frame.Params, &e) != nil {
 				return response, typed(ErrProtocolFailure, "malformed OpenCode event")
@@ -176,8 +192,12 @@ func (n *nativeAgent) runOpenCode(ctx context.Context, input []map[string]any, e
 				if json.Unmarshal(frame.Params, &data) != nil {
 					return response, typed(ErrProtocolFailure, "malformed OpenCode form")
 				}
-				if data.Form.SessionID != n.conversation {
+				if !parents[data.Form.SessionID] && !h.ownsSession(ctx, data.Form.SessionID) {
 					continue
+				}
+				if data.Form.SessionID != n.conversation {
+					descendants, h.hasChildren = true, true
+					parents[data.Form.SessionID] = true
 				}
 				form := data.Form
 				if err = callback(form.ID, func(parent context.Context) error { return n.answerOpenCodeForm(parent, form) }); err != nil {
@@ -191,10 +211,15 @@ func (n *nativeAgent) runOpenCode(ctx context.Context, input []map[string]any, e
 					parents[e.SessionID] = true
 					costs[e.SessionID] = USD(0)
 				}
+				interaction := frame.Method == "permission.asked" || frame.Method == "permission.replied" || frame.Method == "form.replied" || frame.Method == "form.cancelled"
+				if interaction && !parents[e.SessionID] && h.ownsSession(ctx, e.SessionID) {
+					parents[e.SessionID] = true
+					descendants, h.hasChildren = true, true
+				}
 				if !parents[e.SessionID] {
 					continue
 				}
-				if frame.Method != "session.usage.updated" {
+				if frame.Method != "session.usage.updated" && !interaction {
 					continue
 				}
 			}
@@ -207,6 +232,7 @@ func (n *nativeAgent) runOpenCode(ctx context.Context, input []map[string]any, e
 				started = true
 			case "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted":
 				terminal = frame.Method
+				terminalError = e.Error.Type
 			case "session.text.delta", "session.text.ended":
 				if err = text.consume(frame.Method, e); err != nil {
 					return response, err
@@ -254,9 +280,10 @@ func (n *nativeAgent) runOpenCode(ctx context.Context, input []map[string]any, e
 						decision = "once"
 					}
 					if parent.Err() != nil {
+						n.rejectIdleOpenCodeInteraction(frame)
 						return parent.Err()
 					}
-					return h.request(parent, "POST", "/api/session/"+url.PathEscape(n.conversation)+"/permission/"+url.PathEscape(e.ID)+"/reply", map[string]string{"decision": decision}, nil)
+					return h.request(parent, "POST", "/api/session/"+url.PathEscape(e.SessionID)+"/permission/"+url.PathEscape(e.ID)+"/reply", map[string]string{"decision": decision}, nil)
 				}); err != nil {
 					return response, err
 				}

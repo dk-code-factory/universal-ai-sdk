@@ -5,7 +5,63 @@ import (
 	"encoding/json"
 	"net/url"
 	"strings"
+	"time"
 )
+
+// Native background children can ask after the host turn has settled. With no
+// active host request there is no callback authority: reject/cancel owned asks.
+func (n *nativeAgent) rejectIdleOpenCodeInteraction(frame wireFrame) {
+	h := n.openCode
+	h.mu.Lock()
+	if h.conn.ctx.Err() != nil {
+		h.mu.Unlock()
+		return
+	}
+	select {
+	case h.idleInteractions <- struct{}{}:
+		h.idleWorkers.Add(1)
+		h.mu.Unlock()
+	default:
+		h.mu.Unlock()
+		n.conn.fail(typed(ErrBackpressure, "OpenCode idle interaction capacity exceeded"))
+		return
+	}
+	go func() {
+		defer h.idleWorkers.Done()
+		defer func() { <-h.idleInteractions }()
+		ctx, cancel := context.WithTimeout(h.conn.ctx, 3*time.Second)
+		defer cancel()
+		var data struct {
+			ID, SessionID string
+			Form          openCodeForm
+		}
+		if json.Unmarshal(frame.Params, &data) != nil {
+			n.conn.fail(typed(ErrProtocolFailure, "malformed OpenCode interaction"))
+			return
+		}
+		id, session := data.ID, data.SessionID
+		if frame.Method == "form.created" {
+			id, session = data.Form.ID, data.Form.SessionID
+		}
+		if !h.ownsSession(ctx, session) {
+			return
+		}
+		if !privateNativeKey(id) {
+			n.conn.fail(typed(ErrProtocolFailure, "invalid OpenCode interaction identity"))
+			return
+		}
+		path := "/api/session/" + url.PathEscape(session)
+		var err error
+		if frame.Method == "form.created" {
+			err = h.request(ctx, "DELETE", path+"/form/"+url.PathEscape(id), nil, nil)
+		} else {
+			err = h.request(ctx, "POST", path+"/permission/"+url.PathEscape(id)+"/reply", map[string]string{"decision": "reject"}, nil)
+		}
+		if err != nil && h.conn.ctx.Err() == nil {
+			n.conn.fail(err)
+		}
+	}()
+}
 
 type openCodeForm struct {
 	ID        string `json:"id"`
@@ -24,10 +80,15 @@ type openCodeForm struct {
 }
 
 func (n *nativeAgent) answerOpenCodeForm(ctx context.Context, form openCodeForm) error {
-	path := "/api/session/" + url.PathEscape(n.conversation) + "/form/" + url.PathEscape(form.ID)
+	path := "/api/session/" + url.PathEscape(form.SessionID) + "/form/" + url.PathEscape(form.ID)
 	cancel := func() error {
 		if ctx.Err() != nil {
-			return ctx.Err()
+			if n.conn.ctx.Err() != nil {
+				return ctx.Err()
+			}
+			cleanupCtx, stop := context.WithTimeout(n.conn.ctx, 3*time.Second)
+			defer stop()
+			return n.openCode.request(cleanupCtx, "DELETE", path, nil, nil)
 		}
 		return n.openCode.request(ctx, "DELETE", path, nil, nil)
 	}

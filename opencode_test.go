@@ -2,6 +2,7 @@ package agents
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -55,7 +56,7 @@ func TestOpenCodeContentAdmissionAndSnapshots(t *testing.T) {
 		Text  string
 		Files []struct{ URI string }
 	}
-	if len(captures) != 1 || json.Unmarshal(captures[0].Blocks, &wire) != nil || wire.Text != "content-fixturesnapshot text" || len(wire.Files) != 2 || !strings.HasPrefix(wire.Files[0].URI, "data:image/png;base64,") || wire.Files[1].URI != "data:application/pdf;base64,JVBERi1B" {
+	if len(captures) != 1 || json.Unmarshal(captures[0].Blocks, &wire) != nil || wire.Text != "content-fixturesnapshot text" || len(wire.Files) != 2 || wire.Files[0].URI != "data:image/png;base64,"+base64.StdEncoding.EncodeToString(image.Image.Data) || wire.Files[1].URI != "data:application/pdf;base64,JVBERi1B" {
 		t.Fatal("accepted native HTTP snapshots changed", captures)
 	}
 }
@@ -348,6 +349,9 @@ func TestOpenCodeFailurePreservesPartialAndPoisonsConversation(t *testing.T) {
 			}
 			if prompt == "fail-after-usage" && (!strings.Contains(response.Text, prompt) || response.Accounting.ReportedUSD == nil) {
 				t.Fatal("available partial result lost", response)
+			}
+			if prompt == "fail-after-usage" && !errors.Is(err, ErrNativeFailure) {
+				t.Fatal("valid native failure misclassified", err)
 			}
 			if _, err := r.Run(ctx, request, nil); !errors.Is(err, ErrConversationLost) {
 				t.Fatal("uncertain work replayed", err)
