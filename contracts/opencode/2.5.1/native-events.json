@@ -1,0 +1,8 @@
+[
+ {"id":"evt_start","created":1,"type":"session.execution.started","durable":{"aggregateID":"ses_main","seq":1,"version":1},"data":{"sessionID":"ses_main"}},
+ {"id":"evt_delivery","created":2,"type":"session.inbox.delivered","durable":{"aggregateID":"ses_main","seq":2,"version":1},"data":{"sessionID":"ses_main","inboxID":"msg_prompt"}},
+ {"id":"evt_delta","created":3,"type":"session.text.delta","data":{"sessionID":"ses_main","assistantMessageID":"msg_answer","ordinal":0,"delta":"Main answer"}},
+ {"id":"evt_text","created":4,"type":"session.text.ended","durable":{"aggregateID":"ses_main","seq":3,"version":1},"data":{"sessionID":"ses_main","assistantMessageID":"msg_answer","ordinal":0,"text":"Main answer"}},
+ {"id":"evt_permission","created":5,"type":"permission.asked","data":{"id":"per_read","sessionID":"ses_main","action":"read","resources":["/project/file"]}},
+ {"id":"evt_done","created":6,"type":"session.execution.succeeded","durable":{"aggregateID":"ses_main","seq":4,"version":1},"data":{"sessionID":"ses_main"}}
+]

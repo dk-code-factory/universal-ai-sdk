@@ -4,25 +4,36 @@
   "source": "https://github.com/anomalyco/opencode/tree/v2.5.1",
   "release": "https://github.com/anomalyco/opencode/releases/tag/v2.5.1",
   "contracts": {
-    "transport": "packages/cli/src/acp/service.ts; ACP 1 NDJSON over stdio with private native server",
-    "selection": "packages/cli/src/acp/config-option.ts; session/new.configOptions and session/set_config_option",
-    "instructions": "packages/schema/src/config.ts; instructions contains private ambient instruction file paths",
-    "authentication": "packages/cli/src/commands/handlers/auth/list.ts; auth list --format json --standalone returns connection metadata",
-    "permissions": "packages/cli/src/acp/permission.ts; select only allow_once/reject_once option IDs",
-    "cancellation": "packages/cli/src/acp/turn.ts; session/cancel notification settles original prompt with cancelled or end_turn",
-    "accounting": "packages/cli/src/acp/translate.ts; per-turn parent counters; output excludes reasoning; absent optional positive counters are zero",
-    "cost": "packages/cli/src/acp/turn.ts sendUsageUpdate; session cost plus subagentCost, cumulative USD, used/size are context occupancy",
-    "content": "packages/cli/src/acp/content.ts; base64 images, resource text and data URLs; adapter rejects resource links",
+    "transport": "packages/cli/src/server-process.ts and packages/cli/src/commands/handlers/serve.ts: serve --stdio --hostname 127.0.0.1 --port 0, JSON {url} readiness, stdin EOF lifetime; no ACP fallback",
+    "readiness": "packages/protocol/src/groups/server.ts: GET /api/info exact version 2.5.1; authenticated event stream server.connected boundary before creating session",
+    "authentication": "packages/cli/src/env.ts, server-process.ts, packages/server/src/auth.ts and middleware/authorization.ts: OPENCODE_PASSWORD; Basic username opencode and explicit password on HTTP and SSE; remote HTTPS only, no redirects",
+    "sessions": "packages/protocol/src/groups/session.ts: POST /api/session data.id with location.directory, model {providerID,id,variant?}, agent; SDK owns fresh sessions on owned and caller-managed endpoints; caller owns borrowed process/state",
+    "selection": "packages/protocol/src/groups/model.ts and agent.ts: location-scoped catalog snapshots; explicit unavailable selections fail startup; snapshot may precede plugin settlement",
+    "prompt": "POST /api/session/{id}/prompt: PromptInput.text, files[].uri data URLs; data.id is a queue receipt only; session.inbox.delivered correlates the submitted msg_ ID",
+    "events": "packages/protocol/src/groups/event.ts, packages/server/src/handlers/event.ts, event-feed.ts, packages/schema/src/session-event.ts: /api/event SSE data frames, initial server.connected, native sessionID filtering. Volatile feed; no reconnect/replay. Main session.text.delta/ended only, native message/ordinal identity; tool/reasoning/other-session payloads excluded",
+    "permissions": "packages/schema/src/permission.ts and protocol/src/groups/permission.ts: permission.asked, POST session permission reply decision once/reject; never always; cancel request callback on permission.replied or host completion",
+    "questions": "packages/schema/src/form.ts and protocol/src/groups/session.ts: session-owned form.created; typed required string and multiselect forms only. Unsupported conditional/constrained/hidden/default/numeric/external/custom-multiselect forms are canceled explicitly; Go MCP input/questions retain validation",
+    "cancellation": "POST session/{id}/interrupt {interrupted:bool} acknowledges only. Require original submitted inbox delivery, execution.started then terminal event, POST experimental/session/{id}/wait and backend Run completion before reuse. Hard cancel/disconnect/uncertain submit fail instance. No automatic retries even with native idempotency support",
+    "accounting": "packages/schema/src/token-usage.ts, session-event.ts Step.Ended/Failed; normalize and deduplicate parent step tokens by assistantMessageID; reasoning separate from output. core/session/usage.ts may adjust tokens using contextTokens, so they do not prove complete billable coverage",
+    "cost": "session.Info.cost excludes descendants; nativeCost mirrors cli/acp/turn.ts subagentCost via bounded paginated recursive native session.list. Compose every descendant once. Missing/invalid/decreasing snapshots leave unknown deltas, missing breaks baseline. Partial snapshots unknown when descendant coverage incomplete. Native USD may be provider-reported or catalog-priced; never claim ChargedUSD",
+    "instructions": "owned servers use schema/config.ts private ambient instruction files; borrowed sessions use experimental instructions entries {value: JSON string}; retain project configuration/plugins/skills",
+    "tools": "protocol/src/groups/mcp.ts experimental.mcp.add RemoteConfig (unique location-scoped name, bearer HTTP endpoint); core/tool/mcp.ts supplies context.sessionID and core/mcp/client.ts injects _meta[ai.opencode/sessionID]. Borrowed calls validate root or bounded parentID chain before handlers; remote forwarding explicitly caller-configured. Native location catalog remains shared; caller server trusted",
+    "credentialTransfer": "cli auth export/import --standalone transfers credentials in memory; owned execution data/cache/state and OPENCODE_DB isolated; borrowed credentials/configuration remain caller-owned",
+    "nativeArchive": "owned CLI session export --standalone against execution environment; borrowed GET /api/experimental/session/{id}/export through configured endpoint; final archive before own session/storage cleanup; never database/credential copy",
     "unsupported": [
-      "conversation OutputSchema",
-      "explicit API/subscription enforcement",
-      "native form elicitation",
-      "shared native-child observation",
-      "shared fork/resume"
-    ],
-    "credentialTransfer": "packages/cli/src/commands/handlers/auth/export.ts and auth/import.ts; standalone export to memory, standalone import from stdin; persistent configuration with per-execution disk data/cache/state",
-    "executionDatabase": "packages/cli/src/database-path.ts; execution pins OPENCODE_DB to an owned private disk path; caller overrides are rejected",
-    "nativeArchive": "opencode session export <owned-session-id> --standalone against the same execution environment while ACP is alive; stream only session JSON, never database/credential store; final export before cleanup"
+      "OutputSchema (no conversation constraint in selected prompt/session schemas)",
+      "API/subscription enforcement",
+      "shared native child observation",
+      "SDK fork/resume",
+      "remote Go MCP without explicit ForwardTools reachability",
+      "native forms outside documented shared Question subset"
+    ]
   },
-  "tests": "opencode_test.go: deterministic subprocess conformance; separately opt-in TestOpenCodeLiveSmoke"
+  "tests": "Native HTTP/SSE deterministic fixture subprocesses and caller-managed httptest fixtures; TestOpenCode* conformance; separately opt-in TestOpenCodeLiveSmoke (not run for this migration)",
+  "schemaEvidence": {
+    "path": "native-api.openapi.json",
+    "upstream": "packages/protocol/openapi.json",
+    "upstreamSHA256": "c0cdde374b805791d9bedb8308b7874c12063a13f3225f94fcb07eb2dd4d6b24",
+    "selection": "verbatim selected routes and transitive schema references, plus consumed native event schemas; no generated field substitutions"
+  }
 }

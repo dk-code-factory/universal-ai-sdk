@@ -19,13 +19,14 @@ import (
 // verified executables and persistent provider state. It is not an OS sandbox.
 // Configure Env before use and do not mutate the runtime while agents are alive.
 type SDKRuntime struct {
-	Directory     string
-	Env           []string
-	MaxEventBytes int
-	CodexServer   CodexServer
-	mu            sync.Mutex
-	agents        map[string]*nativeAgent
-	initializing  map[string]*nativeStartup
+	Directory      string
+	Env            []string
+	MaxEventBytes  int
+	CodexServer    CodexServer
+	OpenCodeServer OpenCodeServer
+	mu             sync.Mutex
+	agents         map[string]*nativeAgent
+	initializing   map[string]*nativeStartup
 }
 
 type nativeAgent struct {
@@ -35,6 +36,8 @@ type nativeAgent struct {
 	executionClosed     bool
 	nativeHistoryDirty  func()
 	borrowedCodex       bool
+	openCode            *openCodeHTTP
+	openCodeServer      OpenCodeServer
 	codexToolsURL       string
 	config              AgentConfig
 	conn                *connection
@@ -43,7 +46,7 @@ type nativeAgent struct {
 	failed              bool
 	openCodeCost        *float64
 	cleanup             func()
-	// Immutable transport capabilities captured from the actual ACP initialize.
+	// Immutable content transport support from initialization or pinned native schemas.
 	promptImages, promptResources bool
 	gate                          sync.Mutex
 	questions                     questionState
@@ -214,7 +217,12 @@ func (r *SDKRuntime) startAgent(ctx context.Context, request Request, source str
 	if (billing == UnknownBilling || billing == "") && request.Agent.Provider != OpenCode {
 		billing = Subscription
 	}
-	borrowed := request.Agent.Provider == Codex && r.borrowedCodex()
+	borrowed := (request.Agent.Provider == Codex && r.borrowedCodex()) || (request.Agent.Provider == OpenCode && r.OpenCodeServer.Endpoint != "")
+	if request.Agent.Provider == OpenCode {
+		if err := validateOpenCodeServer(r.OpenCodeServer); err != nil {
+			return err
+		}
+	}
 	var env []string
 	var executable string
 	if request.Agent.Provider == Codex {
@@ -244,7 +252,7 @@ func (r *SDKRuntime) startAgent(ctx context.Context, request Request, source str
 	if err != nil {
 		return err
 	}
-	n := &nativeAgent{config: copyConfig(request.Agent), tools: endpoint, model: request.Agent.Model, borrowedCodex: borrowed}
+	n := &nativeAgent{config: copyConfig(request.Agent), tools: endpoint, model: request.Agent.Model, borrowedCodex: borrowed && request.Agent.Provider == Codex, openCodeServer: r.OpenCodeServer}
 	defer func() {
 		if err != nil && n.cleanup != nil {
 			// A failed model selection can already own native history. Offer a
@@ -275,7 +283,7 @@ func (r *SDKRuntime) startAgent(ctx context.Context, request Request, source str
 			return err
 		}
 	}
-	if request.Agent.Provider == OpenCode {
+	if request.Agent.Provider == OpenCode && !borrowed {
 		env, n.cleanup, err = prepareOpenCodeExecution(ctx, executable, env, n.config)
 		if err != nil {
 			endpoint.close()
@@ -293,6 +301,8 @@ func (r *SDKRuntime) startAgent(ctx context.Context, request Request, source str
 	}
 	if request.Agent.Provider == Codex {
 		n.conn, err = r.openCodexConnection(startup, executable, env, request.Agent.Directory, n.callback, request.Agent.workspaceLease)
+	} else if request.Agent.Provider == OpenCode {
+		n.conn, n.openCode, err = r.openOpenCodeConnection(startup, executable, env, request.Agent)
 	} else {
 		n.conn, err = openConnection(executable, args, env, request.Agent.Directory, request.Agent.Provider != Claude, r.MaxEventBytes, n.callback, request.Agent.workspaceLease)
 	}

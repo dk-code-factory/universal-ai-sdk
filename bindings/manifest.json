@@ -104,17 +104,19 @@
       "version": "2.5.1",
       "executable": "opencode",
       "versionOutput": "opencode v2.5.1",
-      "protocol": "ACP 1 JSON-RPC NDJSON",
-      "provenance": "official v2.5.1 ACP service, turn and translate contracts; native initialize negotiation",
-      "documentation": "https://opencode.ai/docs/cli/acp/",
+      "protocol": "native HTTP JSON API + volatile SSE (experimental routes)",
+      "provenance": "official v2.5.1 native server/protocol schemas at d98c6c183c72d0f9aa66108721b2a27c04936df2; contracts/opencode/2.5.1/native-api.openapi.json",
+      "documentation": "https://opencode.ai/docs/build/api",
       "releaseMetadata": "https://api.github.com/repos/anomalyco/opencode/releases/tags/v2.5.1",
       "capabilities": [
         "ambient-instructions",
         "http-mcp",
         "allow-once-permissions",
-        "per-turn-parent-usage",
-        "cumulative-USD-including-children",
-        "settled-cancellation"
+        "native-question-subset",
+        "parent-step-usage",
+        "recursive-native-USD-including-children",
+        "settled-cancellation",
+        "caller-managed-endpoint"
       ],
       "artifacts": {
         "linux/amd64": {

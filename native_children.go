@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"sort"
 	"sync"
+	"time"
 )
 
 // EventNativeChild reports observed native activity, independently of parent
@@ -531,6 +532,20 @@ func (e *toolEndpoint) externalCurrent(parent context.Context, name string, meta
 	e.mu.Unlock()
 	if router == nil {
 		return ctx, cancel, emit, err
+	}
+	if h := router.n.openCode; h != nil && h.borrowed {
+		var provenance struct {
+			Session string `json:"ai.opencode/sessionID"`
+		}
+		checkCtx, stop := context.WithTimeout(parent, 3*time.Second)
+		owned := json.Unmarshal(meta, &provenance) == nil && h.ownsSession(checkCtx, provenance.Session)
+		stop()
+		if !owned {
+			if cancel != nil {
+				cancel()
+			}
+			return nil, nil, nil, typed(ErrOwnershipConflict, "unowned OpenCode tool session")
+		}
 	}
 	interaction := name == "request_input" || name == "request_questions"
 	if interaction && err != nil {

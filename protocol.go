@@ -36,6 +36,7 @@ type wireFrame struct {
 // A bounded event backlog fails the connection instead of silently losing usage.
 type connection struct {
 	ws             *websocket.Conn
+	httpClose      func()
 	cmd            *exec.Cmd
 	stdin          io.WriteCloser
 	stdout         io.ReadCloser
@@ -468,6 +469,9 @@ func (c *connection) callback(id string, f wireFrame) {
 func (c *connection) close() {
 	c.closeOnce.Do(func() {
 		c.cancel()
+		if c.httpClose != nil {
+			c.httpClose()
+		}
 		if c.ws != nil {
 			_ = c.ws.Close()
 		}

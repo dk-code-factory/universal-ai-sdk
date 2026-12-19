@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"sync"
 )
 
@@ -109,7 +110,7 @@ func (r *nativeRouter) bindTurn(s *nativeTurnScope, turn string) error {
 	}
 	s.turn = turn
 	if r.n.config.Provider == OpenCode {
-		// ACP cancellation needs a live turn marker, but this adapter does not
+		// Native cancellation needs a live turn marker, but this adapter does not
 		// observe children or retain synthetic identities as child origins.
 		r.mu.Unlock()
 		return nil
@@ -211,12 +212,12 @@ func (r *nativeRouter) route(f wireFrame) {
 		r.mu.Unlock()
 		return
 	}
-	// History can change between host turns. Observe owned ACP updates here,
+	// History can change between host turns. Observe owned native updates here,
 	// before deciding whether there is an active turn to receive the frame.
 	historyDirty := false
-	if r.n.config.Provider == OpenCode && r.n.nativeHistoryDirty != nil && f.Method == "session/update" && r.root != "" {
+	if r.n.config.Provider == OpenCode && r.n.nativeHistoryDirty != nil && strings.HasPrefix(f.Method, "session.") && r.root != "" {
 		var update struct {
-			SessionID string `json:"sessionId"`
+			SessionID string `json:"sessionID"`
 		}
 		historyDirty = json.Unmarshal(f.Params, &update) == nil && update.SessionID == r.root
 	}
