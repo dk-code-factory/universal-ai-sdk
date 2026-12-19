@@ -257,7 +257,7 @@ func checkpointRecoveryDraft(h *Collaboration, av checkpointAuthorityEvidence, h
 			if w == nil {
 				return nil, checkpointFailure(errCheckpointInvalid, "recovery_work", nil)
 			}
-			a := &assignedAssignment{historical: true, sourceAssignment: v, workID: v.WorkID, retired: v.Retired, blocked: true, ready: make(chan struct{}), row: WorkAssignmentSnapshot{WorkAssignment: WorkAssignment{Participant: v.Participant, Responsibility: checkpointRecoveryText(v.Responsibility), Candidates: slices.Clone(v.Candidates)}, AssignmentID: v.AssignmentID, AgentID: v.AgentID, TaskID: v.TaskID, Epoch: v.Epoch, PipelineStageID: v.PipelineStageID, Unowned: v.Unowned, ContinuationBlocked: true, Retired: v.Retired}, content: checkpointRecoveryText(v.Content)}
+			a := &assignedAssignment{historical: true, sourceAssignment: v, workID: v.WorkID, retired: v.Retired, blocked: true, ready: make(chan struct{}), row: WorkAssignmentSnapshot{WorkAssignment: WorkAssignment{Participant: v.Participant, Responsibility: checkpointRecoveryText(v.Responsibility), Candidates: slices.Clone(v.Candidates), Supervisor: v.Supervisor}, AssignmentID: v.AssignmentID, AgentID: v.AgentID, TaskID: v.TaskID, Epoch: v.Epoch, PipelineStageID: v.PipelineStageID, Unowned: v.Unowned, ContinuationBlocked: true, Retired: v.Retired}, content: checkpointRecoveryText(v.Content)}
 			close(a.ready)
 			if w.assigned != nil {
 				if v.Retired {
