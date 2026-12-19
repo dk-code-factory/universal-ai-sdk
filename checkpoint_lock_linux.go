@@ -22,7 +22,7 @@ type checkpointLinuxWriterLock struct {
 	parentID, directoryID, fileID checkpointLockID
 	name                          string
 	lookup                        checkpointLockLookup
-	closed                        bool
+	closed, locked                bool
 	closeErr                      error
 }
 
@@ -261,6 +261,7 @@ func openCheckpointWriterLockLookup(directory *os.File, target string, lookup ch
 	if err != nil {
 		return nil, checkpointFailure(errCheckpointUnsupported, "writer_lock", nil)
 	}
+	l.locked = true
 	if err = l.check(); err != nil {
 		return nil, err
 	}
@@ -311,6 +312,12 @@ func (l *checkpointLinuxWriterLock) check() error {
 }
 func (l *checkpointLinuxWriterLock) release() error {
 	var failed bool
+	// A fork can retain this open-file description until exec. End our lock
+	// ownership explicitly rather than waiting for every inherited copy to close.
+	if l.locked {
+		failed = syscall.Flock(int(l.file.Fd()), syscall.LOCK_UN) != nil
+		l.locked = false
+	}
 	for _, f := range []*os.File{l.file, l.directory, l.parent} {
 		if f != nil && f.Close() != nil {
 			failed = true

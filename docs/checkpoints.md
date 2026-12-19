@@ -108,7 +108,9 @@ underlying diagnostics.
 
 The caller must close every opened store. Collaborations and orchestrators never
 own it. `Close` stops admission, joins any physical store operation and releases
-descriptors/writer exclusion. Captured/read handles remain usable afterward.
+descriptors/writer exclusion. On Linux it explicitly unlocks its owned file
+description before closing descriptors, so an inherited descriptor cannot extend
+SDK writer exclusion beyond Close. Captured/read handles remain usable afterward.
 Operations are synchronous with one physical owner; concurrent calls can return
 Busy. There is no hidden retry, automatic confirmation or background queue.
 
@@ -192,12 +194,13 @@ of that adapter. Identical concurrent retries share one receipt; changed payload
 conflict without another authorization call. Failed attempts release their own
 reservations and leave borrowed agents open. The receipt is in memory and does not
 confirm checkpoint durability. Explicit historical dispositions and fresh
-continuation use the host entries below; complete recovery remains tracked in #44.
+continuation use the host entries below. The integrated D1/D2 acceptance evidence
+and epic #20 scenarios are recorded in the recovery conformance map.
 
 The [public recovery recipe and supported profiles](checkpoint-recovery-recipes.md)
 show both construction orders through actual fresh continuation. The
 [reconstructed recovery conformance map](checkpoint-recovery-conformance.md)
-records parent/child requirements and limitations.
+records child acceptance, the epic #20 integration audit and capability limits.
 
 ## Integrated acceptance evidence
 
