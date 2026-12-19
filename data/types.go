@@ -517,7 +517,8 @@ const (
 
 // HistoryThinning retains dense recent history and one snapshot per older interval.
 // The zero value disables thinning. Interval must be positive when Recent is set.
-// Recent may be zero to retain only interval representatives.
+// Recent may be zero for sparse older history. Snapshots at or after the current
+// collection or budget time remain dense, including future timestamps.
 type HistoryThinning struct {
 	Recent   time.Duration
 	Interval time.Duration
