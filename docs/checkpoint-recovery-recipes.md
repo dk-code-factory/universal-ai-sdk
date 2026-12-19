@@ -57,7 +57,8 @@ Pass the current matching configuration to `NewCheckpointRecoveryConfiguration`.
 rejects unknown envelope/profile and host-policy versions, prepares and resumes
 through the common owner, and admits real fresh work. It checks required room
 operations, exact participant aliases, the installed pipeline stage, no native
-call during recovery, host-pending status after native execution, recapture and
+call during recovery, host-pending status after actual assignment outcomes,
+physical settlement and ledger rows (plus the pipeline's host refusal), recapture and
 borrowed lifetime. Both construction modes and content off/on are covered.
 Connection review/revise history and pipeline callback/branch/join/graph histories
 are additionally exercised by `TestCheckpointResumeConnectionHistory`,
@@ -79,6 +80,14 @@ is never inferred from diagnostics or reloaded from a provider. Fresh pipeline
 continuations require a new typed root in addition to new slot instructions.
 Each imported slot needs a separate intent; every independent fence must have an
 eligible exact disposition before continuation. Terminal work never reopens.
+
+Configure category ceilings together with `MaxRecordBytes`: status admission
+reserves worst-case JSON escaping for the policy return, result and original/work
+images. Independently valid defaults do not guarantee their combined envelope
+fits. With `work_messages` enabled, the profile fixture explicitly uses 2 KiB
+work-message and 4 KiB report ceilings. A ceiling too large for a protected
+terminal record rejects status admission with `ErrCheckpointLimit`
+(`status_terminal_bytes`); pipeline work can then cancel without invoking policy.
 
 ## Receipts, money and exclusions
 

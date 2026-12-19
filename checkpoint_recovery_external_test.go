@@ -74,6 +74,7 @@ func publicInstalledProfile(t *testing.T, profile string, generic, content bool)
 			t.Error("public profile cleanup timed out")
 		}
 	})
+	hostRefusal := errors.New("host has not accepted stage evidence")
 	policies := []agents.CheckpointPolicyRequirement{{Kind: "status_policy", HostID: "host.status", Version: "v1"}}
 	options := agents.CheckpointCollaborationOptions{CollaborationOptions: agents.CollaborationOptions{
 		Coordinator: &agents.CoordinatorOptions{Decisions: make(chan agents.CoordinatorDecision)},
@@ -101,13 +102,16 @@ func publicInstalledProfile(t *testing.T, profile string, generic, content bool)
 			t.Fatal(err)
 		}
 		options.Pipeline = &agents.CollaborationPipelineOptions{Graph: graph, StatusPolicy: func(_ context.Context, _ agents.PipelineWorkReport, s agents.PipelineWorkSnapshot) (agents.PipelineStatusDecision, error) {
-			return agents.PipelineStatusDecision{Revision: s.Revision}, nil
+			return agents.PipelineStatusDecision{Revision: s.Revision}, hostRefusal // Host withholds stage acceptance.
 		}}
 		policies = []agents.CheckpointPolicyRequirement{{Kind: "pipeline_status", HostID: "host.pipeline", Version: "v1"}}
 	}
 	options.Journal = &agents.CheckpointJournalOptions{PolicyRequirements: policies}
 	if content {
 		options.Journal.Content.Policy.Categories = []string{"work_messages"}
+		// Reserve worst-case escaped policy return/work images within record bytes.
+		options.Journal.Content.WorkMessages.MaxBytes = 2048
+		options.Journal.Content.Reports.MaxBytes = 4096
 	}
 	old, err := agents.NewCheckpointCollaboration(ctx, options) // Actual installed common pattern owners.
 	if err != nil {
@@ -192,7 +196,14 @@ func publicInstalledProfile(t *testing.T, profile string, generic, content bool)
 		t.Fatal(err)
 	}
 	authority := agents.NewCheckpointRecoveryAuthority(func(context.Context, agents.CheckpointReservationView) (agents.CheckpointRecoveryExclusion, error) {
-		return agents.CheckpointRecoveryExclusion{Context: ctx, Release: func() {}}, old.Close()
+		finished := make(chan error, 1)
+		go func() { finished <- old.Close() }()
+		select {
+		case err := <-finished:
+			return agents.CheckpointRecoveryExclusion{Context: ctx, Release: func() {}}, err
+		case <-ctx.Done():
+			return agents.CheckpointRecoveryExclusion{}, ctx.Err()
+		}
 	})
 	if _, err = r.Resume(ctx, agents.CheckpointResumeRequest{ID: "resume", Preparation: prepared, Bindings: bindings, Policies: policies, Configuration: configuration, Authority: authority}); err != nil {
 		t.Fatal(err)
@@ -222,15 +233,42 @@ func publicInstalledProfile(t *testing.T, profile string, generic, content bool)
 	}
 	tick := time.NewTicker(time.Millisecond)
 	defer tick.Stop()
-	for backend.calls.Load() < int32(len(aliases)) {
+	for {
+		s := h.Snapshot()
+		complete := len(s.AssignedWork[0].Assignments) == len(aliases)
+		for _, assignment := range s.AssignedWork[0].Assignments {
+			complete = complete && assignment.Outcome != nil
+		}
+		for _, execution := range s.WorkOwnership.Executions {
+			complete = complete && execution.Settled
+		}
+		if complete {
+			break
+		}
 		select {
 		case <-tick.C:
 		case <-ctx.Done():
 			t.Fatal("fresh profile work did not execute", ctx.Err(), h.Err())
 		}
 	}
-	if h.Snapshot().AssignedWork[0].Status != agents.WorkPending {
-		t.Fatal("native evidence inferred host completion")
+	if profile == "pipeline" {
+		select {
+		case result := <-h.WorkStatusResults():
+			if result.State != "rejected" || !errors.Is(result.Err, hostRefusal) {
+				t.Fatal("host stage refusal was not retained", result)
+			}
+		case <-ctx.Done():
+			t.Fatal("stage policy did not settle", ctx.Err(), h.PipelineSnapshot())
+		}
+	}
+	settled := h.Snapshot().AssignedWork[0]
+	if settled.Status != agents.WorkPending || settled.Settled || settled.Err != nil || backend.calls.Load() != int32(len(aliases)) {
+		t.Fatal("native evidence inferred host completion", settled, h.PipelineSnapshot(), h.Err())
+	}
+	for i, assignment := range settled.Assignments {
+		if assignment.Outcome.Err != nil || assignment.Outcome.Result.TaskID == "" || len(teams[len(aliases)+i].Ledger().Entries()) != 1 {
+			t.Fatal("actual native return/accounting missing", assignment)
+		}
 	}
 	if _, err := h.CaptureCheckpoint(ctx); err != nil {
 		t.Fatal("restored profile cannot be captured", err)
