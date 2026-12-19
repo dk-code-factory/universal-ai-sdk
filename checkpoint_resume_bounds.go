@@ -40,6 +40,13 @@ func checkpointRecoveryAllocationBounds(o *collaborationOptions, supervisor *Sup
 			}
 		}
 	}
+	// New optional owners may have no inherited entry. Bound those allocations
+	// independently too; source-present owners have already been narrowed above.
+	for _, target := range targets {
+		if *target > 1<<20 {
+			return checkpointFailure(errCheckpointLimit, "recovery_output_capacity", nil)
+		}
+	}
 	return nil
 }
 

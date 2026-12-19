@@ -62,6 +62,7 @@ func recoveryProofDrainClosed[T any](t *testing.T, output <-chan T) {
 }
 
 func TestCheckpointRecoveryLaterDurabilityIsExplicit(t *testing.T) {
+	t.Parallel()
 	for _, fault := range []string{"success", "write", "directory-sync", "lost-receipt"} {
 		t.Run(fault, func(t *testing.T) {
 			h, agent := recoveryProofFixture(t, CheckpointCollaborationOptions{}, backendFunc(func(context.Context, Request, func(Event)) (Response, error) {
@@ -108,9 +109,14 @@ func TestCheckpointRecoveryLaterDurabilityIsExplicit(t *testing.T) {
 			state, err := reopened.Snapshot(context.Background())
 			journalError(t, err, nil)
 			journalFailIf(t, state.Confirmed != nil || state.Pending.ArtifactDigest() != visible.ArtifactDigest(), "reopen fabricated durability")
+			var preparation CheckpointPreparation
+			paused, prepared, err := preparation.Prepare(context.Background(), CheckpointPreparationRequest{ID: "visible", Source: visible, AllowUnconfirmed: true, Policies: authorityIdentities(t, visible)})
+			journalError(t, err, nil)
+			t.Cleanup(func() { collabClose(t, paused) })
 			confirmed, err := reopened.Confirm(context.Background(), visible.ArtifactDigest())
 			journalError(t, err, nil)
 			checkpointExactReceipt(t, confirmed, visible, true)
+			journalFailIf(t, prepared.Confirmed(), "later store confirmation promoted earlier preparation")
 			for _, cut := range []*Checkpoint{first, visible} {
 				r, req, calls := resumeCandidatesPrepared(t, cut, CheckpointCollaborationOptions{CollaborationOptions: CollaborationOptions{WorkOwnership: &WorkOwnershipOptions{Validate: func(context.Context, WorkTransaction, WorkOwnershipSnapshot) error { return nil }}}}, false, nil, nil, func(pr *CheckpointPreparationRequest) {
 					pr.Receipt = CheckpointDurabilityReceipt{}
@@ -139,6 +145,7 @@ func TestCheckpointRecoveryLaterDurabilityIsExplicit(t *testing.T) {
 }
 
 func TestCheckpointRecoveryCloseJoinsActualNativeAndLedger(t *testing.T) {
+	t.Parallel()
 	for _, phase := range []string{"native", "ledger", "failed-ledger", "external-close"} {
 		t.Run(phase, func(t *testing.T) {
 			entered, returned := make(chan struct{}), make(chan struct{})
@@ -186,6 +193,7 @@ func TestCheckpointRecoveryCloseJoinsActualNativeAndLedger(t *testing.T) {
 					return false
 				})
 			}
+			owner := weak.Make(agent)
 			closed := make(chan error, 2)
 			for range 2 {
 				go func() { closed <- h.Close() }()
@@ -196,26 +204,35 @@ func TestCheckpointRecoveryCloseJoinsActualNativeAndLedger(t *testing.T) {
 				t.Fatal("Close passed a physically outstanding local writer")
 			default:
 			}
+			var externalClosed chan error
 			if phase == "external-close" {
-				go func() { _ = agent.Close() }()
+				externalClosed = make(chan error, 1)
+				go func(a *Agent) { externalClosed <- a.Close() }(agent)
+				collabEventually(t, func() bool { return agent.Status().Closed })
 			}
+			agent = nil
 			runtime.GC()
-			agent.c.mu.Lock()
-			agentClosed := agent.c.closed
-			agent.c.mu.Unlock()
+			retained := owner.Value()
+			journalFailIf(t, retained == nil, "SDK lost borrowed Agent during native/ledger return")
+			retained.c.mu.Lock()
+			agentClosed := retained.c.closed
+			retained.c.mu.Unlock()
 			journalFailIf(t, phase != "external-close" && agentClosed, "borrowed Agent finalized while writer outstanding")
 			finish()
 			unlock()
 			collabReceive(t, closed)
 			collabReceive(t, closed)
 			collabDone(t, h.Done())
+			if externalClosed != nil {
+				collabReceive(t, externalClosed)
+			}
 			recoveryProofDrainClosed(t, h.Outcomes())
 			recoveryProofDrainClosed(t, h.Admissions())
 			recoveryProofDrainClosed(t, h.Events())
 			entries := ledger.Entries()
 			journalFailIf(t, ledger.closed, "collaboration closed caller-owned ledger")
-			journalFailIf(t, len(entries) != 1 || entries[0].AgentID != agent.c.id || entries[0].WorkID != "original" || entries[0].RunID != agent.c.team.RunID(), "fresh ledger identity changed", entries)
-			filtered := ledger.SummaryFor(SpendingFilter{RunID: agent.c.team.RunID(), AgentID: agent.c.id})
+			journalFailIf(t, len(entries) != 1 || entries[0].AgentID != retained.c.id || entries[0].WorkID != "original" || entries[0].RunID != retained.c.team.RunID(), "fresh ledger identity changed", entries)
+			filtered := ledger.SummaryFor(SpendingFilter{RunID: retained.c.team.RunID(), AgentID: retained.c.id})
 			journalFailIf(t, filtered.Tasks != 1 || filtered.UnknownTasks != 1 || filtered.KnownEstimatedUSD == 0 || ledger.SummaryFor(SpendingFilter{RunID: "another-run"}).Tasks != 0, "run filtering/partial accounting changed", filtered)
 			last := nativeLast(t, h)
 			var money *checkpointMoneyRecord
@@ -238,7 +255,11 @@ func TestCheckpointRecoveryCloseJoinsActualNativeAndLedger(t *testing.T) {
 					journalFailIf(t, f.PhysicalSettled, "host disposition invented historical physical return")
 				}
 			}
-			capturedCheckpoint(t, h) // Even a confirmed D1 artifact cannot repair ledger persistence.
+			cut := capturedCheckpoint(t, h)
+			store := checkpointPublicFaultStore(t, &checkpointStoreFake{id: checkpointFileIdentity{1, 1}})
+			durable, err := store.Commit(context.Background(), cut)
+			journalError(t, err, nil)
+			checkpointExactReceipt(t, durable, cut, true)
 			_ = ledger.Close()
 			reloaded, err := OpenLedger(path)
 			journalError(t, err, nil)
@@ -251,7 +272,7 @@ func TestCheckpointRecoveryCloseJoinsActualNativeAndLedger(t *testing.T) {
 			if phase != "external-close" {
 				ctx, cancel := context.WithTimeout(context.Background(), collabTestWait)
 				defer cancel()
-				task, err := agent.Message(context.Background(), "caller still owns the Agent")
+				task, err := retained.Message(context.Background(), "caller still owns the Agent")
 				journalError(t, err, nil)
 				_, _ = task.Wait(ctx)
 			}
@@ -260,6 +281,7 @@ func TestCheckpointRecoveryCloseJoinsActualNativeAndLedger(t *testing.T) {
 }
 
 func TestCheckpointRecoveryAbandonedOutputsAndInputOwnership(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"nil", "closed", "overflow"} {
 		t.Run(mode, func(t *testing.T) {
 			input, control := make(chan Work, 4), make(chan CollaborationControl, 1)
@@ -309,6 +331,7 @@ func TestCheckpointRecoveryAbandonedOutputsAndInputOwnership(t *testing.T) {
 }
 
 func TestCheckpointRecoveryBoundNormalization(t *testing.T) {
+	t.Parallel()
 	// All unsigned journal/content bounds reject overflowing input. There is no
 	// negative representation for these APIs; signed request bounds follow below.
 	for _, tc := range []struct {
@@ -362,6 +385,7 @@ func TestCheckpointRecoveryBoundNormalization(t *testing.T) {
 }
 
 func TestCheckpointRecoveryDispositionAndContentExactBounds(t *testing.T) {
+	t.Parallel()
 	for _, dimension := range []string{"effects", "operations", "text"} {
 		for _, delta := range []int{-1, 0, 1} {
 			d := CheckpointDisposition{Target: CheckpointRecoveryTarget{CheckpointID: "12345678"}, Outcome: "settled"}
@@ -392,6 +416,7 @@ func TestCheckpointRecoveryDispositionAndContentExactBounds(t *testing.T) {
 }
 
 func TestCheckpointRecoveryOutputAllocationUsesOriginalCeilings(t *testing.T) {
+	t.Parallel()
 	old, _, _ := dispositionFixture(t, false, nil)
 	source := old.Snapshot().Recovery.Source
 	collabClose(t, old)
@@ -415,9 +440,25 @@ func TestCheckpointRecoveryOutputAllocationUsesOriginalCeilings(t *testing.T) {
 			journalFailIf(t, cap(h.Admissions()) != min(want, 32) || cap(h.Outcomes()) != min(want, 32) || cap(h.Events()) != min(events, 128), "output capacity widened or lost default")
 		})
 	}
+	for _, n := range []int{(1 << 20) - 1, 1 << 20, (1 << 20) + 1, int(^uint(0) >> 1)} {
+		o := collaborationOptions{CollaborationOptions: CollaborationOptions{Peers: &PeerOptions{ProposalCapacity: n}}}
+		d, err := checkpointDecodeDocument(source.Payload(), checkpointReadLimits{})
+		journalError(t, err, nil)
+		err = checkpointRecoveryAllocationBounds(&o, &SupervisorOptions{}, d)
+		journalFailIf(t, (err == nil) != (n <= 1<<20), "absent optional owner capacity bound", n, err)
+		if n > 1<<20 {
+			var p CheckpointPreparation
+			pr := preparationRequest(t, source)
+			pr.Policies = authorityIdentities(t, source)
+			h, receipt, err := p.PrepareRecovery(context.Background(), pr, NewCheckpointRecoveryConfiguration(CheckpointCollaborationOptions{CollaborationOptions: o.CollaborationOptions}, SupervisorOptions{}))
+			journalError(t, err, ErrCheckpointLimit)
+			journalFailIf(t, h != nil || p.core != nil || receipt.ID() != "", "overflow allocated optional owner")
+		}
+	}
 }
 
 func TestCheckpointRecoveryLatePolicyRetainsBorrowedOwner(t *testing.T) {
+	t.Parallel()
 	for _, continuation := range []bool{false, true} {
 		t.Run(fmt.Sprint(continuation), func(t *testing.T) {
 			entered, release := make(chan struct{}), make(chan struct{})
@@ -432,7 +473,7 @@ func TestCheckpointRecoveryLatePolicyRetainsBorrowedOwner(t *testing.T) {
 			}}}}, nil, nil)
 			t.Cleanup(finish)
 			owner := weak.Make(agent)
-			agent = nil // Only SDK owners and fixture cleanup retain the real handle.
+			agent = nil // Only SDK owners retain the real handle.
 			tx := dispositionTransaction(t, h, "held-policy")
 			if continuation {
 				_, err := h.ApplyWorkTransaction(context.Background(), tx)
@@ -463,6 +504,7 @@ func TestCheckpointRecoveryLatePolicyRetainsBorrowedOwner(t *testing.T) {
 }
 
 func TestCheckpointRecoveryPreparationExactMetadataBounds(t *testing.T) {
+	t.Parallel()
 	source := preparationSource(t, documentFixture(t, 2))
 	for _, n := range []int{-1, 0, 1, (16 << 20) + 1, int(^uint(0) >> 1)} {
 		var p CheckpointPreparation
@@ -501,19 +543,21 @@ func TestCheckpointRecoveryPreparationExactMetadataBounds(t *testing.T) {
 }
 
 func TestCheckpointRecoveryFreshFinancialValuations(t *testing.T) {
+	t.Parallel()
 	for _, policy := range []UnknownCostPolicy{DenyUnknownCost, ReserveUnknownCost} {
 		for _, valuation := range []SpendingValuation{EstimatedValuation, ReportedValuation} {
 			for _, kind := range []string{"known", "partial", "unknown", "backend", "schema", "overshoot"} {
 				t.Run(string(policy)+"/"+string(valuation)+"/"+kind, func(t *testing.T) {
 					h, agent := recoveryProofFixture(t, CheckpointCollaborationOptions{}, backendFunc(func(context.Context, Request, func(Event)) (Response, error) {
-						r := reportedLimitResponse(.5)
-						r.Text = "fresh"
+						r := Response{Text: "fresh", Accounting: testAccounting()}
+						r.Accounting.ReportedUSD = USD(.5)
 						if kind == "partial" {
 							r.Accounting = partialLimitAccounting()
 						} else if kind == "unknown" {
 							r.Accounting = nil
 						} else if kind == "overshoot" {
 							r.Accounting.ReportedUSD = USD(20)
+							r.Accounting.Usage = json.RawMessage(`{"input_tokens":10000000,"cached_input_tokens":0,"cache_write_input_tokens":0,"output_tokens":0}`)
 						}
 						if kind == "backend" {
 							return r, errors.New("backend failed after usage")
@@ -532,11 +576,22 @@ func TestCheckpointRecoveryFreshFinancialValuations(t *testing.T) {
 					out := collabReceive(t, h.Outcomes())
 					rows := agent.c.team.Ledger().Entries()
 					journalFailIf(t, len(rows) != 1 || !reflect.DeepEqual(rows[0], out.Outcome.Result.Cost) || rows[0].AgentID != agent.c.id || rows[0].WorkID != "original", "fresh accepted task lost financial attribution", rows)
+					if kind == "known" {
+						closeEnough(t, rows[0].EstimatedUSD, (85*2+10*.2+5*3+20*10)/1e6)
+						closeEnough(t, rows[0].ReportedUSD, .5)
+					}
+					if kind == "overshoot" {
+						closeEnough(t, rows[0].EstimatedUSD, 20)
+						closeEnough(t, rows[0].ReportedUSD, 20)
+					}
 					if kind == "schema" || kind == "backend" {
 						journalFailIf(t, out.Outcome.Err == nil, "incurred failure not retained", kind)
 					}
 					eligibility, err := agent.c.team.SpendingEligibility("same")
 					journalError(t, err, nil)
+					if kind == "overshoot" {
+						journalFailIf(t, eligibility.Eligible || !errors.Is(eligibility.Reason, ErrBudgetExhausted), "overshoot restored admission")
+					}
 					selected, known := rows[0].EstimatedUSD, rows[0].KnownEstimatedUSD
 					if valuation == ReportedValuation {
 						selected, known = rows[0].ReportedUSD, 0
@@ -558,6 +613,7 @@ func TestCheckpointRecoveryFreshFinancialValuations(t *testing.T) {
 }
 
 func TestCheckpointRecoveryLegacyTaskEvidenceRequiresExactUniqueSlot(t *testing.T) {
+	t.Parallel()
 	n := checkpointNativeRecord{Physical: checkpointPhysicalRecord{WorkID: "work", AssignmentID: "slot", Epoch: 2, Participant: "alias", AgentID: "original", TaskID: "task", Accepted: true}}
 	key := checkpointNativeBinding(n.Physical)
 	for _, kind := range []string{"same", "epoch", "agent", "work", "delivery", "ping", "supervisor", "conflict"} {
@@ -591,6 +647,7 @@ func TestCheckpointRecoveryLegacyTaskEvidenceRequiresExactUniqueSlot(t *testing.
 }
 
 func TestCheckpointRecoveryReservationCapacityBoundaries(t *testing.T) {
+	t.Parallel()
 	for _, field := range []string{"Entries", "Bytes", "History", "Physical"} {
 		for _, delta := range []int64{-1, 0, 1} {
 			j := journalFixture(t, nil)

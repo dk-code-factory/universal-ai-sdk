@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"weak"
 )
 
 func resumeCandidates(t *testing.T, source *Checkpoint, options CheckpointCollaborationOptions, generic bool, replacements ...*ReplacementOptions) (*CheckpointReservation, CheckpointResumeRequest, *atomic.Int32) {
@@ -96,7 +97,12 @@ func resumeCandidatesPrepared(t *testing.T, source *Checkpoint, options Checkpoi
 	}
 	r, err := p.ReserveCandidates(context.Background(), req)
 	journalError(t, err, nil)
-	t.Cleanup(func() { _ = r.Close() })
+	reservation := weak.Make(r)
+	t.Cleanup(func() {
+		if r := reservation.Value(); r != nil {
+			_ = r.Close()
+		}
+	})
 	journalError(t, r.Wait(context.Background()), nil)
 	return r, CheckpointResumeRequest{ID: "resume", Preparation: receipt, Bindings: req.Bindings, Policies: pr.Policies, Configuration: configuration}, calls
 }

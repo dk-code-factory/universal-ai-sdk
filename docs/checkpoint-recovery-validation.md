@@ -8,6 +8,9 @@ Authenticated provider validation is separate and requires opt-in.
 
 Zero selects documented defaults. Unsigned byte/count bounds cannot represent
 negative values; signed preparation, candidate and output capacities reject them.
+After inherited narrowing, recovery bounds each output channel to 1<<20 entries,
+including optional owners absent from the source. Larger capacities return
+`ErrCheckpointLimit` before allocating a core.
 `TestCheckpointRecoveryBoundNormalization` checks zero, maximum minus one,
 maximum, maximum plus one and uint64 overflow for every journal bound and each
 category's content byte/field/depth bounds. Runtime acceptance checks complement
@@ -41,7 +44,8 @@ row while reload lacks that row. Caller-owned Agents remain usable after ordinar
 collaboration close. Barrier cleanups run before fixture Close on assertion failure.
 
 `TestCheckpointRecoveryLatePolicyRetainsBorrowedOwner` holds an actual disposition
-or continuation validator across cancellation. Close joins its return and no
+or continuation validator across cancellation. Reservation cleanup uses a weak
+reference, and callers drop their Agent handle before GC. Close joins the return and no
 native execution slot is acquired. `TestCheckpointRecoveryAbandonedOutputsAndInputOwnership`
 covers nil/closed inputs and full outputs without closing caller channels.
 Existing reservation/import cancellation tests check final read sets and exclusion
