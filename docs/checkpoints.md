@@ -194,6 +194,11 @@ reservations and leave borrowed agents open. The receipt is in memory and does n
 confirm checkpoint durability. Explicit historical dispositions and fresh
 continuation use the host entries below; complete recovery remains tracked in #44.
 
+The [public recovery recipe and supported profiles](checkpoint-recovery-recipes.md)
+show both construction orders through actual fresh continuation. The
+[reconstructed recovery conformance map](checkpoint-recovery-conformance.md)
+records parent/child requirements and limitations.
+
 ## Integrated acceptance evidence
 
 The [acceptance matrix](checkpoint-acceptance.md) maps parent issue #43's contracts
