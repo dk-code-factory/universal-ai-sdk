@@ -13,12 +13,22 @@ import (
 
 func TestCheckpointCapacityDefaultActual500(t *testing.T) {
 	t.Parallel()
+	checkpointCapacityActualHistory(t, 500)
+}
+
+func TestCheckpointCapacitySmallActualHistory(t *testing.T) {
+	t.Parallel()
+	checkpointCapacityActualHistory(t, 3)
+}
+
+func checkpointCapacityActualHistory(t *testing.T, turns int) {
+	t.Helper()
 	entered, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
 	finish := func() { once.Do(func() { close(release) }) }
 	t.Cleanup(finish)
 	backend := backendFunc(func(ctx context.Context, r Request, _ func(Event)) (Response, error) {
-		if r.WorkID == "actual-499" {
+		if r.WorkID == fmt.Sprintf("actual-%03d", turns-1) {
 			close(entered)
 			select {
 			case <-release:
@@ -31,7 +41,7 @@ func TestCheckpointCapacityDefaultActual500(t *testing.T) {
 	f := newExecutionLimitFixtureTimeout(t, 8*time.Minute, backend, func(o *CollaborationOptions, _ *Options) {
 		o.EventCapacity, o.AdmissionCapacity, o.OutcomeCapacity = 0, 0, 0
 		o.Delivery, o.WorkOwnership = &WorkDeliveryOptions{}, &WorkOwnershipOptions{Validate: func(context.Context, WorkTransaction, WorkOwnershipSnapshot) error { return nil }}
-		o.Limits.MaxTotalNativeAttempts, o.Limits.WorkTimeout = 500, 8*time.Minute
+		o.Limits.MaxTotalNativeAttempts, o.Limits.WorkTimeout = turns, 8*time.Minute
 	}, false, &CheckpointJournalOptions{PolicyRequirements: []CheckpointPolicyRequirement{{Kind: "ownership_validator", HostID: "ownership", Version: "v1"}}})
 	team, h, input := f.team, f.h, f.work
 	started := time.Now()
@@ -42,11 +52,11 @@ func TestCheckpointCapacityDefaultActual500(t *testing.T) {
 		}
 	}()
 	var source *Checkpoint
-	for i := 0; i < 500; i++ {
+	for i := 0; i < turns; i++ {
 		input <- Work{ID: fmt.Sprintf("actual-%03d", i), Assignee: "worker", Goal: "work"}
 		admission := collabReceive(t, h.Admissions())
 		journalFailIf(t, !admission.Admitted, "admission", i, admission.Err, h.Err())
-		if i == 499 {
+		if i == turns-1 {
 			collabDone(t, entered)
 			source = capturedCheckpoint(t, h)
 			finish()
@@ -68,7 +78,7 @@ func TestCheckpointCapacityDefaultActual500(t *testing.T) {
 			settled++
 		}
 	}
-	journalFailIf(t, accepted != 500 || settled != 500 || len(team.Ledger().Entries()) != 500, "actual execution not retained", accepted, settled)
+	journalFailIf(t, accepted != turns || settled != turns || len(team.Ledger().Entries()) != turns, "actual execution not retained", accepted, settled)
 	checkpointLifetimeExact(t, h)
 	d := nativeDocument(t, h)
 	raw, err := json.Marshal(d)
@@ -76,7 +86,7 @@ func TestCheckpointCapacityDefaultActual500(t *testing.T) {
 	_, err = checkpointDecodeDocument(raw, checkpointReadLimits{})
 	journalError(t, err, nil)
 	t.Log("including history validation", time.Since(started), "bytes", d.Journal.Used.Bytes, "validation work", d.Journal.ValidationUsed)
-	current := CheckpointCollaborationOptions{CollaborationOptions: CollaborationOptions{Limits: &CollaborationLimits{MaxTotalNativeAttempts: 500, WorkTimeout: 8 * time.Minute}, WorkOwnership: &WorkOwnershipOptions{Validate: func(context.Context, WorkTransaction, WorkOwnershipSnapshot) error { return nil }}}}
+	current := CheckpointCollaborationOptions{CollaborationOptions: CollaborationOptions{Limits: &CollaborationLimits{MaxTotalNativeAttempts: turns, WorkTimeout: 8 * time.Minute}, WorkOwnership: &WorkOwnershipOptions{Validate: func(context.Context, WorkTransaction, WorkOwnershipSnapshot) error { return nil }}}}
 	r, req, calls := resumeCandidates(t, source, current, false)
 	req.Authority = NewCheckpointRecoveryAuthority(func(context.Context, CheckpointReservationView) (CheckpointRecoveryExclusion, error) {
 		return CheckpointRecoveryExclusion{Context: context.Background(), Release: func() {}}, nil
@@ -87,7 +97,7 @@ func TestCheckpointCapacityDefaultActual500(t *testing.T) {
 	snap := restored.Snapshot()
 	tx := WorkTransaction{ID: "resolved500", Revision: snap.WorkOwnership.Revision}
 	for _, f := range snap.WorkOwnership.Fences {
-		if f.WorkID == "actual-499" && f.Recovery != nil {
+		if f.WorkID == fmt.Sprintf("actual-%03d", turns-1) && f.Recovery != nil {
 			tx.Dispositions = append(tx.Dispositions, CheckpointDisposition{Target: *f.Recovery, Outcome: "settled"})
 		}
 	}
@@ -95,15 +105,16 @@ func TestCheckpointCapacityDefaultActual500(t *testing.T) {
 	journalError(t, err, nil)
 	snap = restored.Snapshot()
 	for _, a := range snap.WorkOwnership.Owners {
-		if a.WorkID == "actual-499" && !a.Retired {
-			tx = WorkTransaction{ID: "fresh501", Revision: snap.WorkOwnership.Revision, Continuation: &CheckpointContinuation{Incarnation: snap.Recovery.Incarnation, WorkID: a.WorkID, AssignmentID: a.AssignmentID, Epoch: a.Epoch, Revision: a.Revision, Participant: a.Participant, Content: "explicit new instruction after 500 real acceptances"}}
+		if a.WorkID == fmt.Sprintf("actual-%03d", turns-1) && !a.Retired {
+			tx = WorkTransaction{ID: "fresh501", Revision: snap.WorkOwnership.Revision, Continuation: &CheckpointContinuation{Incarnation: snap.Recovery.Incarnation, WorkID: a.WorkID, AssignmentID: a.AssignmentID, Epoch: a.Epoch, Revision: a.Revision, Participant: a.Participant, Content: "explicit new instruction after original real acceptances"}}
 		}
 	}
 	_, err = restored.ApplyWorkTransaction(context.Background(), tx)
 	journalError(t, err, nil)
 	out := collabReceive(t, restored.Outcomes())
 	journalError(t, out.Outcome.Err, ErrCollaborationLimit)
-	journalFailIf(t, restored.Snapshot().Limits.Accepted != 500 || len(team.Ledger().Entries()) != 500 || len(req.Bindings[0].Agent.c.team.Ledger().Entries()) != 0 || calls.Load() != 3, "fresh continuation reset actual500 count/accounting")
+	journalFailIf(t, restored.Snapshot().Limits.Accepted != uint64(turns) || len(team.Ledger().Entries()) != turns || len(req.Bindings[0].Agent.c.team.Ledger().Entries()) != 0 || calls.Load() != 3, "fresh continuation reset original count/accounting")
+	capturedCheckpoint(t, restored)
 }
 
 func TestCheckpointCapacityPhysicalBoundPrecedesNativeAcceptance(t *testing.T) {

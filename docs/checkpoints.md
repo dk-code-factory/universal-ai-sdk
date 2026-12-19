@@ -240,8 +240,8 @@ After exact host dispositions, pass a separate `WorkTransaction.Continuation` to
 `WorkID`, exact current slot's `AssignmentID`, `Epoch`, `Revision`, and participant,
 plus bounded new `Content`. Copy the complete current `WorkOwnership.Revision`
 into the transaction. Its new ID identifies the fresh native intent; do not reuse
-a prior native intent ID or the reserved `ping-` prefix. Legacy work without an
-original slot uses an empty assignment ID and epoch zero.
+a prior native intent ID or the reserved `ping-` prefix. The source must have an
+original ownership slot and its original ownership policy.
 
 Every independent historical fence must have a `not_started`, `settled`, or
 `failed` disposition. `keep_unresolved` and `abandon` prevent continuation.
