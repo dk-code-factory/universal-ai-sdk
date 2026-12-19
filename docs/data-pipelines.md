@@ -361,6 +361,100 @@ can omit source bytes while preserving provenance and marks `ContentOmitted`.
 `HistoryRetention`, `PinPolicy`, and `RetentionBudget` control history, leases,
 and `MaxBytes`/`OnFull`. Protected data is never silently evicted.
 
+Lifecycle archival is also opt-in. The host translates an observed external
+transition to an exact instance; the SDK does not query GitHub, interpret a key as
+a branch name, or infer closure from workflow state:
+
+```go
+policy.Lifecycle = data.LifecycleArchival{
+    Revision: "repository-events/v1",
+    MaxEvents: 4096,
+    Grace: map[data.LifecycleKind]time.Duration{
+        data.PRClosed:          24 * time.Hour,
+        data.BranchDeleted:     7 * 24 * time.Hour,
+        data.WorkflowCompleted: time.Hour,
+        data.ReleaseRetired:    30 * 24 * time.Hour,
+    },
+}
+// Set policy on PipelineSpec.Retention before Define, then Start the catalog.
+instance, err := pipeline.For("pull-request-42")
+if err != nil { return err }
+err = instance.RecordLifecycle(ctx, data.LifecycleEvent{
+    ID: "github-delivery-unique-id",
+    Sequence: 17,
+    PolicyRevision: "repository-events/v1",
+    Kind: data.PRClosed,
+    OccurredAt: closedAt,
+})
+```
+
+An empty `Grace` disables lifecycle archival. Otherwise `Revision` must be
+nonempty, `MaxEvents` positive, and each configured grace duration nonnegative;
+zero grace is immediate. Unsupported kinds are rejected. A key's event stream
+spans all four kinds and is scoped to its exact namespace, pipeline, and canonical
+data key. The host assigns a positive `Sequence` in authoritative transition
+order, independent of delivery order and timestamps. An event ID identifies one
+immutable payload. An exact retry, including an equivalent timestamp in another
+time zone, succeeds without changing state. Reusing an ID with different content,
+or a sequence with a different ID, returns `ErrConflict`. Lower sequences are
+receipted but do not replace the latest event. The same ID and sequence can be
+used independently for another exact key.
+
+The latest event makes optional snapshots, terminal proposal/run details, and
+unreferenced decisions eligible at `OccurredAt + grace`, including equality.
+`OccurredAt` is a nonzero host timestamp in years 1 through 9999, normalized to
+UTC. Future timestamps delay eligibility; a late delivery can already be eligible.
+No timestamp subtraction into a limited-duration counter is used for eligibility.
+Set `Reactivate: true` on a new higher-sequence event to cancel lifecycle
+eligibility, for example when a PR reopens or a branch is recreated. Reactivation
+does not restore collected history. A later closing event starts its own grace
+period. Ordinary age, idle, count, ephemeral, and budget rules remain independent;
+grace or reactivation does not suspend those rules. New reads and writes do not
+implicitly reactivate the host event stream.
+
+Re-registering a policy applies its current grace settings transactionally. If
+`Revision` changes, previous events become inapplicable until a new event with
+the current revision and a higher sequence arrives. New events for another
+revision return `ErrStale`; exact retries of previously accepted events still
+succeed. Changing grace settings without changing the revision reinterprets the
+latest event under those settings. Use a new revision when that reinterpretation
+is not intended. Disabling archival makes all old events inapplicable.
+
+Receipts persist across collection and process/store restarts, so retry identity
+and sequence conflicts remain detectable. `MaxEvents` bounds the lifetime receipt
+count for each exact key, including out-of-order events and prior policy revisions.
+Receipts also count toward pipeline and store byte/transaction limits. A new event
+that exceeds any limit returns `ErrLimit` and commits no event, version change, or
+deletion. Exact retries still succeed at the receipt bound. Provision receipt
+capacity for reopening and future transitions; to raise the bound, re-register
+with a larger `MaxEvents` (and a new revision if old closure should stop applying).
+No automatic receipt expiry resets the host's ordering or idempotency contract.
+File-store `ErrCommitUncertain` has the same retry semantics as other mutations:
+retry the identical event to establish its durable outcome.
+
+Archival eligibility grants no additional deletion authority. Current `Durable`
+primary heads, active reads and unexpired crashed-process leases, pending work,
+exact upstream evidence, and supporting decisions/approvals retain their existing
+protections. `instance.PinSnapshot(ctx, snapshotID, "release-audit")` adds a durable
+pin for an existing snapshot of that exact instance; it and its evidence survive
+catalog closure, owner exit, and file-store reopening without lease renewal.
+The name is scoped to the exact instance. Repeating the same name/snapshot is
+idempotent; rebinding it returns `ErrConflict`; a foreign or absent snapshot
+returns `ErrNotFound`. Only `instance.UnpinSnapshot(ctx, "release-audit")` releases
+it, and releasing an absent name succeeds. Durable pin metadata is charged to the
+pipeline/store budget and admission fails atomically when it cannot fit.
+
+Collection recomputes lifecycle eligibility and all protections inside its deletion
+transaction, including a reopen or pin added while ranking ran. Archival overrides
+optional snapshot count floors and thinning preferences. Budget enforcement in
+collection, admission, publication, and terminal bookkeeping puts archived optional
+history before other optional history across all keys in the pipeline; thinning
+and configured rank/cost order apply within each tier. Lifecycle and durable-pin
+changes invalidate completed custom rank plans. Terminal completion, cancellation,
+and shutdown continue to use intrinsic fallback without invoking host rank
+callbacks when a plan no longer applies. Protected-budget exhaustion rejects
+growth and rolls back attempted evictions.
+
 History thinning is opt-in:
 
 ```go
@@ -399,7 +493,8 @@ still collects optional history when references end.
 
 A byte budget can evict every optional snapshot, including dense history and
 representatives. Collection and admission/publication/terminal budget enforcement
-evict nonrepresentatives first, then dense snapshots and representatives; within
+evict archived optional history first. Within each lifecycle tier they evict
+nonrepresentatives first, then dense snapshots and representatives; within
 each group the configured eviction order applies across the whole pipeline,
 including different keys. Collection and ordinary admission/publication can use
 an applicable custom rank with any eviction mode. Terminal bookkeeping uses a

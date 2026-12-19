@@ -99,6 +99,7 @@ func Define[K, T any](catalog *Catalog, spec PipelineSpec[K, T]) (*Pipeline[K, T
 	if spec.Retention != nil {
 		policy = *spec.Retention
 	}
+	policy.Lifecycle = copyJSON(policy.Lifecycle)
 	if e = validateRetention(policy); e != nil {
 		return nil, e
 	}
@@ -141,6 +142,12 @@ func Define[K, T any](catalog *Catalog, spec PipelineSpec[K, T]) (*Pipeline[K, T
 	e = catalog.options.Store.update(context.Background(), func(st *storeState) error {
 		key := definitionKey(catalog.options.Namespace, spec.ID)
 		if old, ok := st.Definitions[key]; ok {
+			definition.LifecycleVersion = old.LifecycleVersion
+			if digest(old.Retention.Lifecycle) != digest(definition.Retention.Lifecycle) {
+				if err := bumpLifecycleVersion(&definition); err != nil {
+					return err
+				}
+			}
 			if old.ContractID != definition.ContractID || old.KeyID != definition.KeyID || old.Schema != definition.Schema || digest(old.Scope) != digest(definition.Scope) {
 				return ErrContractMismatch
 			}
@@ -158,7 +165,7 @@ func Define[K, T any](catalog *Catalog, spec PipelineSpec[K, T]) (*Pipeline[K, T
 func (p *Pipeline[K, T]) describe() (string, string) { return p.spec.Name, p.spec.Description }
 func (p *Pipeline[K, T]) retention() RetentionPolicy { return p.policy }
 func (p *Pipeline[K, T]) matchesRanking(d storedDefinition) bool {
-	return p.spec.Revision == d.Revision && p.rankingPolicyID == d.RankingPolicyID && p.policy.Snapshots.Eviction == d.Retention.Snapshots.Eviction && p.policy.Snapshots.CostUnit == d.Retention.Snapshots.CostUnit && p.policy.Snapshots.Thinning == d.Retention.Snapshots.Thinning
+	return digest(p.policy.Lifecycle) == digest(d.Retention.Lifecycle) && p.spec.Revision == d.Revision && p.rankingPolicyID == d.RankingPolicyID && p.policy.Snapshots.Eviction == d.Retention.Snapshots.Eviction && p.policy.Snapshots.CostUnit == d.Retention.Snapshots.CostUnit && p.policy.Snapshots.Thinning == d.Retention.Snapshots.Thinning
 }
 func (p *Pipeline[K, T]) snapshotRank(s SnapshotInfo) float64 {
 	if p.policy.Snapshots.Rank != nil {

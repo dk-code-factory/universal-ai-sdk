@@ -554,6 +554,7 @@ type RetentionBudget struct {
 	OnFull   BudgetAction
 }
 type RetentionPolicy struct {
+	Lifecycle LifecycleArchival
 	Snapshots SnapshotRetention
 	Sources   SourceRetention
 	History   HistoryRetention
