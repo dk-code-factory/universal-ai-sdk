@@ -157,7 +157,7 @@ func (i *Instance[K, T]) refresh(ctx context.Context, o RefreshOptions, readPin 
 		lastSuccessful = instance.LastSuccess
 		instance.Generation++
 		generation = instance.Generation
-		if e := pipelineBudget(st, i.address, i.pipeline.policy.Budget.MaxBytes, order); e != nil {
+		if e := pipelineBudget(st, i.address, i.pipeline.policy.Budget.MaxBytes, i.pipeline.currentBudgetOrder(st, order)); e != nil {
 			return e
 		}
 		if st.Snapshots[base] == nil {
@@ -413,7 +413,7 @@ func (i *Instance[K, T]) refresh(ctx context.Context, o RefreshOptions, readPin 
 				if err := bindReadPin(st, id); err != nil {
 					return err
 				}
-				return pipelineBudget(st, i.address, i.pipeline.policy.Budget.MaxBytes, order)
+				return pipelineBudget(st, i.address, i.pipeline.policy.Budget.MaxBytes, i.pipeline.currentBudgetOrder(st, order))
 			}
 		}
 		if existing := st.Builds[buildKey]; existing != "" {
@@ -442,7 +442,7 @@ func (i *Instance[K, T]) refresh(ctx context.Context, o RefreshOptions, readPin 
 				if err := bindReadPin(st, id); err != nil {
 					return err
 				}
-				return pipelineBudget(st, i.address, i.pipeline.policy.Budget.MaxBytes, order)
+				return pipelineBudget(st, i.address, i.pipeline.policy.Budget.MaxBytes, i.pipeline.currentBudgetOrder(st, order))
 			}
 		}
 		pending := 0
@@ -494,7 +494,7 @@ func (i *Instance[K, T]) refresh(ctx context.Context, o RefreshOptions, readPin 
 		if err := bindReadPin(st, id); err != nil {
 			return err
 		}
-		return pipelineBudget(st, i.address, i.pipeline.policy.Budget.MaxBytes, order)
+		return pipelineBudget(st, i.address, i.pipeline.policy.Budget.MaxBytes, i.pipeline.currentBudgetOrder(st, order))
 	})
 	if e != nil {
 		return nil, e
@@ -597,7 +597,7 @@ func (i *Instance[K, T]) ingest(id RunID, inputs []capturedInput[K, T], previous
 			if attempt == 0 {
 				st.Runs[id].Outcome.Proposals = append(st.Runs[id].Outcome.Proposals, receipt.ID)
 			}
-			return pipelineBudget(st, i.address, i.pipeline.policy.Budget.MaxBytes, order)
+			return pipelineBudget(st, i.address, i.pipeline.policy.Budget.MaxBytes, i.pipeline.currentBudgetOrder(st, order))
 		})
 		if e != nil {
 			return

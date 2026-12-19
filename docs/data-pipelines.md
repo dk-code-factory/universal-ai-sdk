@@ -353,13 +353,62 @@ A nil retention policy selects these defaults:
 An explicit `RetentionPolicy` replaces defaults. Zero age/idle/history/source
 TTLs disable their corresponding expiry. Pin lease and renewal must be positive,
 with renewal shorter than lease. `SnapshotRetention` has `KeepLast`, `MaxAge`,
-`IdleTTL`, `Eviction` (`LeastRecentlyUsed`, `OldestFirst`, or
+`IdleTTL`, `Thinning`, `Eviction` (`LeastRecentlyUsed`, `OldestFirst`, or
 `CheapestToRebuild`), `CostUnit`, and optional `Rank`
 callback. Ranking runs outside locks and protection is rechecked before deletion.
 `SourceRetention` selects `CapturedEvidence` or `ReferenceMetadata`; the latter
 can omit source bytes while preserving provenance and marks `ContentOmitted`.
 `HistoryRetention`, `PinPolicy`, and `RetentionBudget` control history, leases,
 and `MaxBytes`/`OnFull`. Protected data is never silently evicted.
+
+History thinning is opt-in:
+
+```go
+policy.Snapshots.Thinning = data.HistoryThinning{
+    Recent:   48 * time.Hour,
+    Interval: 7 * 24 * time.Hour,
+}
+```
+
+Thinning uses each immutable snapshot's persisted `CreatedAt`, not its last
+access, publication revision, or rebuild observation. Each collection or budget
+transaction samples the current clock once for selection. Snapshots at or after
+`now - Recent` are dense, including equality and future timestamps. Older
+snapshots are grouped separately for each exact namespace, pipeline, and data
+key. Fixed UTC intervals start at `0001-01-01T00:00:00Z`, the anchor used by Go's
+`time.Time.Truncate`; each bucket includes its start and excludes its end. This
+anchor also defines non-day intervals and dates before the Unix epoch without
+nanosecond timestamp overflow. In each bucket the greatest `CreatedAt` wins;
+equal timestamps choose the lexically smallest snapshot ID. Time zones do not
+change the selection. All snapshots participate, including protected and dense
+ones: a protected representative does not require an additional optional copy.
+Fixed buckets and immutable tie-breakers make collection reproducible after
+reopening the same store and idempotent while the policy, time eligibility, and
+stored membership stay unchanged.
+
+The zero `HistoryThinning` disables thinning. `Interval` must be positive when
+`Recent` is nonzero; negative durations are invalid. `Recent: 0` with a positive
+interval selects sparse older history without a recent window. With thinning
+enabled, `KeepLast` is a minimum history count, not a cap: dense snapshots and
+interval representatives can retain more. As before, protected current heads
+do not consume that count, while other protected history does. Above this floor,
+collection removes optional nonrepresentatives in the configured eviction order.
+`MaxAge` and `IdleTTL` remain independent expiry rules and can remove optional
+representatives or dense snapshots below the count floor. `Ephemeral` mode
+still collects optional history when references end.
+
+A byte budget can evict every optional snapshot, including dense history and
+representatives. Collection and admission/publication/terminal budget enforcement
+evict nonrepresentatives first, then dense snapshots and representatives; within
+each group the configured custom rank, cost, oldest-first or LRU order applies.
+Thinning preferences are recomputed from the current transaction state even when
+a completed custom rank plan is available. Collection also discards precomputed
+custom ranks after a policy, definition, or eligible-membership change. Explicit
+pins, unexpired crashed-owner leases, pending work, durable heads, exact upstream
+dependencies, and supporting sources, decisions and approvals keep their existing
+protections regardless of representative selection. Current protection and heads
+are checked in the deletion transaction. If protected state exhausts the byte
+budget, growth still fails with `ErrLimit`; thinning does not relax that limit.
 
 Cost-aware eviction is opt-in and applies to the same eligible history and
 budget candidates as the other policies. For example, with all the other
