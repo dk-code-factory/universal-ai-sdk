@@ -380,7 +380,7 @@ func TestLifecycleConcurrentReopenAndDurablePin(t *testing.T) {
 	}
 }
 
-func lifecycleFileFixture(t *testing.T, store *Store) (*Catalog, *Instance[string, testValue]) {
+func lifecycleFileFixture(t *testing.T, store *Store, modifiers ...func(*RetentionPolicy)) (*Catalog, *Instance[string, testValue]) {
 	t.Helper()
 	c, err := New(Options{Store: store, Namespace: "lifecycle-file"})
 	if err != nil {
@@ -388,6 +388,9 @@ func lifecycleFileFixture(t *testing.T, store *Store) (*Catalog, *Instance[strin
 	}
 	t.Cleanup(func() { _ = c.Close() })
 	p := lifecyclePolicy()
+	for _, modify := range modifiers {
+		modify(&p)
+	}
 	pipeline, err := Define(c, PipelineSpec[string, testValue]{ID: "facts", Revision: "1", Key: StringKey(), Contract: testContract(t), Guard: acceptGuard(), Retention: &p})
 	if err != nil {
 		t.Fatal(err)
@@ -880,13 +883,213 @@ func TestLifecycleReceiptAndPinCapacityRollback(t *testing.T) {
 			t.Fatal("metadata admission partially committed")
 		}
 	}
-	// Store transaction capacity also rejects atomically, independently of the
-	// pipeline policy; lowering this test store limit simulates exhausted capacity.
-	c.options.Store.options.MaxTransactionBytes = 1
-	if err := i.RecordLifecycle(context.Background(), lifecycleEvent("store-full", 1, PRClosed)); !errors.Is(err, ErrLimit) {
+	// Disable the pipeline limit and admit a receipt before exercising the
+	// independent store transaction limit with a different valid event.
+	if err := c.options.Store.update(context.Background(), func(st *storeState) error {
+		d := st.Definitions[definitionKey("test", "facts")]
+		d.Retention.Budget.MaxBytes = 0
+		st.Definitions[definitionKey("test", "facts")] = d
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	recordLifecycle(t, i, lifecycleEvent("pipeline-admits", 1, PRClosed))
+	before = lifecycleDigest(t, c.options.Store)
+	store := c.options.Store
+	store.mu.Lock()
+	oldLimit := store.options.MaxTransactionBytes
+	store.options.MaxTransactionBytes = 1
+	store.mu.Unlock()
+	defer func() { store.mu.Lock(); store.options.MaxTransactionBytes = oldLimit; store.mu.Unlock() }()
+	event := lifecycleEvent("store-full", 2, PRClosed)
+	if err := i.RecordLifecycle(context.Background(), event); !errors.Is(err, ErrLimit) {
 		t.Fatalf("store capacity admitted event: %v", err)
 	}
-	if lifecycleDigest(t, c.options.Store) != before {
+	if lifecycleDigest(t, store) != before {
 		t.Fatal("store capacity failure partially committed")
+	}
+	store.mu.Lock()
+	store.options.MaxTransactionBytes = oldLimit
+	store.mu.Unlock()
+	// The identical event succeeds after changing only store capacity, proving
+	// the failed attempt reached the store limit rather than pipeline admission.
+	recordLifecycle(t, i, event)
+	if lifecycleDigest(t, store) == before {
+		t.Fatal("restored capacity did not admit event")
+	}
+
+}
+
+func TestLifecycleRevisionReuseRequiresNewEvent(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"memory", "file"} {
+		t.Run(kind, func(t *testing.T) {
+			if kind == "file" && runtime.GOOS != "linux" {
+				t.Skip("file store requires Linux")
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			var store *Store
+			var err error
+			directory := filepath.Join(t.TempDir(), "store")
+			if kind == "file" {
+				store, err = OpenFileStore(ctx, directory, StoreOptions{})
+			} else {
+				store, err = NewMemoryStore(StoreOptions{})
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = store.Close() })
+			customRank := func(p *RetentionPolicy) {
+				p.Snapshots.Eviction = CheapestToRebuild
+				p.Snapshots.Rank = func(SnapshotInfo) float64 { return 0 }
+			}
+			c, i := lifecycleFileFixture(t, store, customRank)
+			publish(t, i, "old", put("old", "history", 0))
+			head := publish(t, i, "head", put("head", "current", 0)).PublishedSnapshot
+			before := thinningIDs(t, c)
+			event := lifecycleEvent("original-A", 1, PRClosed)
+			recordLifecycle(t, i, event)
+			policy := i.pipeline.policy
+			redefine := func(next LifecycleArchival) {
+				t.Helper()
+				other, err := New(Options{Store: store, Namespace: c.options.Namespace})
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = other.Close() })
+				spec := i.pipeline.spec
+				replacement := policy
+				replacement.Lifecycle = next
+				spec.Retention = &replacement
+				if _, err = Define(other, spec); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err = i.pipeline.budgetOrder(ctx); err != nil {
+				t.Fatal(err)
+			}
+			plan := i.pipeline.lastBudgetOrder()
+			if err = store.read(ctx, func(st *storeState) error {
+				if len(plan.order(st, i.address)) == 0 {
+					t.Fatal("custom plan was not applicable before transition")
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			versionB := copyJSON(policy.Lifecycle)
+			versionB.Revision = "host-v2"
+			redefine(versionB)
+			redefine(policy.Lifecycle)
+			if err = store.read(ctx, func(st *storeState) error {
+				d := st.Definitions[definitionKey(c.options.Namespace, i.address.PipelineID)]
+				// Hold registration fixed to distinguish transition invalidation from
+				// the independently refreshed callback registration identity.
+				d.RankingPolicyID = plan.Registration
+				if plan.matches(d, c.options.Namespace, i.address.PipelineID) {
+					t.Fatal("revision rollback retained stale rank plan")
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if kind == "file" {
+				if err = c.Close(); err != nil {
+					t.Fatal(err)
+				}
+				if err = store.Close(); err != nil {
+					t.Fatal(err)
+				}
+				store, err = OpenFileStore(ctx, directory, StoreOptions{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				c, i = lifecycleFileFixture(t, store, customRank)
+			}
+			// Old retries must not adopt a later policy transition's identity.
+			recordLifecycle(t, i, event)
+			if _, err = c.Collect(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if got := thinningIDs(t, c); !reflect.DeepEqual(got, before) {
+				t.Fatalf("A-to-B-to-A revived old closure: got %v want %v", got, before)
+			}
+			event.ID = "new-A"
+			event.Sequence = 2
+			recordLifecycle(t, i, event)
+			if _, err = c.Collect(ctx); err != nil {
+				t.Fatal(err)
+			}
+			requireThinningIDs(t, c, head)
+			latest := publish(t, i, "latest", put("latest", "current", 0)).PublishedSnapshot
+			before = thinningIDs(t, c)
+			redefine(LifecycleArchival{})
+			redefine(policy.Lifecycle)
+			recordLifecycle(t, i, event)
+			if _, err = c.Collect(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if got := thinningIDs(t, c); !reflect.DeepEqual(got, before) {
+				t.Fatalf("disable/re-enable revived old closure: got %v want %v", got, before)
+			}
+			event.ID = "after-enable"
+			event.Sequence = 3
+			recordLifecycle(t, i, event)
+			longer := copyJSON(policy.Lifecycle)
+			longer.Grace[PRClosed] = 24 * time.Hour
+			redefine(longer)
+			if _, err = c.Collect(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if got := thinningIDs(t, c); !reflect.DeepEqual(got, before) {
+				t.Fatal("same-revision grace extension did not reinterpret current event")
+			}
+			// The current event remains applicable when only grace changes under the
+			// same revision, so shortening grace must archive without another event.
+			shorter := copyJSON(policy.Lifecycle)
+			shorter.Grace[PRClosed] = 0
+			redefine(shorter)
+			if _, err = c.Collect(ctx); err != nil {
+				t.Fatal(err)
+			}
+			requireThinningIDs(t, c, latest)
+		})
+	}
+}
+
+func TestLifecyclePolicyEpochOverflowRollsBack(t *testing.T) {
+	t.Parallel()
+	p := lifecyclePolicy()
+	c, i := fixture(t, func(spec *PipelineSpec[string, testValue]) { spec.Retention = &p })
+	if err := c.options.Store.update(context.Background(), func(st *storeState) error {
+		d := st.Definitions[definitionKey("test", "facts")]
+		d.LifecycleEpoch = ^uint64(0)
+		st.Definitions[definitionKey("test", "facts")] = d
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	before := lifecycleDigest(t, c.options.Store)
+	other, err := New(Options{Store: c.options.Store, Namespace: c.options.Namespace})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	spec := i.pipeline.spec
+	p.Lifecycle.Revision = "overflow"
+	spec.Retention = &p
+	if _, err = Define(other, spec); !errors.Is(err, ErrLimit) {
+		t.Fatalf("epoch overflow: %v", err)
+	}
+	if lifecycleDigest(t, c.options.Store) != before {
+		t.Fatal("epoch overflow partially changed policy")
+	}
+	// A same-revision grace edit needs no new transition counter value.
+	p.Lifecycle.Revision = "host-v1"
+	p.Lifecycle.Grace[PRClosed] = 0
+	if _, err = Define(other, spec); err != nil {
+		t.Fatal(err)
 	}
 }

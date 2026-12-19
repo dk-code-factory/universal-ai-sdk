@@ -42,9 +42,10 @@ type LifecycleEvent struct {
 }
 
 type storedLifecycle struct {
-	Address Address
-	Current LifecycleEvent
-	Events  map[string]LifecycleEvent
+	CurrentEpoch uint64 `json:"CurrentEpoch,omitempty"`
+	Address      Address
+	Current      LifecycleEvent
+	Events       map[string]LifecycleEvent
 }
 type storedDurablePin struct {
 	Address  Address
@@ -128,6 +129,7 @@ func (i *Instance[K, T]) RecordLifecycle(ctx context.Context, event LifecycleEve
 		state.Events[event.ID] = event
 		if event.Sequence > state.Current.Sequence {
 			state.Current = event
+			state.CurrentEpoch = definition.LifecycleEpoch
 			if err := bumpLifecycleVersion(&definition); err != nil {
 				return err
 			}
@@ -146,11 +148,12 @@ func lifecycleEligible(st *storeState, address Address, now time.Time) bool {
 	if state == nil || state.Address != address || state.Current.Reactivate {
 		return false
 	}
-	policy := st.Definitions[definitionKey(address.Namespace, address.PipelineID)].Retention.Lifecycle
+	definition := st.Definitions[definitionKey(address.Namespace, address.PipelineID)]
+	policy := definition.Retention.Lifecycle
 	grace, ok := policy.Grace[state.Current.Kind]
 	// Compare time values instead of subtracting timestamps into a duration;
 	// this also preserves the inclusive boundary for timestamps centuries apart.
-	return ok && state.Current.PolicyRevision == policy.Revision && !now.Before(state.Current.OccurredAt.Add(grace))
+	return ok && state.CurrentEpoch == definition.LifecycleEpoch && state.Current.PolicyRevision == policy.Revision && !now.Before(state.Current.OccurredAt.Add(grace))
 }
 
 // PinSnapshot durably retains an exact snapshot and its evidence. Name is scoped

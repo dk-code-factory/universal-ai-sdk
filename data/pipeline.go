@@ -143,6 +143,15 @@ func Define[K, T any](catalog *Catalog, spec PipelineSpec[K, T]) (*Pipeline[K, T
 		key := definitionKey(catalog.options.Namespace, spec.ID)
 		if old, ok := st.Definitions[key]; ok {
 			definition.LifecycleVersion = old.LifecycleVersion
+			definition.LifecycleEpoch = old.LifecycleEpoch
+			// Revision transitions require a new authoritative event, even when a
+			// previous revision label is reused after disabling or reconfiguration.
+			if old.Retention.Lifecycle.Revision != definition.Retention.Lifecycle.Revision {
+				if definition.LifecycleEpoch == ^uint64(0) {
+					return ErrLimit
+				}
+				definition.LifecycleEpoch++
+			}
 			if digest(old.Retention.Lifecycle) != digest(definition.Retention.Lifecycle) {
 				if err := bumpLifecycleVersion(&definition); err != nil {
 					return err

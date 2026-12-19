@@ -416,8 +416,12 @@ implicitly reactivate the host event stream.
 
 Re-registering a policy applies its current grace settings transactionally. If
 `Revision` changes, previous events become inapplicable until a new event with
-the current revision and a higher sequence arrives. New events for another
-revision return `ErrStale`; exact retries of previously accepted events still
+the current revision and a higher sequence arrives. A persisted transition epoch
+prevents an A → B → A revision rollback, or disabling and re-enabling the same
+revision, from reviving a previous closing event. Exact retries cannot retag the
+current event into a later transition. Exhausting the transition counter returns
+`ErrLimit` and leaves the prior policy intact. New events for another revision
+return `ErrStale`; exact retries of previously accepted events still
 succeed. Changing grace settings without changing the revision reinterprets the
 latest event under those settings. Use a new revision when that reinterpretation
 is not intended. Disabling archival makes all old events inapplicable.

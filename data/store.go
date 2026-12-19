@@ -13,6 +13,7 @@ import (
 )
 
 type storedDefinition struct {
+	LifecycleEpoch   uint64 `json:"LifecycleEpoch,omitempty"`
 	LifecycleVersion uint64
 	RankingPolicyID  string `json:"RankingPolicyID,omitempty"`
 	HasCustomRank    bool   `json:"HasCustomRank,omitempty"`
