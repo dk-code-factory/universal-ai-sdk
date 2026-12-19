@@ -343,12 +343,12 @@ func (h *Collaboration) checkpointCoverageLocked(snapshot checkpointJournalSnaps
 		}
 		for _, a := range allWorkAssignments(w) {
 			v := a.row
-			if !w.historical {
+			if !a.historical {
 				v.Unowned = a.lease == nil
 			}
 			v.Retired, v.ContinuationBlocked = a.retired, a.blocked
 			p, err := checkpointProjectAssignment(snapshot.Options.Content, w.row.WorkID, v, a.content)
-			if w.historical {
+			if a.historical {
 				// Omitted source strings are unknown, not known empty values. The
 				// immutable source owner certifies their original markers.
 				actual := index["assignment:"+v.AssignmentID+"-"+strconv.FormatUint(v.Epoch, 10)].Assignment

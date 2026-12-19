@@ -8,9 +8,15 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func resumeCandidates(t *testing.T, source *Checkpoint, options CheckpointCollaborationOptions, generic bool, replacements ...*ReplacementOptions) (*CheckpointReservation, CheckpointResumeRequest, *atomic.Int32) {
+	t.Helper()
+	return resumeCandidatesBackend(t, source, options, generic, nil, replacements...)
+}
+
+func resumeCandidatesBackend(t *testing.T, source *Checkpoint, options CheckpointCollaborationOptions, generic bool, backend Backend, replacements ...*ReplacementOptions) (*CheckpointReservation, CheckpointResumeRequest, *atomic.Int32) {
 	t.Helper()
 	p := new(CheckpointPreparation)
 	configuration := NewCheckpointRecoveryConfiguration(options, SupervisorOptions{})
@@ -19,12 +25,13 @@ func resumeCandidates(t *testing.T, source *Checkpoint, options CheckpointCollab
 	}
 	pr := preparationRequest(t, source)
 	pr.Policies = authorityIdentities(t, source)
+
 	h, receipt, err := p.PrepareRecovery(context.Background(), pr, configuration)
 	journalError(t, err, nil)
 	t.Cleanup(func() { collabClose(t, h) })
 	calls := new(atomic.Int32)
 	approve := func(context.Context, CheckpointReservationView) error { calls.Add(1); return nil }
-	req := CheckpointReservationRequest{ID: "resume-candidates", Preparation: receipt, ValidateRecovery: approve, ValidateGrants: approve, ValidateProfile: approve}
+	req := CheckpointReservationRequest{ID: "resume-candidates", Timeout: 5 * time.Minute, Preparation: receipt, ValidateRecovery: approve, ValidateGrants: approve, ValidateProfile: approve}
 	d, err := checkpointDecodeDocument(source.Payload(), checkpointReadLimits{})
 	journalError(t, err, nil)
 	for _, row := range d.Records {
@@ -34,6 +41,10 @@ func resumeCandidates(t *testing.T, source *Checkpoint, options CheckpointCollab
 		}
 		var ops []CollaborationOperation
 		for _, name := range v.Operations {
+			if name == "work" {
+				ops = append(ops, CollaborationWorkOperation())
+				continue
+			}
 			ops = append(ops, CollaborationOperation{Name: name, InputSchema: map[string]any{"type": "object"}, Execute: func(context.Context, CollaborationInvocation, json.RawMessage) (any, error) {
 				calls.Add(1000)
 				return nil, errors.New("replayed operation")
@@ -49,10 +60,14 @@ func resumeCandidates(t *testing.T, source *Checkpoint, options CheckpointCollab
 		if v.Role == "supervisor" {
 			config.OutputSchema = CoordinatorOutputSchema()
 		}
-		team, err := New(Options{Agents: map[string]AgentConfig{"same": config}, Backend: backendFunc(func(context.Context, Request, func(Event)) (Response, error) {
-			calls.Add(10000)
-			return Response{}, errors.New("replayed native work")
-		})})
+		runner := backend
+		if runner == nil {
+			runner = backendFunc(func(context.Context, Request, func(Event)) (Response, error) {
+				calls.Add(10000)
+				return Response{}, errors.New("replayed native work")
+			})
+		}
+		team, err := New(Options{Agents: map[string]AgentConfig{"same": config}, Backend: runner, Prices: testPrices()})
 		journalError(t, err, nil)
 		t.Cleanup(func() { _ = team.Close() })
 		agent, err := team.Start(context.Background(), "same")

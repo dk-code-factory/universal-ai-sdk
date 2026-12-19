@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strconv"
 )
 
 func (h *Collaboration) pipelineEligibleLocked(w *collaborationWork, a *assignedAssignment) bool {
@@ -33,6 +34,9 @@ func (h *Collaboration) pipelinePromptLocked(w *collaborationWork, a *assignedAs
 		Input                         json.RawMessage
 		Tools                         string
 	}{w.row.WorkID, r.row.StageID, a.row.AssignmentID, w.row.Goal, a.row.Epoch, a.row.Responsibility, a.content, data, "Use work.inspect/progress/change/completion with your exact assignmentId and epoch. Native answers and reports never set host work status."}
+	if w.freshInstructions {
+		notice.Goal, notice.Responsibility = a.content, a.content
+	}
 	encoded, err := json.Marshal(notice)
 	if err != nil || len(encoded) > h.options.Delivery.MaxIntentBytes {
 		return nil
@@ -688,8 +692,12 @@ func (h *Collaboration) advancePipelineLocked() {
 			}
 		}
 		if all && w.callbacks == 0 && w.assigned.workers == 0 {
-			if w.assigned.reports[workReportKey("host", 0, "pipeline-final")] == nil {
-				_, err := h.admitWorkReportLocked(w, WorkReport{Host: true, Proposal: WorkStatusProposal{WorkID: w.row.WorkID, Revision: w.assigned.row.Revision, Key: "pipeline-final", Kind: "completion", Content: "All pipeline stage dispositions are available for final host policy"}})
+			key := "pipeline-final"
+			if w.freshInstructions {
+				key += "-" + strconv.FormatUint(w.assigned.assignments[0].row.Epoch, 10)
+			}
+			if w.assigned.reports[workReportKey("host", 0, key)] == nil {
+				_, err := h.admitWorkReportLocked(w, WorkReport{Host: true, Proposal: WorkStatusProposal{WorkID: w.row.WorkID, Revision: w.assigned.row.Revision, Key: key, Kind: "completion", Content: "All pipeline stage dispositions are available for final host policy"}})
 				if err != nil {
 					h.assignedCancelLocked(w, err)
 				}

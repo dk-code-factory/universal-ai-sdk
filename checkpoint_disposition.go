@@ -115,6 +115,12 @@ func (h *Collaboration) checkpointRecoveryTarget(f *ownershipFence) CheckpointRe
 }
 
 func (h *Collaboration) prepareWorkTransactionLocked(input WorkTransaction, e CoordinatorEffects) (*workEffectsPlan, error) {
+	if input.Continuation != nil {
+		if hasWorkEffects(e) || len(input.Dispositions) != 0 {
+			return nil, ErrWorkOwnership
+		}
+		return h.prepareCheckpointContinuationLocked(input)
+	}
 	if len(input.Dispositions) == 0 {
 		return h.prepareWorkEffectsLocked(e)
 	}

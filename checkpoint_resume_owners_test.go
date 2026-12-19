@@ -142,7 +142,9 @@ func TestCheckpointResumeActualMultiAssigneeReportsTimersAndCounts(t *testing.T)
 			if mode.replace {
 				candidate = replacementCandidate(t, f, "a", true)
 			}
-			input <- assignedInput("multi", false)
+			work := assignedInput("multi", false)
+			work.Assignments[1].Supervisor = true
+			input <- work
 			journalFailIf(t, !collabReceive(t, f.h.AssignedAdmissions()).Admitted, "multi admission rejected")
 			sessions := map[string]collaborationToolSession{}
 			for range 2 {
@@ -218,7 +220,7 @@ func TestCheckpointResumeActualMultiAssigneeReportsTimersAndCounts(t *testing.T)
 				journalFailIf(t, len(work.History) != len(original.AssignedWork[i].History), "retired slots lost", work)
 				for j, a := range work.Assignments {
 					old := original.AssignedWork[i].Assignments[j]
-					journalFailIf(t, a.AssignmentID != old.AssignmentID || a.AgentID != old.AgentID || a.Epoch != old.Epoch || !a.ContinuationBlocked, "original slot retargeted", a)
+					journalFailIf(t, a.AssignmentID != old.AssignmentID || a.AgentID != old.AgentID || a.Epoch != old.Epoch || a.Supervisor != old.Supervisor || !a.ContinuationBlocked, "original slot retargeted", a)
 				}
 			}
 			for _, timer := range s.WorkLiveness {

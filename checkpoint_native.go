@@ -309,6 +309,9 @@ func (h *Collaboration) checkpointNativeIntentLocked(r *collaborationIntentReque
 	if r.intent.ping != nil {
 		observer.id = "ping-" + observer.liveness.PingID
 	}
+	if a := r.intent.assignment; a != nil && a.freshIntentID != "" && checkpointOneOf(r.intent.kind, "work", "assignment") {
+		observer.id = a.freshIntentID
+	}
 	if b != nil {
 		if err = observer.observe("intent", "", false, nil, nil); err != nil {
 			return err

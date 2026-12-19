@@ -336,27 +336,23 @@ func (h *Collaboration) checkpointRecoveryBoundRows() ([]checkpointStateRecord, 
 	if h.limits == nil {
 		return rows, nil
 	}
-	counts, err := h.limits.checkpointRows(nil, h.journal.snapshot.Position.JournalSequence+1, "")
-	if err != nil {
-		return nil, err
-	}
-	previous := map[string]*checkpointLifetime{}
+	// Preserve each shard's historical totals; only narrowed bounds change rows.
 	for _, row := range h.journal.rows {
-		if row.Limit != nil && row.Limit.Lifetime != nil {
-			previous[row.ID] = row.Limit.Lifetime
+		if row.Limit == nil || row.Limit.Lifetime == nil {
+			continue
 		}
-	}
-	for _, row := range counts {
-		if old := previous[row.ID]; old != nil {
-			before, after := *old, *row.Limit.Lifetime
-			before.Revision, after.Revision = 0, 0
-			if reflect.DeepEqual(before, after) {
-				row.Limit = nil
-			}
+		narrowed, err := checkpointRecoveryLifetimeValue(row.Limit.Lifetime, checkpointLifetimeEffective(h.limits.effective))
+		if err != nil {
+			return nil, err
 		}
-		if row.Limit != nil {
-			rows = append(rows, row)
+		if reflect.DeepEqual(narrowed, row.Limit.Lifetime) {
+			continue
 		}
+		narrowed.Revision = h.journal.snapshot.Position.JournalSequence + 1
+		limit := *row.Limit
+		limit.Lifetime = narrowed
+		row.Limit = &limit
+		rows = append(rows, row)
 	}
 	return rows, nil
 }
