@@ -228,8 +228,13 @@ func publicInstalledProfile(t *testing.T, profile string, generic, content bool)
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
-	if profile == "pipeline" && (len(h.PipelineSnapshot()) != 1 || len(h.PipelineSnapshot()[0].Pipeline) != 1 || h.PipelineSnapshot()[0].Pipeline[0].StageID != "inspect") {
-		t.Fatal("installed graph was not used for fresh admission", h.PipelineSnapshot())
+	if profile == "pipeline" {
+		// Admission publishes the graph's stage binding before the engine's
+		// next advance creates transform evidence. Inspect that binding now.
+		rows := h.PipelineSnapshot()
+		if len(rows) != 1 || len(rows[0].Assignments) != 1 || rows[0].Assignments[0].PipelineStageID != "inspect" {
+			t.Fatal("installed graph was not used for fresh admission", rows)
+		}
 	}
 	tick := time.NewTicker(time.Millisecond)
 	defer tick.Stop()
@@ -252,6 +257,25 @@ func publicInstalledProfile(t *testing.T, profile string, generic, content bool)
 		}
 	}
 	if profile == "pipeline" {
+		// Actual native return requires a committed transform. Verify the
+		// installed graph's exact stage and input after that execution barrier.
+		rows := h.PipelineSnapshot()
+		if len(rows) != 1 || len(rows[0].Assignments) != 1 {
+			t.Fatal("fresh pipeline work or stage binding disappeared", rows)
+		}
+		transforms := 0
+		for _, record := range rows[0].Pipeline {
+			if record.Kind != "transform" {
+				continue
+			}
+			transforms++
+			if record.StageID != "inspect" || record.State != "committed" || record.Err != nil || record.Value.Kind != agents.PipelineText || record.Value.Text != "fresh root" || record.WorkID != "new-root" || record.AssignmentID != rows[0].Assignments[0].AssignmentID {
+				t.Fatal("installed graph transform did not drive fresh execution", record)
+			}
+		}
+		if transforms != 1 {
+			t.Fatal("installed graph transform evidence missing or duplicated", rows)
+		}
 		select {
 		case result := <-h.WorkStatusResults():
 			if result.State != "rejected" || !errors.Is(result.Err, hostRefusal) {

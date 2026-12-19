@@ -3,6 +3,7 @@ package data
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"sort"
 	"time"
 )
@@ -16,6 +17,10 @@ func defaultRetention() RetentionPolicy {
 	}
 }
 func validateRetention(p RetentionPolicy) error {
+	thinning := p.Snapshots.Thinning
+	if thinning.Recent < 0 || thinning.Interval < 0 || thinning.Recent > 0 && thinning.Interval == 0 {
+		return ErrInvalidConfig
+	}
 	if p.Snapshots.KeepLast < 0 || p.Snapshots.MaxAge < 0 || p.Snapshots.IdleTTL < 0 || p.Sources.UnreferencedTTL < 0 || p.History.RejectedProposalTTL < 0 || p.History.RunDetailsTTL < 0 || p.History.DecisionTTL < 0 || p.Pins.LeaseDuration <= 0 || p.Pins.RenewEvery <= 0 || p.Pins.RenewEvery >= p.Pins.LeaseDuration || p.Budget.MaxBytes < 0 {
 		return ErrInvalidConfig
 	}
@@ -375,6 +380,7 @@ func pipelineBudget(st *storeState, a Address, max int64, orders ...[]SnapshotID
 	protected := protectedSnapshots(st, now)
 	definition := st.Definitions[definitionKey(a.Namespace, a.PipelineID)]
 	policy := definition.Retention.Snapshots
+	preferred := thinnedHistory(st, now)
 	candidates := []*storedSnapshot{}
 	for id, snapshot := range st.Snapshots {
 		if snapshot.Info.Address.Namespace == a.Namespace && snapshot.Info.Address.PipelineID == a.PipelineID && !protected[id] {
@@ -394,7 +400,13 @@ func pipelineBudget(st *storeState, a Address, max int64, orders ...[]SnapshotID
 			break
 		}
 	}
+	if definition.HasCustomRank && !rankComplete {
+		rank = map[SnapshotID]int{}
+	}
 	sort.Slice(candidates, func(i, j int) bool {
+		if preferred[candidates[i].Info.ID] != preferred[candidates[j].Info.ID] {
+			return !preferred[candidates[i].Info.ID]
+		}
 		if policy.Eviction == CheapestToRebuild && (!definition.HasCustomRank || !rankComplete) {
 			if cmp := compareRebuildCost(candidates[i].Info.RebuildCost, candidates[j].Info.RebuildCost, policy.CostUnit); cmp != 0 {
 				return cmp < 0
@@ -408,6 +420,12 @@ func pipelineBudget(st *storeState, a Address, max int64, orders ...[]SnapshotID
 		}
 		if aok && bok && a != b {
 			return a < b
+		}
+		if policy.Eviction == OldestFirst {
+			if !candidates[i].Info.CreatedAt.Equal(candidates[j].Info.CreatedAt) {
+				return candidates[i].Info.CreatedAt.Before(candidates[j].Info.CreatedAt)
+			}
+			return candidates[i].Info.ID < candidates[j].Info.ID
 		}
 		if !candidates[i].LastAccess.Equal(candidates[j].LastAccess) {
 			return candidates[i].LastAccess.Before(candidates[j].LastAccess)
@@ -509,6 +527,7 @@ func (c *Catalog) Collect(ctx context.Context) (RetentionReport, error) {
 	candidates := []candidate{}
 	policies := map[string]RetentionPolicy{}
 	definitions := map[string]definition{}
+	rankedDefinitions := map[string]storedDefinition{}
 	c.mu.Lock()
 	for id, d := range c.definitions {
 		policies[id] = d.retention()
@@ -517,6 +536,9 @@ func (c *Catalog) Collect(ctx context.Context) (RetentionReport, error) {
 	c.mu.Unlock()
 	e := c.options.Store.read(ctx, func(st *storeState) error {
 		protected := protectedSnapshots(st, now)
+		for id := range definitions {
+			rankedDefinitions[id] = st.Definitions[definitionKey(c.options.Namespace, id)]
+		}
 		for id, snapshot := range st.Snapshots {
 			if snapshot.Info.Address.Namespace == c.options.Namespace && definitions[snapshot.Info.Address.PipelineID] != nil && !protected[id] {
 				candidates = append(candidates, candidate{snapshot: *snapshot})
@@ -529,37 +551,19 @@ func (c *Catalog) Collect(ctx context.Context) (RetentionReport, error) {
 	}
 	for index := range candidates {
 		candidate := &candidates[index]
-		candidate.rank = definitions[candidate.snapshot.Info.Address.PipelineID].snapshotRank(candidate.snapshot.Info)
+		pipelineID := candidate.snapshot.Info.Address.PipelineID
+		if definitions[pipelineID].matchesRanking(rankedDefinitions[pipelineID]) {
+			candidate.rank = definitions[pipelineID].snapshotRank(candidate.snapshot.Info)
+		}
 	}
-	sort.Slice(candidates, func(i, j int) bool {
-		a, b := candidates[i], candidates[j]
-		ak, bk := addressKey(a.snapshot.Info.Address), addressKey(b.snapshot.Info.Address)
-		if ak != bk {
-			return ak < bk
-		}
-		if a.rank != b.rank {
-			return a.rank < b.rank
-		}
-		policy := policies[a.snapshot.Info.Address.PipelineID]
-		if policy.Snapshots.Eviction == CheapestToRebuild {
-			if cmp := compareRebuildCost(a.snapshot.Info.RebuildCost, b.snapshot.Info.RebuildCost, policy.Snapshots.CostUnit); cmp != 0 {
-				return cmp < 0
-			}
-			return a.snapshot.Info.ID < b.snapshot.Info.ID
-		}
-		if policy.Snapshots.Eviction == OldestFirst {
-			if !a.snapshot.Info.CreatedAt.Equal(b.snapshot.Info.CreatedAt) {
-				return a.snapshot.Info.CreatedAt.Before(b.snapshot.Info.CreatedAt)
-			}
-			return a.snapshot.Info.ID < b.snapshot.Info.ID
-		}
-		if !a.snapshot.LastAccess.Equal(b.snapshot.LastAccess) {
-			return a.snapshot.LastAccess.Before(b.snapshot.LastAccess)
-		}
-		return a.snapshot.Info.ID < b.snapshot.Info.ID
-	})
 	e = c.options.Store.update(ctx, func(st *storeState) error {
 		now = time.Now()
+		// Another catalog can redefine this pipeline while Rank runs. Use the
+		// current stored policy and accept ranks only for the same definition
+		// and exact unprotected membership observed before callbacks.
+		for id := range policies {
+			policies[id] = st.Definitions[definitionKey(c.options.Namespace, id)].Retention
+		}
 		before, _ := json.Marshal(st)
 		for id, pin := range st.Pins {
 			if !pin.Expires.After(now) {
@@ -567,6 +571,74 @@ func (c *Catalog) Collect(ctx context.Context) (RetentionReport, error) {
 			}
 		}
 		protected := protectedSnapshots(st, now)
+		preferred := thinnedHistory(st, now)
+		ranks := map[SnapshotID]float64{}
+		rankedCounts := map[string]int{}
+		validRanks := map[string]bool{}
+		for pipelineID, original := range rankedDefinitions {
+			current := st.Definitions[definitionKey(c.options.Namespace, pipelineID)]
+			validRanks[pipelineID] = definitions[pipelineID].matchesRanking(current) && original.Revision == current.Revision && original.RankingPolicyID == current.RankingPolicyID && digest(original.Retention) == digest(current.Retention)
+		}
+		for _, candidate := range candidates {
+			ranks[candidate.snapshot.Info.ID] = candidate.rank
+			rankedCounts[candidate.snapshot.Info.Address.PipelineID]++
+		}
+		currentCounts := map[string]int{}
+		currentCandidates := []candidate{}
+		for id, snapshot := range st.Snapshots {
+			pipelineID := snapshot.Info.Address.PipelineID
+			if snapshot.Info.Address.Namespace != c.options.Namespace || definitions[pipelineID] == nil || protected[id] {
+				continue
+			}
+			currentCounts[pipelineID]++
+			if _, ok := ranks[id]; !ok {
+				validRanks[pipelineID] = false
+			}
+			currentCandidates = append(currentCandidates, candidate{snapshot: *snapshot})
+		}
+		for pipelineID, count := range rankedCounts {
+			if count != currentCounts[pipelineID] {
+				validRanks[pipelineID] = false
+			}
+		}
+		candidates = currentCandidates
+		for index := range candidates {
+			if validRanks[candidates[index].snapshot.Info.Address.PipelineID] {
+				candidates[index].rank = ranks[candidates[index].snapshot.Info.ID]
+			}
+		}
+		sort.Slice(candidates, func(i, j int) bool {
+			a, b := candidates[i], candidates[j]
+			// Budgets cover the entire pipeline, so thinning and eviction
+			// priority must span keys before applying each key's count floor.
+			ap, bp := a.snapshot.Info.Address.PipelineID, b.snapshot.Info.Address.PipelineID
+			if ap != bp {
+				return ap < bp
+			}
+			if preferred[a.snapshot.Info.ID] != preferred[b.snapshot.Info.ID] {
+				return !preferred[a.snapshot.Info.ID]
+			}
+			if a.rank != b.rank {
+				return a.rank < b.rank
+			}
+			policy := policies[a.snapshot.Info.Address.PipelineID]
+			if policy.Snapshots.Eviction == CheapestToRebuild {
+				if cmp := compareRebuildCost(a.snapshot.Info.RebuildCost, b.snapshot.Info.RebuildCost, policy.Snapshots.CostUnit); cmp != 0 {
+					return cmp < 0
+				}
+				return a.snapshot.Info.ID < b.snapshot.Info.ID
+			}
+			if policy.Snapshots.Eviction == OldestFirst {
+				if !a.snapshot.Info.CreatedAt.Equal(b.snapshot.Info.CreatedAt) {
+					return a.snapshot.Info.CreatedAt.Before(b.snapshot.Info.CreatedAt)
+				}
+				return a.snapshot.Info.ID < b.snapshot.Info.ID
+			}
+			if !a.snapshot.LastAccess.Equal(b.snapshot.LastAccess) {
+				return a.snapshot.LastAccess.Before(b.snapshot.LastAccess)
+			}
+			return a.snapshot.Info.ID < b.snapshot.Info.ID
+		})
 		// Protected current heads do not consume the per-instance history
 		// allowance. Unreferenced cache heads remain eligible for collection.
 		counts := map[string]int{}
@@ -593,7 +665,7 @@ func (c *Catalog) Collect(ctx context.Context) (RetentionReport, error) {
 			}
 			p := policies[snapshot.Info.Address.PipelineID]
 			key := addressKey(snapshot.Info.Address)
-			eligible := counts[key] > p.Snapshots.KeepLast || p.Snapshots.MaxAge > 0 && now.Sub(snapshot.Info.CreatedAt) > p.Snapshots.MaxAge || p.Snapshots.IdleTTL > 0 && now.Sub(snapshot.LastAccess) > p.Snapshots.IdleTTL
+			eligible := counts[key] > p.Snapshots.KeepLast && !preferred[id] || p.Snapshots.MaxAge > 0 && now.Sub(snapshot.Info.CreatedAt) > p.Snapshots.MaxAge || p.Snapshots.IdleTTL > 0 && now.Sub(snapshot.LastAccess) > p.Snapshots.IdleTTL
 			definition := st.Definitions[definitionKey(snapshot.Info.Address.Namespace, snapshot.Info.Address.PipelineID)]
 			if definition.Mode == Ephemeral {
 				eligible = true
@@ -802,7 +874,7 @@ func (p *Pipeline[K, T]) budgetOrder(ctx context.Context) ([]SnapshotID, error) 
 	}
 	// Publish only a completed plan. User callbacks never run under orderMu.
 	p.orderMu.Lock()
-	p.orderPlan = snapshotOrderPlan{Namespace: p.catalog.options.Namespace, Pipeline: p.spec.ID, Revision: p.spec.Revision, Registration: p.rankingPolicyID, Eviction: p.policy.Snapshots.Eviction, Unit: p.policy.Snapshots.CostUnit, IDs: append([]SnapshotID(nil), order...)}
+	p.orderPlan = snapshotOrderPlan{Namespace: p.catalog.options.Namespace, Pipeline: p.spec.ID, Revision: p.spec.Revision, Registration: p.rankingPolicyID, Eviction: p.policy.Snapshots.Eviction, Unit: p.policy.Snapshots.CostUnit, Thinning: p.policy.Snapshots.Thinning, IDs: append([]SnapshotID(nil), order...)}
 	p.orderMu.Unlock()
 	return order, nil
 }
@@ -816,6 +888,7 @@ type snapshotOrderPlan struct {
 	Registration string
 	Eviction     Eviction
 	Unit         CostUnit
+	Thinning     HistoryThinning
 	IDs          []SnapshotID
 }
 
@@ -828,8 +901,24 @@ func (p *Pipeline[K, T]) lastBudgetOrder() snapshotOrderPlan {
 }
 func (plan snapshotOrderPlan) order(st *storeState, address Address) []SnapshotID {
 	definition := st.Definitions[definitionKey(address.Namespace, address.PipelineID)]
-	if plan.Namespace != address.Namespace || plan.Pipeline != address.PipelineID || plan.Revision != definition.Revision || plan.Registration == "" || plan.Registration != definition.RankingPolicyID || plan.Eviction != CheapestToRebuild || plan.Eviction != definition.Retention.Snapshots.Eviction || plan.Unit != definition.Retention.Snapshots.CostUnit {
+	if plan.Registration == "" || plan.Eviction != CheapestToRebuild || !plan.matches(definition, address.Namespace, address.PipelineID) {
 		return nil
 	}
 	return plan.IDs
+}
+
+// currentBudgetOrder validates ordinary admission/publication's completed plan
+// against the definition stored in the transaction. Built-in orders are cheap
+// to derive from current metadata and do not need a precomputed plan.
+func (p *Pipeline[K, T]) currentBudgetOrder(st *storeState, ids []SnapshotID) []SnapshotID {
+	plan := p.lastBudgetOrder()
+	definition := st.Definitions[definitionKey(p.catalog.options.Namespace, p.spec.ID)]
+	if !definition.HasCustomRank || plan.Registration == "" || !slices.Equal(ids, plan.IDs) || !plan.matches(definition, p.catalog.options.Namespace, p.spec.ID) {
+		return nil
+	}
+	return ids
+}
+
+func (plan snapshotOrderPlan) matches(definition storedDefinition, namespace, pipeline string) bool {
+	return plan.Namespace == namespace && plan.Pipeline == pipeline && plan.Revision == definition.Revision && plan.Registration == definition.RankingPolicyID && plan.Eviction == definition.Retention.Snapshots.Eviction && plan.Unit == definition.Retention.Snapshots.CostUnit && plan.Thinning == definition.Retention.Snapshots.Thinning
 }

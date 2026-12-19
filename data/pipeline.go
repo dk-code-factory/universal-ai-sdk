@@ -157,6 +157,9 @@ func Define[K, T any](catalog *Catalog, spec PipelineSpec[K, T]) (*Pipeline[K, T
 }
 func (p *Pipeline[K, T]) describe() (string, string) { return p.spec.Name, p.spec.Description }
 func (p *Pipeline[K, T]) retention() RetentionPolicy { return p.policy }
+func (p *Pipeline[K, T]) matchesRanking(d storedDefinition) bool {
+	return p.spec.Revision == d.Revision && p.rankingPolicyID == d.RankingPolicyID && p.policy.Snapshots.Eviction == d.Retention.Snapshots.Eviction && p.policy.Snapshots.CostUnit == d.Retention.Snapshots.CostUnit && p.policy.Snapshots.Thinning == d.Retention.Snapshots.Thinning
+}
 func (p *Pipeline[K, T]) snapshotRank(s SnapshotInfo) float64 {
 	if p.policy.Snapshots.Rank != nil {
 		return p.policy.Snapshots.Rank(copyJSON(s))
@@ -245,7 +248,7 @@ func (i *Instance[K, T]) ensure(ctx context.Context) error {
 		}
 		instance := ensureInstance(st, i.address, i.pipeline.spec.Contract.ID())
 		head := instance.Head
-		if err := pipelineBudget(st, i.address, i.pipeline.policy.Budget.MaxBytes, order); err != nil {
+		if err := pipelineBudget(st, i.address, i.pipeline.policy.Budget.MaxBytes, i.pipeline.currentBudgetOrder(st, order)); err != nil {
 			return err
 		}
 		if st.Snapshots[head] == nil {

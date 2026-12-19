@@ -515,10 +515,22 @@ const (
 	RejectGrowth BudgetAction = "reject_growth"
 )
 
+// HistoryThinning retains dense recent history and one snapshot per older interval.
+// The zero value disables thinning. Interval must be positive when Recent is set.
+// Recent may be zero for sparse older history. Snapshots at or after the current
+// collection or budget time remain dense, including future timestamps.
+type HistoryThinning struct {
+	Recent   time.Duration
+	Interval time.Duration
+}
+
 type SnapshotRetention struct {
 	// CostUnit applies to CheapestToRebuild; empty selects CallbackNanoseconds.
 	CostUnit CostUnit
+	// With thinning enabled, KeepLast is a minimum allowance for optional history;
+	// thinning may retain more. Age, idle expiry and byte budgets still apply.
 	KeepLast int
+	Thinning HistoryThinning
 	MaxAge   time.Duration
 	IdleTTL  time.Duration
 	Eviction Eviction

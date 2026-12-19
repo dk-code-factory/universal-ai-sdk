@@ -121,7 +121,7 @@ func (i *Instance[K, T]) submit(ctx context.Context, proposal Proposal[T], origi
 		}
 		st.Proposals[receipt.ID] = p
 		st.Requests[request] = string(receipt.ID)
-		return pipelineBudget(st, i.address, i.pipeline.policy.Budget.MaxBytes, order)
+		return pipelineBudget(st, i.address, i.pipeline.policy.Budget.MaxBytes, i.pipeline.currentBudgetOrder(st, order))
 	})
 	if e != nil {
 		return Submission{}, e
@@ -374,7 +374,7 @@ func (i *Instance[K, T]) revise(ctx context.Context, id ProposalID, expectedRevi
 		p.Receipts[raw.RequestKey] = storedReceipt{Digest: hash, Submission: p.State.Submission, Base: raw.Base, ExpectedRevision: expectedRevision}
 		st.Requests[request] = string(id)
 		receipt = p.State.Submission
-		return pipelineBudget(st, i.address, i.pipeline.policy.Budget.MaxBytes, order)
+		return pipelineBudget(st, i.address, i.pipeline.policy.Budget.MaxBytes, i.pipeline.currentBudgetOrder(st, order))
 	})
 	if e != nil {
 		return Submission{}, e
@@ -457,7 +457,7 @@ func (i *Instance[K, T]) Approve(ctx context.Context, a Approval) (OverrideGrant
 		p.State.UpdatedAt = time.Now().UTC()
 		p.Owner = c.owner
 		p.Fence++
-		return pipelineBudget(st, i.address, i.pipeline.policy.Budget.MaxBytes, order)
+		return pipelineBudget(st, i.address, i.pipeline.policy.Budget.MaxBytes, i.pipeline.currentBudgetOrder(st, order))
 	})
 	if e != nil {
 		return OverrideGrant{}, e
@@ -667,7 +667,7 @@ func (i *Instance[K, T]) review(id ProposalID) {
 					live.Digest = p.Digest
 					live.Grants = nil
 					p.State.Submission = live.State.Submission
-					return pipelineBudget(st, i.address, i.pipeline.policy.Budget.MaxBytes, order)
+					return pipelineBudget(st, i.address, i.pipeline.policy.Budget.MaxBytes, i.pipeline.currentBudgetOrder(st, order))
 				})
 				if e != nil {
 					_ = view.Close()
@@ -841,7 +841,7 @@ func (i *Instance[K, T]) review(id ProposalID) {
 			live.State.PublishedSnapshot = published
 			live.State.UpdatedAt = now
 			retainDecision(st, id, live)
-			return pipelineBudget(st, i.address, i.pipeline.policy.Budget.MaxBytes, order)
+			return pipelineBudget(st, i.address, i.pipeline.policy.Budget.MaxBytes, i.pipeline.currentBudgetOrder(st, order))
 		})
 		if errors.Is(e, ErrStale) {
 			if i.pipeline.spec.Concurrency == RejectStale {

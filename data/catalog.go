@@ -16,6 +16,7 @@ type definition interface {
 	dispatch(*storeState) []func()
 	retention() RetentionPolicy
 	snapshotRank(SnapshotInfo) float64
+	matchesRanking(storedDefinition) bool
 	lastBudgetOrder() snapshotOrderPlan
 }
 type Catalog struct {
