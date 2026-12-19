@@ -265,7 +265,9 @@ func (i *Instance[K, T]) refresh(ctx context.Context, o RefreshOptions, readPin 
 			if selectedForCapture[input.ID] {
 				continue
 			}
-			bindings, err := input.Sources(ctx, key, copyJSON(o.Sources))
+			bindings, err := measureRebuildWork(ctx, cost, "select_sources", func(workCtx context.Context) ([]SourceBinding, error) {
+				return input.Sources(workCtx, key, copyJSON(o.Sources))
+			})
 			if err != nil {
 				return nil, err
 			}

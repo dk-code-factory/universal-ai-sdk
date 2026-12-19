@@ -3,6 +3,7 @@ package data
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"sort"
 	"time"
 )
@@ -388,7 +389,7 @@ func pipelineBudget(st *storeState, a Address, max int64, orders ...[]SnapshotID
 		}
 	}
 	sort.Slice(candidates, func(i, j int) bool {
-		if policy.Eviction == CheapestToRebuild && !definition.HasCustomRank {
+		if policy.Eviction == CheapestToRebuild && (!definition.HasCustomRank || len(rank) == 0) {
 			if cmp := compareRebuildCost(candidates[i].Info.RebuildCost, candidates[j].Info.RebuildCost, policy.CostUnit); cmp != 0 {
 				return cmp < 0
 			}
@@ -794,4 +795,17 @@ func (p *Pipeline[K, T]) budgetOrder(ctx context.Context) ([]SnapshotID, error) 
 		order = append(order, item.info.ID)
 	}
 	return order, nil
+}
+
+// Terminal bookkeeping must remain available when a user rank callback fails.
+// A missing plan uses the built-in cost order inside the deletion transaction.
+var errSnapshotRankPanic = errors.New("data: snapshot rank callback panic")
+
+func (p *Pipeline[K, T]) terminalBudgetOrder(ctx context.Context) (order []SnapshotID, err error) {
+	defer func() {
+		if recover() != nil {
+			order, err = nil, errSnapshotRankPanic
+		}
+	}()
+	return p.budgetOrder(ctx)
 }

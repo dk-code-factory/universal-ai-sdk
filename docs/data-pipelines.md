@@ -420,8 +420,11 @@ retains its known lower bound without presenting that amount as a full price.
 The built-in order evicts `CostComplete` before `CostPartial` before
 `CostUnknown`, then lower numeric values first within each class, then the
 lexically smaller snapshot ID. Thus unknown work is conservatively retained
-ahead of measured work. An explicit `Rank` callback remains the primary rank;
-cost breaks equal callback ranks. The cost policy does not change `KeepLast`,
+ahead of measured work. An available explicit `Rank` plan remains the primary rank; cost breaks equal
+callback ranks. Cancellation and shutdown preserve terminal bookkeeping when
+a custom plan is unavailable: they use the built-in cost order without invoking
+a callback inside the deletion transaction. A panicking rank cannot escape
+review recovery or prevent cancellation. The cost policy does not change `KeepLast`,
 age/idle eligibility, storage-mode rules, or budget eligibility. Collection
 rechecks those rules and current protections inside the deletion transaction;
 budget eviction also rechecks protections. Pins and leases, pending work,
@@ -435,7 +438,9 @@ choose the duration or reported dimension if historical tariff valuation is
 unsuitable. A new build records its own observations. All records and accounting
 metadata count toward existing storage and pipeline budgets. If optional review
 measurements cannot fit while preserving an admitted failure receipt, the
-existing compact-outcome path keeps its prior partial/unknown observation.
+existing compact-outcome path can discard the optional observation with the
+proposal body. The terminal receipt and request-key behavior survive; an absent
+cost observation remains unknown.
 
 The pipeline budget counts serialized retained data and its durable indexes,
 including instance heads, selector generations, build and request receipts, source

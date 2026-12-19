@@ -553,6 +553,16 @@ func TestRebuildCostPublicInvalidNumbersReturnErrors(t *testing.T) {
 
 func TestRebuildCostReviewCompletionUsesCustomRankOrder(t *testing.T) {
 	t.Parallel()
+	testCostCompletionOrder(t, false, false)
+}
+func TestRebuildCostCancellationUsesCustomRankOrder(t *testing.T) {
+	t.Parallel()
+	for _, unavailable := range []bool{false, true} {
+		t.Run(fmt.Sprint("rank_unavailable=", unavailable), func(t *testing.T) { testCostCompletionOrder(t, true, unavailable) })
+	}
+}
+func testCostCompletionOrder(t *testing.T, cancelProposal, unavailableRank bool) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	entered, release := make(chan struct{}), make(chan struct{})
@@ -577,8 +587,14 @@ func TestRebuildCostReviewCompletionUsesCustomRankOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
+	var failRank atomic.Bool
 	_, i, value := costFixture(t, store, true, func(spec *PipelineSpec[string, testValue]) {
-		spec.Retention.Snapshots.Rank = func(SnapshotInfo) float64 { return 0 }
+		spec.Retention.Snapshots.Rank = func(SnapshotInfo) float64 {
+			if failRank.Load() {
+				panic("private rank panic")
+			}
+			return 0
+		}
 	}, backend)
 	value.Store("expensive")
 	expensive := costRefresh(t, i, RefreshOptions{})
@@ -587,7 +603,7 @@ func TestRebuildCostReviewCompletionUsesCustomRankOrder(t *testing.T) {
 	value.Store("current")
 	current := costRefresh(t, i, RefreshOptions{})
 	// Protect the unknown initial baseline so the two differently priced history
-	// snapshots are the only eviction candidates when review metadata grows.
+	// snapshots are the eligible history choices during terminal bookkeeping.
 	initial, err := i.OpenSnapshot(ctx, expensive.RebuildCost.Base)
 	if err != nil {
 		t.Fatal(err)
@@ -615,9 +631,17 @@ func TestRebuildCostReviewCompletionUsesCustomRankOrder(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	expectedStatus := Rejected
+	if cancelProposal {
+		failRank.Store(unavailableRank)
+		if err := i.CancelProposal(ctx, receipt.ID); err != nil {
+			t.Fatal(err)
+		}
+		expectedStatus = Cancelled
+	}
 	unblock()
 	state, err := i.WaitProposal(ctx, receipt.ID)
-	if err != nil || state.Status != Rejected {
+	if err != nil || state.Status != expectedStatus {
 		t.Fatal(state, err)
 	}
 	view, err := i.OpenSnapshot(ctx, cheap.ID)
@@ -625,17 +649,23 @@ func TestRebuildCostReviewCompletionUsesCustomRankOrder(t *testing.T) {
 		_ = view.Close()
 	}
 	if !errors.Is(err, ErrNotFound) {
-		t.Fatalf("review metadata evicted expensive history before cheap equal-rank history: %v", err)
+		t.Fatalf("terminal bookkeeping evicted expensive history before cheap equal-rank history: %v", err)
 	}
 	for _, info := range []SnapshotInfo{expensive, current} {
 		view, err := i.OpenSnapshot(ctx, info.ID)
 		if err != nil {
-			t.Fatal("review completion lost retained history/head", info.ID, err)
+			t.Fatal("terminal bookkeeping lost retained history/head", info.ID, err)
 		}
 		_ = view.Close()
 	}
 	if err := store.read(ctx, func(st *storeState) error {
 		proposal := st.Proposals[receipt.ID]
+		if cancelProposal {
+			if pipelineBytes(st, i.address) > max {
+				t.Fatal("cancellation exceeded budget")
+			}
+			return nil
+		}
 		if proposal == nil {
 			t.Fatal("rejection discarded the full measurement record")
 		}
@@ -648,5 +678,116 @@ func TestRebuildCostReviewCompletionUsesCustomRankOrder(t *testing.T) {
 		return nil
 	}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestRebuildCostRankPanicRetainsFailedOutcome(t *testing.T) {
+	t.Parallel()
+	if os.Getenv("DATA_COST_RANK_PANIC_CHILD") != "1" {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestRebuildCostRankPanicRetainsFailedOutcome$", "-test.timeout=15s")
+		cmd.Env = append(os.Environ(), "DATA_COST_RANK_PANIC_CHILD=1")
+		if output, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("rank panic escaped recovery process: %v\n%s", err, output)
+		}
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	defer unblock()
+	var failRank atomic.Bool
+	c, i := fixture(t, func(spec *PipelineSpec[string, testValue]) {
+		policy := defaultRetention()
+		policy.Snapshots.Eviction = CheapestToRebuild
+		policy.Snapshots.Rank = func(SnapshotInfo) float64 {
+			if failRank.Load() {
+				panic("private rank panic")
+			}
+			return 0
+		}
+		spec.Retention = &policy
+		spec.Guard = GuardFunc[string, testValue](func(ctx context.Context, _ ReviewRequest[string, testValue]) (ReviewDecision, error) {
+			close(entered)
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return ReviewDecision{}, ctx.Err()
+			}
+			return ReviewDecision{Kind: Accept}, nil
+		})
+	})
+	receipt, err := i.Submit(ctx, Proposal[testValue]{RequestKey: "rank-panic", Changes: []Change[testValue]{put("host", "value", 0)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-entered:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	failRank.Store(true)
+	unblock()
+	state, err := i.WaitProposal(ctx, receipt.ID)
+	if err != nil || state.Status != Failed || state.FailureCode != "callback_panic" {
+		t.Fatal("rank panic did not retain failure outcome", state, err)
+	}
+	if err := c.options.Store.read(ctx, func(st *storeState) error {
+		if len(st.Pins) != 0 || len(st.Snapshots) != 1 {
+			t.Fatal("rank panic leaked read pins or published", len(st.Pins), len(st.Snapshots))
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRebuildCostMeasuresExcludedSourceSelection(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var generation atomic.Int32
+	generation.Store(1)
+	var bSelections atomic.Int32
+	_, i := fixture(t, func(spec *PipelineSpec[string, testValue]) {
+		for _, name := range []string{"a", "b"} {
+			name := name
+			spec.Inputs = append(spec.Inputs, Input[string, testValue]{ID: name, Revision: "1", Sources: func(context.Context, string, SourceSelection) ([]SourceBinding, error) {
+				if name == "b" {
+					bSelections.Add(1)
+				}
+				return []SourceBinding{{ID: name, Source: admissionSource(func(context.Context, CaptureRequest) (SourceRevision, error) {
+					return SourceRevision{Identity: "test://" + name, URI: "test://" + name, Content: []byte(fmt.Sprint(name, generation.Load()))}, nil
+				})}}, nil
+			}, Ingest: IngestorFunc[string, testValue](func(_ context.Context, r IngestRequest[string, testValue]) (Proposal[testValue], error) {
+				return Proposal[testValue]{Changes: []Change[testValue]{put(name, string(r.Sources[0].Content), 0)}}, nil
+			})})
+		}
+	})
+	options := RefreshOptions{Sources: SourceSelection{"b": {Ref: "branch"}}}
+	costRefresh(t, i, options)
+	generation.Store(2)
+	options.InputIDs = []string{"a"}
+	info := costRefresh(t, i, options)
+	selections := 0
+	for _, work := range info.RebuildCost.Work {
+		if work.Stage == "select_sources" {
+			selections++
+		}
+	}
+	if bSelections.Load() != 2 || selections != 2 || costScore(t, info, CallbackNanoseconds).Coverage != CostPartial {
+		t.Fatal("executed excluded source selection was omitted", bSelections.Load(), selections, info.RebuildCost)
+	}
+	view, err := i.OpenSnapshot(ctx, info.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer view.Close()
+	b, err := view.Get(ctx, "b")
+	if err != nil || b.Value.Text != "b1" {
+		t.Fatal("excluded input was ingested", b, err)
 	}
 }

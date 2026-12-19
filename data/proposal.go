@@ -383,6 +383,8 @@ func (i *Instance[K, T]) revise(ctx context.Context, id ProposalID, expectedRevi
 	return receipt, nil
 }
 func (i *Instance[K, T]) CancelProposal(ctx context.Context, id ProposalID) error {
+	// Cancellation remains available if the callback or rank read fails.
+	order, _ := i.pipeline.terminalBudgetOrder(ctx)
 	apply := func(compact bool) error {
 		return i.pipeline.catalog.options.Store.update(ctx, func(st *storeState) error {
 			p := st.Proposals[id]
@@ -393,7 +395,7 @@ func (i *Instance[K, T]) CancelProposal(ctx context.Context, id ProposalID) erro
 				return ErrConflict
 			}
 			p.Fence++
-			return retainProposalOutcome(st, id, Cancelled, p.State.Decision, p.State.FailureCode, i.pipeline.policy.Budget.MaxBytes, compact)
+			return retainProposalOutcome(st, id, Cancelled, p.State.Decision, p.State.FailureCode, i.pipeline.policy.Budget.MaxBytes, compact, order)
 		})
 	}
 	err := apply(false)
@@ -901,10 +903,22 @@ func validateDecision(d ReviewDecision, changes int) error {
 }
 func (i *Instance[K, T]) finishProposal(id ProposalID, fence uint64, status ProposalStatus, d ReviewDecision, code string, costs ...*RebuildCost) {
 	// Compute custom ranks outside the transaction, including cost tie breaks.
-	order, orderErr := i.pipeline.budgetOrder(context.Background())
-	if orderErr != nil {
-		// Optional measurements must not prevent the existing terminal receipt path.
+	var order []SnapshotID
+	if code == "callback_panic" {
+		// Recovery must not invoke the failing callback again.
 		costs = nil
+	} else {
+		var orderErr error
+		order, orderErr = i.pipeline.terminalBudgetOrder(context.Background())
+		if orderErr != nil {
+			// Keep failure/cancellation receipts without optional measurement growth.
+			costs = nil
+			if errors.Is(orderErr, errSnapshotRankPanic) {
+				status, d, code = Failed, ReviewDecision{}, "callback_panic"
+			} else if pendingProposal(status) {
+				status, d, code = Failed, ReviewDecision{}, "budget_read_failed"
+			}
+		}
 	}
 	applied := false
 	actualStatus, actualCode := status, code
