@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"weak"
 )
 
 func resumeCandidates(t *testing.T, source *Checkpoint, options CheckpointCollaborationOptions, generic bool, replacements ...*ReplacementOptions) (*CheckpointReservation, CheckpointResumeRequest, *atomic.Int32) {
@@ -17,13 +18,26 @@ func resumeCandidates(t *testing.T, source *Checkpoint, options CheckpointCollab
 }
 
 func resumeCandidatesBackend(t *testing.T, source *Checkpoint, options CheckpointCollaborationOptions, generic bool, backend Backend, replacements ...*ReplacementOptions) (*CheckpointReservation, CheckpointResumeRequest, *atomic.Int32) {
+	return resumeCandidatesConfigured(t, source, options, generic, backend, nil, replacements...)
+}
+
+func resumeCandidatesConfigured(t *testing.T, source *Checkpoint, options CheckpointCollaborationOptions, generic bool, backend Backend, configure func(*Options), replacements ...*ReplacementOptions) (*CheckpointReservation, CheckpointResumeRequest, *atomic.Int32) {
+	return resumeCandidatesPrepared(t, source, options, generic, backend, configure, nil, replacements...)
+}
+
+func resumeCandidatesPrepared(t *testing.T, source *Checkpoint, options CheckpointCollaborationOptions, generic bool, backend Backend, configure func(*Options), prepare func(*CheckpointPreparationRequest), replacements ...*ReplacementOptions) (*CheckpointReservation, CheckpointResumeRequest, *atomic.Int32) {
 	t.Helper()
 	p := new(CheckpointPreparation)
 	configuration := NewCheckpointRecoveryConfiguration(options, SupervisorOptions{})
 	if len(replacements) != 0 && replacements[0] != nil {
 		configuration = configuration.WithReplacements(*replacements[0])
 	}
-	pr := preparationRequest(t, source)
+	pr := CheckpointPreparationRequest{ID: "prepared-a", Source: source}
+	if prepare == nil {
+		pr = preparationRequest(t, source)
+	} else {
+		prepare(&pr)
+	}
 	pr.Policies = authorityIdentities(t, source)
 
 	h, receipt, err := p.PrepareRecovery(context.Background(), pr, configuration)
@@ -67,7 +81,11 @@ func resumeCandidatesBackend(t *testing.T, source *Checkpoint, options Checkpoin
 				return Response{}, errors.New("replayed native work")
 			})
 		}
-		team, err := New(Options{Agents: map[string]AgentConfig{"same": config}, Backend: runner, Prices: testPrices()})
+		teamOptions := Options{Agents: map[string]AgentConfig{"same": config}, Backend: runner, Prices: testPrices()}
+		if configure != nil {
+			configure(&teamOptions)
+		}
+		team, err := New(teamOptions)
 		journalError(t, err, nil)
 		t.Cleanup(func() { _ = team.Close() })
 		agent, err := team.Start(context.Background(), "same")
@@ -79,7 +97,12 @@ func resumeCandidatesBackend(t *testing.T, source *Checkpoint, options Checkpoin
 	}
 	r, err := p.ReserveCandidates(context.Background(), req)
 	journalError(t, err, nil)
-	t.Cleanup(func() { _ = r.Close() })
+	reservation := weak.Make(r)
+	t.Cleanup(func() {
+		if r := reservation.Value(); r != nil {
+			_ = r.Close()
+		}
+	})
 	journalError(t, r.Wait(context.Background()), nil)
 	return r, CheckpointResumeRequest{ID: "resume", Preparation: receipt, Bindings: req.Bindings, Policies: pr.Policies, Configuration: configuration}, calls
 }

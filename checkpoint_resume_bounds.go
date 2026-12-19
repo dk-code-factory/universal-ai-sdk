@@ -6,6 +6,50 @@ import (
 	"time"
 )
 
+// Allocate current output channels only after narrowing explicit capacities.
+// Preparation has not exposed their identities yet. Default normalization and
+// the complete owner-bound check still run through the existing allocator.
+func checkpointRecoveryAllocationBounds(o *collaborationOptions, supervisor *SupervisorOptions, d checkpointStateDocument) error {
+	targets := map[string]*int{
+		"output.admissions": &o.AdmissionCapacity, "output.outcomes": &o.OutcomeCapacity, "output.events": &o.EventCapacity,
+		"supervisor.pending": &supervisor.MaxPending, "supervisor.results": &supervisor.ResultCapacity,
+	}
+	if p := o.AssignedWork; p != nil {
+		targets["assigned.results"] = &p.ResultCapacity
+	}
+	if p := o.Peers; p != nil {
+		targets["peer.output.proposals"], targets["peer.output.receipts"] = &p.ProposalCapacity, &p.ReceiptCapacity
+	}
+	if p := o.Coordinator; p != nil {
+		targets["coordinator.requests"], targets["coordinator.results"] = &p.RequestCapacity, &p.ResultCapacity
+	}
+	if p := o.WorkLiveness; p != nil {
+		targets["liveness.receipts"], targets["liveness.escalation_output"] = &p.ReceiptCapacity, &p.EscalationCapacity
+	}
+	for _, row := range d.Records {
+		if p := row.Policy; p != nil && p.Configuration != nil {
+			for _, bound := range p.Configuration.Capacities {
+				if target := targets[bound.Kind]; target != nil {
+					if bound.Value > uint64(^uint(0)>>1) {
+						return checkpointFailure(errCheckpointLimit, "recovery_allocation_bound", nil)
+					}
+					if bound.Value > 0 && *target > int(bound.Value) {
+						*target = int(bound.Value)
+					}
+				}
+			}
+		}
+	}
+	// New optional owners may have no inherited entry. Bound those allocations
+	// independently too; source-present owners have already been narrowed above.
+	for _, target := range targets {
+		if *target > 1<<20 {
+			return checkpointFailure(errCheckpointLimit, "recovery_output_capacity", nil)
+		}
+	}
+	return nil
+}
+
 // Install inherited ceilings before exposing any prepared outputs or tools.
 // These keys are the common owner's versioned checkpoint configuration keys.
 func checkpointRecoveryCeilings(h *Collaboration, d checkpointStateDocument) error {

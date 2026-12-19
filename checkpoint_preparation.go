@@ -229,8 +229,13 @@ func (p *CheckpointPreparation) prepare(ctx context.Context, request CheckpointP
 		return p.core, p.receipt, nil
 	}
 	options := collaborationOptions{}
+	supervisor := SupervisorOptions{}
 	if configuration != nil {
 		options = checkpointCopyConfiguration(reflect.ValueOf(configuration.options)).Interface().(collaborationOptions)
+		supervisor = configuration.supervisor
+		if err := checkpointRecoveryAllocationBounds(&options, &supervisor, d); err != nil {
+			return fail(err)
+		}
 	}
 	core, err := newPreparedCollaboration(ctx, options)
 	if err != nil {
@@ -242,7 +247,7 @@ func (p *CheckpointPreparation) prepare(ctx context.Context, request CheckpointP
 		if core.limits != nil {
 			core.limits.id = core.id
 		}
-		err = checkpointRecoverySupervisor(core, d, configuration.supervisor)
+		err = checkpointRecoverySupervisor(core, d, supervisor)
 		if err == nil {
 			err = checkpointRecoveryCeilings(core, d)
 		}

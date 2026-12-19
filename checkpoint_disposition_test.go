@@ -30,6 +30,8 @@ func dispositionFixture(t *testing.T, generic bool, validate func(context.Contex
 	finish()
 	collabReceive(t, old.Outcomes())
 	if len(terminal) > 0 && terminal[0] {
+		// Outcome publication precedes the delivery owner's settlement tick.
+		collabEventually(t, func() bool { return ownerWorkRow(t, old, "original").Settled })
 		source = capturedCheckpoint(t, old)
 	}
 	count := new(atomic.Int32)
@@ -204,7 +206,7 @@ func TestCheckpointDispositionPreservesTerminalAndLiveOwners(t *testing.T) {
 	tx := dispositionTransaction(t, h, "terminal")
 	_, err := h.ApplyWorkTransaction(context.Background(), tx)
 	journalError(t, err, nil)
-	journalFailIf(t, !reflect.DeepEqual(before, h.Snapshot().Work) || len(h.Snapshot().Recovery.BlockedWork) != 0 || calls.Load() != 3, "terminal disposition reopened work")
+	journalFailIf(t, !reflect.DeepEqual(before, h.Snapshot().Work) || len(h.Snapshot().Recovery.BlockedWork) != 0 || calls.Load() != 3, "terminal disposition reopened work", "changed", !reflect.DeepEqual(before, h.Snapshot().Work), "blocked", h.Snapshot().Recovery.BlockedWork, "calls", calls.Load(), "before", before, "after", h.Snapshot().Work)
 	capturedCheckpoint(t, h)
 	f := newAssignedFixture(t, true, 2, rejectWorkPolicy, ownershipOptions)
 	current := admitOwnershipWork(t, f, ownershipWork("live", "a"))

@@ -69,6 +69,23 @@ func checkpointRecoveryMoney(records []checkpointJournalRecord) map[string]*chec
 	return money
 }
 
+func checkpointRecoveryLegacyTasks(records []checkpointHistoryObservation) map[checkpointTaskBinding]string {
+	tasks := map[checkpointTaskBinding]string{}
+	for _, record := range records {
+		v := record.Native
+		if v == nil || !v.Physical.Accepted || v.Physical.TaskID == "" || v.DeliveryID != "" || v.Supervisor != nil || v.Liveness != nil {
+			continue
+		}
+		key := checkpointNativeBinding(v.Physical)
+		if prior, found := tasks[key]; !found {
+			tasks[key] = v.Physical.TaskID
+		} else if prior != v.Physical.TaskID {
+			tasks[key] = "" // Multiple candidates cannot identify a primary task.
+		}
+	}
+	return tasks
+}
+
 func checkpointRecoveryOutcome(v *checkpointOutcomeRecord, money *checkpointMoneyRecord, correlation Correlation) *Outcome {
 	// Nil keeps omitted output distinct from a genuine empty answer. The exact
 	// omission and independent accounting remain in Recovery.Source and W3 facts.
@@ -95,6 +112,7 @@ func checkpointRecoveryOutcome(v *checkpointOutcomeRecord, money *checkpointMone
 }
 
 func (h *Collaboration) checkpointRecoveryHistory(history checkpointHistoryEvidence) {
+	legacyTasks := checkpointRecoveryLegacyTasks(history.Observations)
 	money := map[string]*checkpointMoneyRecord{}
 	for _, observation := range history.Observations {
 		if native := observation.Native; native != nil && native.Money != nil {
@@ -126,11 +144,16 @@ func (h *Collaboration) checkpointRecoveryHistory(history checkpointHistoryEvide
 			legacyInitial[w.row.WorkID] = v.IntentID
 			w.row.AgentID, w.row.Participant = v.Physical.AgentID, v.Physical.Participant
 		}
+		a := checkpointRecoveryAssignment(w, v.Physical.AssignmentID, v.Physical.Epoch)
+		// Legacy descriptors may precede acceptance. Restore only unambiguous
+		// exact-slot evidence; competing task identities remain in Source.
+		if w.assigned == nil && a != nil && a.row.TaskID == "" {
+			a.row.TaskID = legacyTasks[checkpointTaskBinding{w.row.WorkID, checkpointRecipient{a.row.Participant, a.row.AgentID, a.row.AssignmentID, a.row.Epoch}}]
+		}
 		if v.Outcome == nil {
 			continue
 		}
 		o := checkpointRecoveryOutcome(v.Outcome, money[v.IntentID], Correlation{CollaborationID: h.id, WorkID: w.row.WorkID, Participant: v.Physical.Participant})
-		a := checkpointRecoveryAssignment(w, v.Physical.AssignmentID, v.Physical.Epoch)
 		if !legacy && (a == nil || a.row.TaskID != v.Outcome.TaskID) || legacy && legacyInitial[w.row.WorkID] != v.IntentID {
 			continue
 		}
