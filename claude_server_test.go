@@ -535,13 +535,16 @@ func TestClaudeBridgeTaskCancellationWithStalledDeletion(t *testing.T) {
 	t.Parallel()
 	runtime, service, _ := fixtureClaudeService(t, 1)
 	release := make(chan struct{})
+	entered, requestCancelled := make(chan struct{}), make(chan struct{})
 	var once sync.Once
 	unblock := func() { once.Do(func() { close(release) }) }
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == "DELETE" {
+			close(entered)
 			select {
 			case <-release:
 			case <-r.Context().Done():
+				close(requestCancelled)
 			}
 			http.Error(w, "uncertain", http.StatusServiceUnavailable)
 			return
@@ -560,6 +563,17 @@ func TestClaudeBridgeTaskCancellationWithStalledDeletion(t *testing.T) {
 	runtime.mu.Lock()
 	native := runtime.agents[request.AgentID]
 	runtime.mu.Unlock()
+	// Force the reachable interleaving where the close goroutine dispatches
+	// DELETE before the caller cancels its acknowledgement. Without this
+	// barrier the test could pass by canceling before any request was sent.
+	cancelClose := native.conn.cancelClose
+	native.conn.cancelClose = func() {
+		select {
+		case <-entered:
+		case <-ctx.Done():
+		}
+		cancelClose()
+	}
 	work, stop := context.WithCancel(ctx)
 	finished := make(chan error, 1)
 	returned := make(chan struct{})
@@ -601,6 +615,16 @@ func TestClaudeBridgeTaskCancellationWithStalledDeletion(t *testing.T) {
 		}
 	}
 	stop()
+	select {
+	case <-entered:
+	case <-time.After(time.Second):
+		t.Fatal("task cancellation did not stimulate an in-flight DELETE")
+	}
+	select {
+	case <-requestCancelled:
+	case <-time.After(time.Second):
+		t.Fatal("task cancellation did not cancel the unanswered DELETE")
+	}
 	select {
 	case err := <-finished:
 		if !errors.Is(err, context.Canceled) {
