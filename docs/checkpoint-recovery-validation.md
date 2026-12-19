@@ -86,4 +86,6 @@ owners. The following bridges exercise those owners through D1/D2:
 | Cumulative ownership/no-call baseline; reported cumulative reset | Original cumulative spending tests retain native-conversation baseline ownership; `TestCheckpointPhysicalIndependentObservationStreams`, `TestCheckpointResumeOldCutAfterRealPostCutEffect` keep imported money descriptive and prohibit native replay. |
 | No limits/unknown accounting/pure query | `TestCheckpointHistoryContentOffEmptyAndMoney`, `TestCheckpointContinuationExplicitFreshOnce`, `TestCheckpointRecoveryLaterDurabilityIsExplicit`; unknown totals never become zero or new charges. |
 
-The parent #44 conformance map and public recovery recipes remain tracked in #123.
+The [parent #44 conformance map](checkpoint-recovery-conformance.md) records the
+published acceptance audit and merged deliveries. The [public recovery recipes](checkpoint-recovery-recipes.md)
+were delivered by #123; #20 retains its separate epic audit.
