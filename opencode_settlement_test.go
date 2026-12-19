@@ -636,3 +636,52 @@ func TestOpenCodeSettlementWaitsForDelayedSuccessorTerminal(t *testing.T) {
 		})
 	}
 }
+
+func TestOpenCodeUnobservedSuccessorFeedCutoff(t *testing.T) {
+	t.Parallel()
+	f := newOpenCodeFixture("private")
+	var waits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/wait") {
+			parts := strings.Split(r.URL.Path, "/")
+			id := parts[len(parts)-2]
+			f.mu.Lock()
+			s := f.sessions[id]
+			done := s.done
+			f.mu.Unlock()
+			select {
+			case <-done:
+			case <-r.Context().Done():
+				return
+			}
+			f.mu.Lock()
+			// A completed background period is reflected in the snapshot, but
+			// its entire SSE sequence remains undelivered until after Run returns.
+			s.cost = USD(float64(waits.Add(1)+1) * .01)
+			f.mu.Unlock()
+			w.WriteHeader(204)
+			return
+		}
+		f.ServeHTTP(w, r)
+	}))
+	t.Cleanup(server.Close)
+	r := &SDKRuntime{OpenCodeServer: OpenCodeServer{Endpoint: server.URL, Password: "private"}}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	t.Cleanup(func() { _ = r.CloseAgent(context.Background(), "a") })
+	if err := r.Start(ctx, Request{AgentID: "a", Agent: AgentConfig{Provider: OpenCode}}); err != nil {
+		t.Fatal(err)
+	}
+	response, err := r.Run(ctx, Request{AgentID: "a", TaskID: "one", Prompt: "hello"}, nil)
+	if err != nil || !strings.HasSuffix(response.Text, ":1:hello") || response.Accounting == nil || response.Accounting.ReportedUSD == nil || *response.Accounting.ReportedUSD != .02 {
+		t.Fatal("unobserved period changed original answer or settled snapshot", response, err)
+	}
+	id := r.agents["a"].conversation
+	f.event("session.execution.started", id, map[string]any{})
+	f.event("session.text.delta", id, map[string]any{"assistantMessageID": "msg_unobserved", "ordinal": 0, "delta": "stale-unobserved-root"})
+	f.event("session.execution.failed", id, map[string]any{"error": map[string]string{"type": "provider.auth", "message": "stale failure"}})
+	response, err = r.Run(ctx, Request{AgentID: "a", TaskID: "two", Prompt: "hello"}, nil)
+	if err != nil || !strings.HasSuffix(response.Text, ":2:hello") || strings.Contains(response.Text, "stale-") || response.Accounting == nil || response.Accounting.ReportedUSD == nil || *response.Accounting.ReportedUSD < .00999 || *response.Accounting.ReportedUSD > .01001 || waits.Load() != 2 {
+		t.Fatal("delayed previous period leaked into next answer or baseline", response, err, waits.Load())
+	}
+}

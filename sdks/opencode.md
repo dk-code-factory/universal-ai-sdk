@@ -115,6 +115,13 @@ Interaction handling continues while native wait/accounting joins settlement.
 Native wait does not flush the independent SSE feed. A known root successor
 must reach its feed terminal before return; a changed busy period triggers a
 fresh wait/cost snapshot while retaining the original prompt's terminal outcome.
+The HTTP wait response has no SSE watermark: it cannot prove that an entirely
+unseen successor start/text/terminal sequence has reached the subscriber. The
+text cutoff includes the original prompt through its observed terminal and
+successor periods already observed before return. A wholly unseen later period
+is outside that text cutoff; its cost is included when already reflected in the
+settled native snapshot. Its delayed text is excluded from the next host prompt
+by the fresh inbox-delivery gate. This is not a universal feed-drain guarantee.
 The startup barrier retains pending asks, and turn-end handoff denies/cancels
 queued asks whose host interaction window has ended. Exact pinned native
 already-resolved errors are accepted only for the matching interaction ID and
@@ -213,7 +220,7 @@ native-child observation remain unsupported even though native routes exist.
 | Native successors, startup/end interaction handoff and native resolution races | `TestOpenCodeSettlementServicesSuccessorInteractions`, `TestOpenCodePreflightPreservesPendingInteractions`, `TestOpenCodeTurnEndDeniesQueuedInteraction`, `TestOpenCodeParallelIdleDenialsTolerateNativeResolution`, `TestOpenCodeInteractionResolutionErrorIdentity` |
 | Publication synchronization, empty closed choices and concurrent child accounting | `TestOpenCodeOwnershipPublicationConcurrentLookup`, `TestOpenCodeNativeForms`, `TestOpenCodeCostTraversalOverlapsIndependentChildren`, `TestOpenCodeSettlementFailureKeepsChildCostUnknown` |
 | Coalesced busy periods, approval panic containment and built-in question semantics | `TestOpenCodePromptJoinsExistingBusyPeriod`, `TestOpenCodeApprovalPanicRejectsWithoutLosingController`, `TestOpenCodeNativeForms`, `TestOpenCodeNativeQuestionDispatch` |
-| Delayed successor feed after native wait, original outcome and fresh accounting | `TestOpenCodeSettlementWaitsForDelayedSuccessorTerminal`, `TestOpenCodeSettlementServicesSuccessorInteractions` |
+| Delayed successor feed after native wait, original outcome, fresh accounting and unobserved-period cutoff | `TestOpenCodeSettlementWaitsForDelayedSuccessorTerminal`, `TestOpenCodeSettlementServicesSuccessorInteractions`, `TestOpenCodeUnobservedSuccessorFeedCutoff` |
 
 Fixtures use HTTP/SSE subprocesses and caller-managed test servers without model
 requests. Race-instrumented subprocess tests use the CI setting
