@@ -3,7 +3,6 @@ package data
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"sort"
 	"time"
 )
@@ -388,8 +387,15 @@ func pipelineBudget(st *storeState, a Address, max int64, orders ...[]SnapshotID
 			rank[id] = index + 1
 		}
 	}
+	rankComplete := len(rank) > 0
+	for _, candidate := range candidates {
+		if rank[candidate.Info.ID] == 0 {
+			rankComplete = false
+			break
+		}
+	}
 	sort.Slice(candidates, func(i, j int) bool {
-		if policy.Eviction == CheapestToRebuild && (!definition.HasCustomRank || len(rank) == 0) {
+		if policy.Eviction == CheapestToRebuild && (!definition.HasCustomRank || !rankComplete) {
 			if cmp := compareRebuildCost(candidates[i].Info.RebuildCost, candidates[j].Info.RebuildCost, policy.CostUnit); cmp != 0 {
 				return cmp < 0
 			}
@@ -794,18 +800,36 @@ func (p *Pipeline[K, T]) budgetOrder(ctx context.Context) ([]SnapshotID, error) 
 	for _, item := range items {
 		order = append(order, item.info.ID)
 	}
+	// Publish only a completed plan. User callbacks never run under orderMu.
+	p.orderMu.Lock()
+	p.orderPlan = snapshotOrderPlan{Namespace: p.catalog.options.Namespace, Pipeline: p.spec.ID, Revision: p.spec.Revision, Registration: p.rankingPolicyID, Eviction: p.policy.Snapshots.Eviction, Unit: p.policy.Snapshots.CostUnit, IDs: append([]SnapshotID(nil), order...)}
+	p.orderMu.Unlock()
 	return order, nil
 }
 
-// Terminal bookkeeping must remain available when a user rank callback fails.
-// A missing plan uses the built-in cost order inside the deletion transaction.
-var errSnapshotRankPanic = errors.New("data: snapshot rank callback panic")
+// Completed plans are private to one registered definition and ranking policy.
+// They name exact snapshots; incomplete candidate coverage falls back to cost.
+type snapshotOrderPlan struct {
+	Namespace    string
+	Pipeline     string
+	Revision     string
+	Registration string
+	Eviction     Eviction
+	Unit         CostUnit
+	IDs          []SnapshotID
+}
 
-func (p *Pipeline[K, T]) terminalBudgetOrder(ctx context.Context) (order []SnapshotID, err error) {
-	defer func() {
-		if recover() != nil {
-			order, err = nil, errSnapshotRankPanic
-		}
-	}()
-	return p.budgetOrder(ctx)
+func (p *Pipeline[K, T]) lastBudgetOrder() snapshotOrderPlan {
+	p.orderMu.Lock()
+	defer p.orderMu.Unlock()
+	plan := p.orderPlan
+	plan.IDs = append([]SnapshotID(nil), plan.IDs...)
+	return plan
+}
+func (plan snapshotOrderPlan) order(st *storeState, address Address) []SnapshotID {
+	definition := st.Definitions[definitionKey(address.Namespace, address.PipelineID)]
+	if plan.Namespace != address.Namespace || plan.Pipeline != address.PipelineID || plan.Revision != definition.Revision || plan.Registration == "" || plan.Registration != definition.RankingPolicyID || plan.Eviction != CheapestToRebuild || plan.Eviction != definition.Retention.Snapshots.Eviction || plan.Unit != definition.Retention.Snapshots.CostUnit {
+		return nil
+	}
+	return plan.IDs
 }

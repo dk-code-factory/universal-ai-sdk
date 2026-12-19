@@ -4,14 +4,18 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sync"
 	"time"
 )
 
 type Pipeline[K, T any] struct {
-	catalog *Catalog
-	spec    PipelineSpec[K, T]
-	limits  Limits
-	policy  RetentionPolicy
+	orderMu         sync.Mutex
+	orderPlan       snapshotOrderPlan
+	rankingPolicyID string
+	catalog         *Catalog
+	spec            PipelineSpec[K, T]
+	limits          Limits
+	policy          RetentionPolicy
 }
 type Instance[K, T any] struct {
 	pipeline *Pipeline[K, T]
@@ -98,7 +102,11 @@ func Define[K, T any](catalog *Catalog, spec PipelineSpec[K, T]) (*Pipeline[K, T
 	if e = validateRetention(policy); e != nil {
 		return nil, e
 	}
-	p := &Pipeline[K, T]{catalog, spec, limits, policy}
+	rankingPolicyID := ""
+	if policy.Snapshots.Rank != nil {
+		rankingPolicyID = newID()
+	}
+	p := &Pipeline[K, T]{catalog: catalog, spec: spec, limits: limits, policy: policy, rankingPolicyID: rankingPolicyID}
 	committed := false
 	undos := []func(){}
 	defer func() {
@@ -129,7 +137,7 @@ func Define[K, T any](catalog *Catalog, spec PipelineSpec[K, T]) (*Pipeline[K, T
 			undos = append(undos, undo)
 		}
 	}
-	definition := storedDefinition{HasCustomRank: policy.Snapshots.Rank != nil, Retention: policy, Name: spec.Name, Description: spec.Description, ContractID: spec.Contract.ID(), KeyID: spec.Key.ID(), Schema: digest(spec.Contract.Schema()), Scope: spec.Scope, Revision: spec.Revision, Mode: spec.Mode}
+	definition := storedDefinition{RankingPolicyID: rankingPolicyID, HasCustomRank: policy.Snapshots.Rank != nil, Retention: policy, Name: spec.Name, Description: spec.Description, ContractID: spec.Contract.ID(), KeyID: spec.Key.ID(), Schema: digest(spec.Contract.Schema()), Scope: spec.Scope, Revision: spec.Revision, Mode: spec.Mode}
 	e = catalog.options.Store.update(context.Background(), func(st *storeState) error {
 		key := definitionKey(catalog.options.Namespace, spec.ID)
 		if old, ok := st.Definitions[key]; ok {

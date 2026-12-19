@@ -553,15 +553,19 @@ func TestRebuildCostPublicInvalidNumbersReturnErrors(t *testing.T) {
 
 func TestRebuildCostReviewCompletionUsesCustomRankOrder(t *testing.T) {
 	t.Parallel()
-	testCostCompletionOrder(t, false, false)
+	for _, primary := range []bool{false, true} {
+		t.Run(fmt.Sprint("primary=", primary), func(t *testing.T) { testCostCompletionOrder(t, false, "available", primary) })
+	}
 }
 func TestRebuildCostCancellationUsesCustomRankOrder(t *testing.T) {
 	t.Parallel()
-	for _, unavailable := range []bool{false, true} {
-		t.Run(fmt.Sprint("rank_unavailable=", unavailable), func(t *testing.T) { testCostCompletionOrder(t, true, unavailable) })
+	for _, mode := range []string{"available", "callback_would_panic", "new_registration"} {
+		for _, primary := range []bool{false, true} {
+			t.Run(fmt.Sprint(mode, "/primary=", primary), func(t *testing.T) { testCostCompletionOrder(t, true, mode, primary) })
+		}
 	}
 }
-func testCostCompletionOrder(t *testing.T, cancelProposal, unavailableRank bool) {
+func testCostCompletionOrder(t *testing.T, cancelProposal bool, rankMode string, primary bool) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -588,10 +592,15 @@ func testCostCompletionOrder(t *testing.T, cancelProposal, unavailableRank bool)
 	}
 	t.Cleanup(func() { _ = store.Close() })
 	var failRank atomic.Bool
+	var preferred atomic.Value
+	preferred.Store(SnapshotID(""))
 	_, i, value := costFixture(t, store, true, func(spec *PipelineSpec[string, testValue]) {
-		spec.Retention.Snapshots.Rank = func(SnapshotInfo) float64 {
+		spec.Retention.Snapshots.Rank = func(info SnapshotInfo) float64 {
 			if failRank.Load() {
 				panic("private rank panic")
+			}
+			if info.ID == preferred.Load().(SnapshotID) {
+				return -1
 			}
 			return 0
 		}
@@ -609,6 +618,9 @@ func testCostCompletionOrder(t *testing.T, cancelProposal, unavailableRank bool)
 		t.Fatal(err)
 	}
 	defer initial.Close()
+	if primary {
+		preferred.Store(expensive.ID)
+	}
 	receipt, err := i.Submit(ctx, Proposal[testValue]{RequestKey: "reject-cost", Changes: []Change[testValue]{put("host", "rejected", 0)}})
 	if err != nil {
 		t.Fatal(err)
@@ -633,8 +645,17 @@ func testCostCompletionOrder(t *testing.T, cancelProposal, unavailableRank bool)
 	}
 	expectedStatus := Rejected
 	if cancelProposal {
-		failRank.Store(unavailableRank)
-		if err := i.CancelProposal(ctx, receipt.ID); err != nil {
+		failRank.Store(rankMode == "callback_would_panic")
+		cancelling := i
+		if rankMode == "new_registration" {
+			// Redefinition invalidates the old catalog's cached primary order.
+			// Cancellation from the old handle must not invoke either callback.
+			costFixture(t, store, true, func(spec *PipelineSpec[string, testValue]) {
+				spec.Retention.Budget.MaxBytes = max
+				spec.Retention.Snapshots.Rank = func(SnapshotInfo) float64 { panic("cancel must not rank a new registration") }
+			})
+		}
+		if err := cancelling.CancelProposal(ctx, receipt.ID); err != nil {
 			t.Fatal(err)
 		}
 		expectedStatus = Cancelled
@@ -644,14 +665,18 @@ func testCostCompletionOrder(t *testing.T, cancelProposal, unavailableRank bool)
 	if err != nil || state.Status != expectedStatus {
 		t.Fatal(state, err)
 	}
-	view, err := i.OpenSnapshot(ctx, cheap.ID)
+	evicted, retained := cheap, expensive
+	if primary && rankMode != "new_registration" {
+		evicted, retained = expensive, cheap
+	}
+	view, err := i.OpenSnapshot(ctx, evicted.ID)
 	if view != nil {
 		_ = view.Close()
 	}
 	if !errors.Is(err, ErrNotFound) {
-		t.Fatalf("terminal bookkeeping evicted expensive history before cheap equal-rank history: %v", err)
+		t.Fatalf("terminal bookkeeping ignored the available primary plan or cost fallback: %v", err)
 	}
-	for _, info := range []SnapshotInfo{expensive, current} {
+	for _, info := range []SnapshotInfo{retained, current} {
 		view, err := i.OpenSnapshot(ctx, info.ID)
 		if err != nil {
 			t.Fatal("terminal bookkeeping lost retained history/head", info.ID, err)
@@ -789,5 +814,88 @@ func TestRebuildCostMeasuresExcludedSourceSelection(t *testing.T) {
 	b, err := view.Get(ctx, "b")
 	if err != nil || b.Value.Text != "b1" {
 		t.Fatal("excluded input was ingested", b, err)
+	}
+}
+
+func TestRebuildCostCancellationDoesNotReenterRank(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	defer unblock()
+	var hostRankState sync.Mutex
+	var rankCalls atomic.Int32
+	_, i := fixture(t, func(spec *PipelineSpec[string, testValue]) {
+		p := defaultRetention()
+		p.Snapshots.Eviction = CheapestToRebuild
+		p.Snapshots.Rank = func(SnapshotInfo) float64 {
+			hostRankState.Lock()
+			defer hostRankState.Unlock()
+			rankCalls.Add(1)
+			return 0
+		}
+		spec.Retention = &p
+		spec.Guard = GuardFunc[string, testValue](func(ctx context.Context, _ ReviewRequest[string, testValue]) (ReviewDecision, error) {
+			close(entered)
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return ReviewDecision{}, ctx.Err()
+			}
+			return ReviewDecision{Kind: Reject}, nil
+		})
+	})
+	receipt, err := i.Submit(ctx, Proposal[testValue]{RequestKey: "cancel-with-ranking-state", Changes: []Change[testValue]{put("host", "value", 0)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-entered:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	before := rankCalls.Load()
+	hostRankState.Lock()
+	locked := true
+	defer func() {
+		if locked {
+			hostRankState.Unlock()
+		}
+	}()
+	cancelCtx, stop := context.WithTimeout(ctx, 2*time.Second)
+	defer stop()
+	result := make(chan error, 1)
+	joined := make(chan struct{})
+	go func() { defer close(joined); result <- i.CancelProposal(cancelCtx, receipt.ID) }()
+	defer func() {
+		if locked {
+			hostRankState.Unlock()
+			locked = false
+		}
+		select {
+		case <-joined:
+		case <-time.After(5 * time.Second):
+			t.Error("cancellation did not release after ranking-state unlock")
+		}
+	}()
+	select {
+	case err := <-result:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-cancelCtx.Done():
+		t.Fatal("cancellation reentered a host rank lock and ignored its context")
+	}
+	if rankCalls.Load() != before {
+		t.Fatal("cancellation invoked a user rank callback")
+	}
+	hostRankState.Unlock()
+	locked = false
+	unblock()
+	state, err := i.WaitProposal(ctx, receipt.ID)
+	if err != nil || state.Status != Cancelled {
+		t.Fatal(state, err)
 	}
 }

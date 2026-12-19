@@ -13,16 +13,17 @@ import (
 )
 
 type storedDefinition struct {
-	HasCustomRank bool `json:"HasCustomRank,omitempty"`
-	Retention     RetentionPolicy
-	Name          string
-	Description   string
-	ContractID    string
-	KeyID         string
-	Schema        string
-	Scope         Scope
-	Revision      string
-	Mode          StorageMode
+	RankingPolicyID string `json:"RankingPolicyID,omitempty"`
+	HasCustomRank   bool   `json:"HasCustomRank,omitempty"`
+	Retention       RetentionPolicy
+	Name            string
+	Description     string
+	ContractID      string
+	KeyID           string
+	Schema          string
+	Scope           Scope
+	Revision        string
+	Mode            StorageMode
 }
 type storedInstance struct {
 	Address     Address

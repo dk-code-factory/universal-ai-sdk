@@ -16,6 +16,7 @@ type definition interface {
 	dispatch(*storeState) []func()
 	retention() RetentionPolicy
 	snapshotRank(SnapshotInfo) float64
+	lastBudgetOrder() snapshotOrderPlan
 }
 type Catalog struct {
 	mu          sync.Mutex
@@ -259,6 +260,10 @@ func (c *Catalog) Close() error {
 		c.closeErr = team.Close()
 	}
 	c.wg.Wait()
+	orders := map[string]snapshotOrderPlan{}
+	for id, definition := range c.definitions {
+		orders[id] = definition.lastBudgetOrder()
+	}
 	finalize := func(compact bool) error {
 		return c.options.Store.update(context.Background(), func(st *storeState) error {
 			for id, pin := range st.Pins {
@@ -269,7 +274,7 @@ func (c *Catalog) Close() error {
 			for id, p := range st.Proposals {
 				if p.Owner == c.owner && (p.State.Status == Reviewing || p.State.Status == Queued) {
 					max := st.Definitions[definitionKey(p.Address.Namespace, p.Address.PipelineID)].Retention.Budget.MaxBytes
-					if err := retainProposalOutcome(st, id, Interrupted, p.State.Decision, "catalog_closed", max, compact); err != nil {
+					if err := retainProposalOutcome(st, id, Interrupted, p.State.Decision, "catalog_closed", max, compact, orders[p.Address.PipelineID].order(st, p.Address)); err != nil {
 						return err
 					}
 				}

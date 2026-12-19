@@ -421,10 +421,16 @@ The built-in order evicts `CostComplete` before `CostPartial` before
 `CostUnknown`, then lower numeric values first within each class, then the
 lexically smaller snapshot ID. Thus unknown work is conservatively retained
 ahead of measured work. An available explicit `Rank` plan remains the primary rank; cost breaks equal
-callback ranks. Cancellation and shutdown preserve terminal bookkeeping when
-a custom plan is unavailable: they use the built-in cost order without invoking
-a callback inside the deletion transaction. A panicking rank cannot escape
-review recovery or prevent cancellation. The cost policy does not change `KeepLast`,
+callback ranks. Ordinary admission/publication and collection evaluate callbacks
+outside transactions. Review completion, cancellation, and shutdown never invoke
+a rank callback: they consume the most recent completed budget plan from that
+catalog's pipeline. Plans are scoped to the exact registered definition/revision,
+ranking policy, unit, and snapshot IDs. Redefinition, a different registration,
+or an eligible snapshot absent from the plan invalidates its primary order.
+Without an applicable plan, terminal bookkeeping uses built-in cost ordering.
+Changing host state inside a rank callback does not retroactively update a
+completed plan; ordinary admission/publication creates the next plan. A rank
+panic cannot escape review recovery or prevent cancellation. The cost policy does not change `KeepLast`,
 age/idle eligibility, storage-mode rules, or budget eligibility. Collection
 rechecks those rules and current protections inside the deletion transaction;
 budget eviction also rechecks protections. Pins and leases, pending work,
