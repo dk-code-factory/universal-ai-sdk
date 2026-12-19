@@ -17,6 +17,9 @@ func defaultRetention() RetentionPolicy {
 	}
 }
 func validateRetention(p RetentionPolicy) error {
+	if err := validateLifecycle(p.Lifecycle); err != nil {
+		return err
+	}
 	thinning := p.Snapshots.Thinning
 	if thinning.Recent < 0 || thinning.Interval < 0 || thinning.Recent > 0 && thinning.Interval == 0 {
 		return ErrInvalidConfig
@@ -67,6 +70,9 @@ func protectedRuns(st *storeState, now time.Time) map[RunID]bool {
 func protectedSnapshots(st *storeState, now time.Time) map[SnapshotID]bool {
 	protected := map[SnapshotID]bool{}
 	active := map[string]bool{}
+	for _, pin := range st.DurablePins {
+		protected[pin.Snapshot] = true
+	}
 	for _, pin := range st.Pins {
 		if pin.Expires.After(now) {
 			protected[pin.Snapshot] = true
@@ -187,6 +193,16 @@ func pipelineBytes(st *storeState, a Address) int64 {
 		if belongs(instance.Address) {
 			instances[key] = true
 			total += retainedEntryBytes(key, instance)
+		}
+	}
+	for key, state := range st.Lifecycle {
+		if belongs(state.Address) {
+			total += retainedEntryBytes(key, state)
+		}
+	}
+	for key, pin := range st.DurablePins {
+		if belongs(pin.Address) {
+			total += retainedEntryBytes(key, pin)
 		}
 	}
 	sources := map[SourceRevisionID]bool{}
@@ -404,6 +420,10 @@ func pipelineBudget(st *storeState, a Address, max int64, orders ...[]SnapshotID
 		rank = map[SnapshotID]int{}
 	}
 	sort.Slice(candidates, func(i, j int) bool {
+		ai, aj := lifecycleEligible(st, candidates[i].Info.Address, now), lifecycleEligible(st, candidates[j].Info.Address, now)
+		if ai != aj {
+			return ai
+		}
 		if preferred[candidates[i].Info.ID] != preferred[candidates[j].Info.ID] {
 			return !preferred[candidates[i].Info.ID]
 		}
@@ -577,7 +597,7 @@ func (c *Catalog) Collect(ctx context.Context) (RetentionReport, error) {
 		validRanks := map[string]bool{}
 		for pipelineID, original := range rankedDefinitions {
 			current := st.Definitions[definitionKey(c.options.Namespace, pipelineID)]
-			validRanks[pipelineID] = definitions[pipelineID].matchesRanking(current) && original.Revision == current.Revision && original.RankingPolicyID == current.RankingPolicyID && digest(original.Retention) == digest(current.Retention)
+			validRanks[pipelineID] = definitions[pipelineID].matchesRanking(current) && original.LifecycleVersion == current.LifecycleVersion && original.Revision == current.Revision && original.RankingPolicyID == current.RankingPolicyID && digest(original.Retention) == digest(current.Retention)
 		}
 		for _, candidate := range candidates {
 			ranks[candidate.snapshot.Info.ID] = candidate.rank
@@ -614,6 +634,10 @@ func (c *Catalog) Collect(ctx context.Context) (RetentionReport, error) {
 			ap, bp := a.snapshot.Info.Address.PipelineID, b.snapshot.Info.Address.PipelineID
 			if ap != bp {
 				return ap < bp
+			}
+			aa, ba := lifecycleEligible(st, a.snapshot.Info.Address, now), lifecycleEligible(st, b.snapshot.Info.Address, now)
+			if aa != ba {
+				return aa
 			}
 			if preferred[a.snapshot.Info.ID] != preferred[b.snapshot.Info.ID] {
 				return !preferred[a.snapshot.Info.ID]
@@ -667,7 +691,7 @@ func (c *Catalog) Collect(ctx context.Context) (RetentionReport, error) {
 			key := addressKey(snapshot.Info.Address)
 			eligible := counts[key] > p.Snapshots.KeepLast && !preferred[id] || p.Snapshots.MaxAge > 0 && now.Sub(snapshot.Info.CreatedAt) > p.Snapshots.MaxAge || p.Snapshots.IdleTTL > 0 && now.Sub(snapshot.LastAccess) > p.Snapshots.IdleTTL
 			definition := st.Definitions[definitionKey(snapshot.Info.Address.Namespace, snapshot.Info.Address.PipelineID)]
-			if definition.Mode == Ephemeral {
+			if definition.Mode == Ephemeral || lifecycleEligible(st, snapshot.Info.Address, now) {
 				eligible = true
 			}
 			if p.Budget.MaxBytes > 0 && pipelineBytes(st, snapshot.Info.Address) > p.Budget.MaxBytes {
@@ -694,7 +718,7 @@ func (c *Catalog) Collect(ctx context.Context) (RetentionReport, error) {
 			if p.State.Status == Published {
 				ttl = policy.History.DecisionTTL
 			}
-			if ttl > 0 && now.Sub(p.State.UpdatedAt) > ttl {
+			if lifecycleEligible(st, p.Address, now) || ttl > 0 && now.Sub(p.State.UpdatedAt) > ttl {
 				retainDecision(st, id, p)
 				delete(st.Proposals, id)
 				report.Proposals++
@@ -709,7 +733,7 @@ func (c *Catalog) Collect(ctx context.Context) (RetentionReport, error) {
 			if runProtection[id] {
 				continue
 			}
-			if policy.History.RunDetailsTTL > 0 && now.Sub(run.UpdatedAt) > policy.History.RunDetailsTTL {
+			if lifecycleEligible(st, run.Address, now) || policy.History.RunDetailsTTL > 0 && now.Sub(run.UpdatedAt) > policy.History.RunDetailsTTL {
 				delete(st.Runs, id)
 				report.Runs++
 			}
@@ -783,7 +807,7 @@ func (c *Catalog) Collect(ctx context.Context) (RetentionReport, error) {
 			if !ok || decision.Address.Namespace != c.options.Namespace || st.Proposals[id] != nil || st.Snapshots[decision.Snapshot] != nil || referencedDecisions[id] {
 				continue
 			}
-			if ttl := policy.History.DecisionTTL; ttl > 0 && now.Sub(decision.UpdatedAt) > ttl {
+			if ttl := policy.History.DecisionTTL; lifecycleEligible(st, decision.Address, now) || ttl > 0 && now.Sub(decision.UpdatedAt) > ttl {
 				delete(st.Decisions, id)
 			}
 		}
@@ -832,7 +856,9 @@ func (p *Pipeline[K, T]) budgetOrder(ctx context.Context) ([]SnapshotID, error) 
 		rank float64
 	}
 	items := []item{}
+	var lifecycleVersion uint64
 	e := p.catalog.options.Store.read(ctx, func(st *storeState) error {
+		lifecycleVersion = st.Definitions[definitionKey(p.catalog.options.Namespace, p.spec.ID)].LifecycleVersion
 		for _, snapshot := range st.Snapshots {
 			if snapshot.Info.Address.Namespace == p.catalog.options.Namespace && snapshot.Info.Address.PipelineID == p.spec.ID {
 				items = append(items, item{info: copyJSON(snapshot.Info), last: snapshot.LastAccess})
@@ -874,7 +900,7 @@ func (p *Pipeline[K, T]) budgetOrder(ctx context.Context) ([]SnapshotID, error) 
 	}
 	// Publish only a completed plan. User callbacks never run under orderMu.
 	p.orderMu.Lock()
-	p.orderPlan = snapshotOrderPlan{Namespace: p.catalog.options.Namespace, Pipeline: p.spec.ID, Revision: p.spec.Revision, Registration: p.rankingPolicyID, Eviction: p.policy.Snapshots.Eviction, Unit: p.policy.Snapshots.CostUnit, Thinning: p.policy.Snapshots.Thinning, IDs: append([]SnapshotID(nil), order...)}
+	p.orderPlan = snapshotOrderPlan{LifecycleVersion: lifecycleVersion, LifecyclePolicy: digest(p.policy.Lifecycle), Namespace: p.catalog.options.Namespace, Pipeline: p.spec.ID, Revision: p.spec.Revision, Registration: p.rankingPolicyID, Eviction: p.policy.Snapshots.Eviction, Unit: p.policy.Snapshots.CostUnit, Thinning: p.policy.Snapshots.Thinning, IDs: append([]SnapshotID(nil), order...)}
 	p.orderMu.Unlock()
 	return order, nil
 }
@@ -882,14 +908,16 @@ func (p *Pipeline[K, T]) budgetOrder(ctx context.Context) ([]SnapshotID, error) 
 // Completed plans are private to one registered definition and ranking policy.
 // They name exact snapshots; incomplete candidate coverage falls back to cost.
 type snapshotOrderPlan struct {
-	Namespace    string
-	Pipeline     string
-	Revision     string
-	Registration string
-	Eviction     Eviction
-	Unit         CostUnit
-	Thinning     HistoryThinning
-	IDs          []SnapshotID
+	LifecycleVersion uint64
+	LifecyclePolicy  string
+	Namespace        string
+	Pipeline         string
+	Revision         string
+	Registration     string
+	Eviction         Eviction
+	Unit             CostUnit
+	Thinning         HistoryThinning
+	IDs              []SnapshotID
 }
 
 func (p *Pipeline[K, T]) lastBudgetOrder() snapshotOrderPlan {
@@ -920,5 +948,5 @@ func (p *Pipeline[K, T]) currentBudgetOrder(st *storeState, ids []SnapshotID) []
 }
 
 func (plan snapshotOrderPlan) matches(definition storedDefinition, namespace, pipeline string) bool {
-	return plan.Namespace == namespace && plan.Pipeline == pipeline && plan.Revision == definition.Revision && plan.Registration == definition.RankingPolicyID && plan.Eviction == definition.Retention.Snapshots.Eviction && plan.Unit == definition.Retention.Snapshots.CostUnit && plan.Thinning == definition.Retention.Snapshots.Thinning
+	return plan.LifecycleVersion == definition.LifecycleVersion && plan.LifecyclePolicy == digest(definition.Retention.Lifecycle) && plan.Namespace == namespace && plan.Pipeline == pipeline && plan.Revision == definition.Revision && plan.Registration == definition.RankingPolicyID && plan.Eviction == definition.Retention.Snapshots.Eviction && plan.Unit == definition.Retention.Snapshots.CostUnit && plan.Thinning == definition.Retention.Snapshots.Thinning
 }

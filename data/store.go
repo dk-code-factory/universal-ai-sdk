@@ -13,17 +13,19 @@ import (
 )
 
 type storedDefinition struct {
-	RankingPolicyID string `json:"RankingPolicyID,omitempty"`
-	HasCustomRank   bool   `json:"HasCustomRank,omitempty"`
-	Retention       RetentionPolicy
-	Name            string
-	Description     string
-	ContractID      string
-	KeyID           string
-	Schema          string
-	Scope           Scope
-	Revision        string
-	Mode            StorageMode
+	LifecycleEpoch   uint64 `json:"LifecycleEpoch,omitempty"`
+	LifecycleVersion uint64
+	RankingPolicyID  string `json:"RankingPolicyID,omitempty"`
+	HasCustomRank    bool   `json:"HasCustomRank,omitempty"`
+	Retention        RetentionPolicy
+	Name             string
+	Description      string
+	ContractID       string
+	KeyID            string
+	Schema           string
+	Scope            Scope
+	Revision         string
+	Mode             StorageMode
 }
 type storedInstance struct {
 	Address     Address
@@ -118,6 +120,8 @@ type storedPin struct {
 	Run      RunID
 }
 type storeState struct {
+	Lifecycle    map[string]*storedLifecycle
+	DurablePins  map[string]storedDurablePin
 	Format       int
 	Definitions  map[string]storedDefinition
 	Instances    map[string]*storedInstance
@@ -133,7 +137,7 @@ type storeState struct {
 }
 
 func emptyState() *storeState {
-	return &storeState{Format: 1, Definitions: map[string]storedDefinition{}, Instances: map[string]*storedInstance{}, Snapshots: map[SnapshotID]*storedSnapshot{}, Proposals: map[ProposalID]*storedProposal{}, Decisions: map[ProposalID]storedDecision{}, Runs: map[RunID]*storedRun{}, Sources: map[SourceRevisionID]SourceRevision{}, SourceOwners: map[SourceRevisionID][]string{}, Requests: map[string]string{}, Builds: map[string]RunID{}, Pins: map[string]storedPin{}}
+	return &storeState{Lifecycle: map[string]*storedLifecycle{}, DurablePins: map[string]storedDurablePin{}, Format: 1, Definitions: map[string]storedDefinition{}, Instances: map[string]*storedInstance{}, Snapshots: map[SnapshotID]*storedSnapshot{}, Proposals: map[ProposalID]*storedProposal{}, Decisions: map[ProposalID]storedDecision{}, Runs: map[RunID]*storedRun{}, Sources: map[SourceRevisionID]SourceRevision{}, SourceOwners: map[SourceRevisionID][]string{}, Requests: map[string]string{}, Builds: map[string]RunID{}, Pins: map[string]storedPin{}}
 }
 
 type Store struct {
@@ -399,6 +403,12 @@ func (s *Store) load() error {
 	var state storeState
 	if json.Unmarshal(b, &state) != nil || state.Format != 1 || state.Definitions == nil || state.Pins == nil || state.Instances == nil || state.Proposals == nil || state.Snapshots == nil || state.Runs == nil || state.Sources == nil || state.Requests == nil || state.Builds == nil {
 		return ErrContractMismatch
+	}
+	if state.Lifecycle == nil {
+		state.Lifecycle = map[string]*storedLifecycle{}
+	}
+	if state.DurablePins == nil {
+		state.DurablePins = map[string]storedDurablePin{}
 	}
 	if state.Decisions == nil {
 		state.Decisions = map[ProposalID]storedDecision{}
