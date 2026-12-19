@@ -51,6 +51,7 @@ type connection struct {
 	closeDone      chan struct{}
 	closeOnce      sync.Once
 	err            error
+	shutdownErr    error // Explicit network process-settlement failure, if any.
 	rpc            bool
 	handler        func(context.Context, wireFrame) (any, error)
 	ctx            context.Context
@@ -69,6 +70,16 @@ func newConnection(rpc bool, maximum int, handler func(context.Context, wireFram
 }
 
 func openConnection(executable string, args, env []string, cwd string, rpc bool, maximum int, handler func(context.Context, wireFrame) (any, error), leases ...*os.File) (*connection, error) {
+	c, err := openNativeProcess(executable, args, env, cwd, rpc, maximum, handler, leases...)
+	if err == nil {
+		go c.read(c.stdout)
+	}
+	return c, err
+}
+
+// The network wrapper owns the same pinned process but forwards its unmodified
+// frames instead of dispatching callbacks inside the server.
+func openNativeProcess(executable string, args, env []string, cwd string, rpc bool, maximum int, handler func(context.Context, wireFrame) (any, error), leases ...*os.File) (*connection, error) {
 	c := newConnection(rpc, maximum, handler)
 	c.cmd = exec.Command(executable, args...)
 	c.cmd.Env = env
@@ -104,7 +115,6 @@ func openConnection(executable string, args, env []string, cwd string, rpc bool,
 	}
 	writer.Close()
 	go func() { _ = c.cmd.Wait(); close(c.exited) }()
-	go c.read(reader)
 	return c, nil
 }
 
@@ -127,6 +137,12 @@ func (c *connection) failure() error {
 		return c.err
 	}
 	return typed(ErrConversationLost, "native connection lost; start a new agent explicitly")
+}
+
+func (c *connection) shutdownFailure() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.shutdownErr
 }
 func (c *connection) send(value any) error { return c.sendContext(c.ctx, c.ctx, value) }
 

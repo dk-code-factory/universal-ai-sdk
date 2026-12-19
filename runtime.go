@@ -24,6 +24,7 @@ type SDKRuntime struct {
 	MaxEventBytes  int
 	CodexServer    CodexServer
 	OpenCodeServer OpenCodeServer
+	ClaudeServer   ClaudeServer
 	mu             sync.Mutex
 	agents         map[string]*nativeAgent
 	initializing   map[string]*nativeStartup
@@ -217,7 +218,7 @@ func (r *SDKRuntime) startAgent(ctx context.Context, request Request, source str
 	if (billing == UnknownBilling || billing == "") && request.Agent.Provider != OpenCode {
 		billing = Subscription
 	}
-	borrowed := (request.Agent.Provider == Codex && r.borrowedCodex()) || (request.Agent.Provider == OpenCode && r.OpenCodeServer.Endpoint != "")
+	borrowed := (request.Agent.Provider == Codex && r.borrowedCodex()) || (request.Agent.Provider == OpenCode && r.OpenCodeServer.Endpoint != "") || (request.Agent.Provider == Claude && r.ClaudeServer.Endpoint != "")
 	if request.Agent.Provider == OpenCode {
 		if err := validateOpenCodeServer(r.OpenCodeServer); err != nil {
 			return err
@@ -227,6 +228,11 @@ func (r *SDKRuntime) startAgent(ctx context.Context, request Request, source str
 	var executable string
 	if request.Agent.Provider == Codex {
 		if err := validateCodexServer(r.CodexServer); err != nil {
+			return err
+		}
+	}
+	if request.Agent.Provider == Claude {
+		if err := validateClaudeServer(r.ClaudeServer); err != nil {
 			return err
 		}
 	}
@@ -243,7 +249,7 @@ func (r *SDKRuntime) startAgent(ctx context.Context, request Request, source str
 			return err
 		}
 	}
-	if request.Agent.Provider == Claude || (request.Agent.Provider == Antigravity && billing != API) {
+	if (request.Agent.Provider == Claude && !borrowed) || (request.Agent.Provider == Antigravity && billing != API) {
 		if err := nativeAuthStatus(ctx, executable, request.Agent.Provider, env, billing); err != nil {
 			return err
 		}
@@ -301,6 +307,8 @@ func (r *SDKRuntime) startAgent(ctx context.Context, request Request, source str
 	}
 	if request.Agent.Provider == Codex {
 		n.conn, err = r.openCodexConnection(startup, executable, env, request.Agent.Directory, n.callback, request.Agent.workspaceLease)
+	} else if request.Agent.Provider == Claude {
+		n.conn, err = r.openClaudeConnection(startup, n, executable, env, billing, source, request.Agent.workspaceLease)
 	} else if request.Agent.Provider == OpenCode {
 		n.conn, n.openCode, err = r.openOpenCodeConnection(startup, executable, env, request.Agent)
 	} else {
@@ -506,6 +514,13 @@ func (r *SDKRuntime) CloseAgentWithNativeChildren(ctx context.Context, id string
 	n.conn.close()
 	if n.cleanup != nil {
 		n.cleanup()
+	}
+	if shutdownErr := n.conn.shutdownFailure(); shutdownErr != nil {
+		var snapshot NativeChildSnapshot
+		if n.router != nil {
+			snapshot = n.router.snapshot()
+		}
+		return lostChildSnapshot(snapshot, shutdownErr), nativeFailure(n.config.Provider, "close", shutdownErr)
 	}
 	if n.router == nil {
 		return NativeChildSnapshot{}, nil

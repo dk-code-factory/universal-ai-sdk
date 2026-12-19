@@ -1,0 +1,35 @@
+{
+  "providerVersion": "2.1.337",
+  "binarySha256LinuxAMD64": "e102f5752019657477a0f39f9c8eed2bab7bf99e6adbbe4be10f939a8990e282",
+  "sdkReference": {
+    "package": "@anthropic-ai/claude-agent-sdk",
+    "version": "0.3.337",
+    "source": "https://registry.npmjs.org/@anthropic-ai/claude-agent-sdk/-/claude-agent-sdk-0.3.337.tgz",
+    "sha1": "fdb96442e63e5bb18e895b9b32256e6258e2a53d",
+    "declarationsReviewed": [
+      "Options.spawnClaudeCodeProcess",
+      "Transport",
+      "SDKResultSuccess.modelUsage",
+      "SDKResultSuccess.total_cost_usd",
+      "browser-sdk.d.ts BrowserQueryOptions/query",
+      "bridge.d.ts attachBridgeSession/createCodeSession/fetchRemoteCredentials"
+    ],
+    "transportEvidence": "Transport explicitly abstracts process and WebSocket communication. spawnClaudeCodeProcess documents remote/container execution of the same CLI process. Neither declaration specifies a general self-hosted network control server endpoint for query(). The browser export supplies a network query client (WebSocket or CCR SSE); the bridge export attaches a worker using a session ingress token and server-issued worker epoch. These are client/worker interfaces, not a packaged self-hosted server implementation or local CLI listener contract."
+  },
+  "officialSources": [
+    "https://github.com/anthropics/claude-agent-sdk-typescript/releases/tag/v0.3.337",
+    "https://platform.claude.com/cookbook/claude-agent-sdk-07-hosting-the-agent",
+    "https://code.claude.com/docs/en/cli-reference"
+  ],
+  "verification": "Pinned official native binary checksum and --help inspected offline. SDK stream-json input/output, partial messages, schema and fork flags are present. No generic claude serve/app-server command was verified. Remote Control is for Claude apps; the enterprise gateway is an authentication/telemetry gateway. Neither establishes the shared Go callback contract. Unversioned documentation supplies hosting context, not proof of pinned wire support.",
+  "wrapper": {
+    "owner": "universal-ai-sdk repository",
+    "protocol": "universal-claude-stream-v1",
+    "package": "cmd/claude-server and NewClaudeService",
+    "implementation": "Go service around the official CLI SDK stream-json transport; not an Anthropic SDK package dependency, native server or hosted agent product",
+    "runtimePin": "SDKRuntime verifies the existing exact 2.1.337 artifact receipt and version before starting each server-side process. Wire readiness repeats the protocol and native version.",
+    "documentation": "sdks/claude-server.md",
+    "reconnect": "unsupported; no prompt replay, durable event cursor or settlement inference"
+  },
+  "validationLimits": "Deterministic fixture subprocesses establish bridge and shared adapter conformance. Opt-in TestLiveSmokeClaude exercises installed pinned runtime, tools and follow-ups; live validation is not part of ordinary tests and was not run for this migration. Model behavior, credentials, entitlements and production network deployment are not certified by fixtures. Existing provider limits remain documented in sdks/claude.md."
+}
