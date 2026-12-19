@@ -11,6 +11,7 @@ import (
 // Recovery is an explicit lifecycle boundary in the original journal. The source
 // prefix stays unchanged, including its old terminal lifecycle and reservations.
 type checkpointRecoveryOrigin struct {
+	SourceCheckpointID                                       string `json:"sourceCheckpointId,omitempty"`
 	SourceDigest, SourcePayloadDigest, OriginID, Incarnation string
 	SourcePosition                                           checkpointPosition
 }
@@ -69,7 +70,7 @@ func checkpointValidateRecovery(r checkpointJournalRecord, previous []checkpoint
 		}
 	}
 	n := v.SourcePosition.JournalSequence
-	if r.Kind != "recovery_origin" || !r.Terminal || !changed || !checkpointDigestValid(v.SourceDigest) || !checkpointDigestValid(v.SourcePayloadDigest) || !checkpointRecordLabel(v.Incarnation) || !checkpointRecordLabel(v.OriginID) || n == 0 || n > uint64(len(previous)) || previous[n-1].After != v.SourcePosition || !v.SourcePosition.precedes(r.Before) {
+	if r.Kind != "recovery_origin" || !r.Terminal || !changed || !checkpointOptionalLabel(v.SourceCheckpointID) || !checkpointDigestValid(v.SourceDigest) || !checkpointDigestValid(v.SourcePayloadDigest) || !checkpointRecordLabel(v.Incarnation) || !checkpointRecordLabel(v.OriginID) || n == 0 || n > uint64(len(previous)) || previous[n-1].After != v.SourcePosition || !v.SourcePosition.precedes(r.Before) {
 		return fail()
 	}
 	found := false
@@ -125,6 +126,7 @@ func (h *Collaboration) checkpointRecoveryCoverageLocked(snapshot checkpointJour
 	if err != nil {
 		return 0, false
 	}
+	checkpointRestoreDispositions(original, snapshot.Records[len(d.Journal.Records):])
 	fences := map[string]*ownershipFence{}
 	effects := map[string]*ownershipEffect{}
 	for _, f := range original.fences {
@@ -138,7 +140,7 @@ func (h *Collaboration) checkpointRecoveryCoverageLocked(snapshot checkpointJour
 			continue
 		}
 		old := fences[f.row.ID]
-		if old == nil || !reflect.DeepEqual(f.row, old.row) || !reflect.DeepEqual(f.historical, old.historical) || f.work != h.byID[f.row.WorkID] || f.assignment != checkpointRecoveryAssignment(f.work, f.row.AssignmentID, f.row.Epoch) {
+		if old == nil || !reflect.DeepEqual(f.row, old.row) || !reflect.DeepEqual(f.historical, old.historical) || !reflect.DeepEqual(f.disposition, old.disposition) || f.work != h.byID[f.row.WorkID] || f.assignment != checkpointRecoveryAssignment(f.work, f.row.AssignmentID, f.row.Epoch) {
 			return 0, false
 		}
 		delete(fences, f.row.ID)
@@ -483,7 +485,7 @@ func (d *checkpointRecoveryImport) commitLocked(ctx, exclusion context.Context, 
 	}
 	s.checkpointOwners.lifecycle = life
 	v := checkpointLifecycleRecord{Intake: "open", Incarnation: receipt.incarnation, Error: checkpointSafeError{Category: "none"}}
-	origin := checkpointRecoveryOrigin{SourceDigest: receipt.source.ArtifactDigest(), SourcePayloadDigest: checkpointDigest(receipt.source.Payload()), OriginID: av.Source.OriginID, Incarnation: receipt.incarnation, SourcePosition: av.Source.Position}
+	origin := checkpointRecoveryOrigin{SourceCheckpointID: receipt.source.Header().CheckpointID, SourceDigest: receipt.source.ArtifactDigest(), SourcePayloadDigest: checkpointDigest(receipt.source.Payload()), OriginID: av.Source.OriginID, Incarnation: receipt.incarnation, SourcePosition: av.Source.Position}
 	boundRows, err := s.checkpointRecoveryBoundRows()
 	if err != nil {
 		return err

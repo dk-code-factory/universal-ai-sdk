@@ -66,7 +66,7 @@ func (h *Collaboration) checkpointRowsLocked(id string, record checkpointJournal
 		copy := row
 		changes = append(changes, checkpointJournalChange{Before: old, After: &copy})
 	}
-	if len(changes) == 0 && record.Kind != "limits_settled" && record.Kind != "assignment_return" && record.Kind != "liveness_settled" && record.StatusPolicy == nil && record.PeerDecision == nil && record.DeliveryEvent == nil && record.Supervisor == nil && record.ReplacementPreparation == nil && record.CoordinatorDecision == nil {
+	if len(changes) == 0 && record.Kind != "limits_settled" && record.Kind != "assignment_return" && record.Kind != "liveness_settled" && record.StatusPolicy == nil && record.PeerDecision == nil && record.DeliveryEvent == nil && record.Supervisor == nil && record.ReplacementPreparation == nil && record.CoordinatorDecision == nil && record.HistoricalDisposition == nil {
 		if claim {
 			return j.cancel(id)
 		}

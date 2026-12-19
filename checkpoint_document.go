@@ -31,6 +31,9 @@ func newCheckpointDocumentCodec(l checkpointReadLimits) (*checkpointCodec, error
 	if l.MaxFeatures == 0 || l.MaxFeatures >= 5 {
 		features = checkpointRecoveryFeatures()
 	}
+	if l.MaxFeatures == 0 || l.MaxFeatures >= 6 {
+		features = checkpointDispositionFeatures()
+	}
 	if l.MaxFeatures == 3 {
 		features = checkpointRoleFeatures()
 	}
@@ -107,7 +110,8 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 	if err != nil {
 		return err
 	}
-	recovered := reflect.DeepEqual(d.Features, checkpointRecoveryFeatures())
+	dispositions := reflect.DeepEqual(d.Features, checkpointDispositionFeatures())
+	recovered := dispositions || reflect.DeepEqual(d.Features, checkpointRecoveryFeatures())
 	timed := recovered || reflect.DeepEqual(d.Features, checkpointTimeFeatures())
 	roles := timed || reflect.DeepEqual(d.Features, checkpointRoleFeatures())
 	if d.Schema != 1 || !roles && !reflect.DeepEqual(d.Features, checkpointDocumentFeatures()) {
@@ -243,9 +247,15 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 	}
 	foundRecovery := false
 	for recordIndex, r := range d.Journal.Records {
+		if (r.HistoricalDisposition != nil || r.Recovery != nil && r.Recovery.SourceCheckpointID != "") && !dispositions {
+			return checkpointFailure(errCheckpointUnsupported, "disposition_feature", nil)
+		}
 		foundRecovery = foundRecovery || r.Recovery != nil
 		if !recovered && r.Recovery != nil {
 			return checkpointFailure(errCheckpointUnsupported, "recovery_feature", nil)
+		}
+		if err := checkpointValidateDispositions(r, d.Journal.Records[:recordIndex], l); err != nil {
+			return err
 		}
 		if err := checkpointValidateRecovery(r, d.Journal.Records[:recordIndex]); err != nil {
 			return err

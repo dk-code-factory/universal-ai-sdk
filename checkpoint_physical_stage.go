@@ -149,6 +149,7 @@ func checkpointPhysicalOwners(d checkpointStateDocument, limits checkpointReadLi
 		}
 		result.fences, result.effects = append(result.fences, o.fences...), append(result.effects, o.effects...)
 	}
+	checkpointRestoreDispositions(result, d.Journal.Records)
 	return result, nil
 }
 

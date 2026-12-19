@@ -168,6 +168,9 @@ func (h *Collaboration) checkpointOwnershipPlanLocked(s *Collaboration, p *workE
 	return nil
 }
 func (h *Collaboration) checkpointOwnershipCutLocked(p *workEffectsPlan) error {
+	if len(p.dispositions) != 0 {
+		return h.checkpointDispositionCutLocked(p.dispositions, p.dispositionRequestID)
+	}
 	var installs []func()
 	err := h.checkpointCapabilityBatchLocked(func(s *Collaboration) error {
 		if err := s.checkpointPipelineEpochsLocked(p); err != nil {

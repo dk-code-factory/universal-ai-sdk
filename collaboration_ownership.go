@@ -76,6 +76,8 @@ type WorkTransaction struct {
 	Dependencies    []WorkDependency
 	Ownership       []WorkOwnershipChange
 	Reconciliations []WorkReconciliation
+	// Dispositions is a host-only historical command; it cannot mix with live effects.
+	Dispositions []CheckpointDisposition
 }
 type WorkTransactionResult struct {
 	ID          string // SDK-generated receipt identity; Transaction.ID is the caller retry key.
@@ -88,6 +90,9 @@ type WorkTransactionResult struct {
 // and Reconciled are separate prerequisites for successor continuation. Pending
 // intents invalidated before the final guard have no TaskID and no uncertainty.
 type WorkExecutionFence struct {
+	// Recovery is exact historical evidence, never live execution authority.
+	Recovery                                       *CheckpointRecoveryTarget
+	Disposition                                    string
 	ID, WorkID, AssignmentID, Participant, AgentID string
 	Epoch, Revision                                uint64
 	TaskIDs, EffectIDs                             []string
@@ -131,11 +136,12 @@ type WorkExecutionRecord struct {
 }
 
 type ownershipFence struct {
-	historical *ownershipHistorical
-	checkpoint *checkpointStateOwner
-	row        WorkExecutionFence
-	work       *collaborationWork
-	assignment *assignedAssignment
+	disposition *checkpointDispositionObservation
+	historical  *ownershipHistorical
+	checkpoint  *checkpointStateOwner
+	row         WorkExecutionFence
+	work        *collaborationWork
+	assignment  *assignedAssignment
 }
 type ownershipEffect struct {
 	historical *ownershipHistorical
@@ -166,9 +172,11 @@ type workOwnershipPending struct {
 }
 
 type workEffectsPlan struct {
-	graph           *collaborationDependencyGraph
-	changes         []plannedOwnership
-	reconciliations []plannedReconciliation
+	graph                *collaborationDependencyGraph
+	changes              []plannedOwnership
+	reconciliations      []plannedReconciliation
+	dispositions         []CheckpointDisposition
+	dispositionRequestID string
 }
 type plannedOwnership struct {
 	input     WorkOwnershipChange
@@ -426,6 +434,7 @@ func copyWorkTransaction(t WorkTransaction) WorkTransaction {
 	t.Dependencies = append([]WorkDependency(nil), t.Dependencies...)
 	t.Ownership = append([]WorkOwnershipChange(nil), t.Ownership...)
 	t.Reconciliations = append([]WorkReconciliation(nil), t.Reconciliations...)
+	t.Dispositions = copyCheckpointDispositions(t.Dispositions)
 	return t
 }
 func (h *Collaboration) ownershipSnapshotLocked() *WorkOwnershipSnapshot {
@@ -438,6 +447,13 @@ func (h *Collaboration) ownershipSnapshotLocked() *WorkOwnershipSnapshot {
 	}
 	for _, f := range h.ownership.fences {
 		r := f.row
+		if f.historical != nil {
+			target := h.checkpointRecoveryTarget(f)
+			r.Recovery = &target
+			if f.disposition != nil {
+				r.Disposition = f.disposition.Outcome
+			}
+		}
 		r.PhysicalSettled = h.fenceSettledLocked(f)
 		r.TaskIDs = append([]string(nil), r.TaskIDs...)
 		r.EffectIDs = append([]string(nil), r.EffectIDs...)
@@ -718,11 +734,12 @@ func (h *Collaboration) finalWorkEffectsLocked(p *workEffectsPlan, members map[s
 	return nil
 }
 func (h *Collaboration) applyWorkEffectsLocked(p *workEffectsPlan, deferStart ...func(*collaborationWork, *assignedAssignment)) {
-	if p.graph == nil && len(p.changes)+len(p.reconciliations) == 0 {
+	if p.graph == nil && len(p.changes)+len(p.reconciliations)+len(p.dispositions) == 0 {
 		return
 	}
 	s := h.ownership
 	s.revision++
+	h.applyCheckpointDispositions(p.dispositions)
 	if p.graph != nil {
 		s.graph = *p.graph
 	}
@@ -1027,6 +1044,9 @@ func (h *Collaboration) ApplyWorkTransaction(ctx context.Context, input WorkTran
 	stop := context.AfterFunc(s.context, func() { cancel(context.Canceled) })
 	defer cancel(context.Canceled)
 	defer stop()
+	if !checkpointDispositionsBounded(input.Dispositions, s.options.MaxEffects, s.options.MaxTextBytes) {
+		return WorkTransactionResult{}, ErrWorkLimit
+	}
 	input = copyWorkTransaction(input)
 	h.mu.Lock()
 	if old, ok := s.byID[input.ID]; ok {
@@ -1042,7 +1062,7 @@ func (h *Collaboration) ApplyWorkTransaction(ctx context.Context, input WorkTran
 		return WorkTransactionResult{}, ErrWorkOwnership
 	}
 	e := CoordinatorEffects{Dependencies: input.Dependencies, Ownership: input.Ownership, Reconciliations: input.Reconciliations}
-	if !peerName(input.ID) || !hasWorkEffects(e) || !workEffectsBounded(e, s.options.MaxEffects, s.options.MaxTextBytes) {
+	if !peerName(input.ID) || (!hasWorkEffects(e) && len(input.Dispositions) == 0) || !workEffectsBounded(e, s.options.MaxEffects, s.options.MaxTextBytes) || !checkpointDispositionsBounded(input.Dispositions, s.options.MaxEffects, s.options.MaxTextBytes) {
 		h.mu.Unlock()
 		return WorkTransactionResult{}, ErrWorkOwnership
 	}
@@ -1062,7 +1082,7 @@ func (h *Collaboration) ApplyWorkTransaction(ctx context.Context, input WorkTran
 		err = ErrWorkLimit
 	}
 	if err == nil {
-		_, err = h.prepareWorkEffectsLocked(e)
+		_, err = h.prepareWorkTransactionLocked(input, e)
 	}
 	if err != nil {
 		result := h.recordWorkTransactionLocked(input, err)
@@ -1127,7 +1147,7 @@ func (h *Collaboration) ApplyWorkTransaction(ctx context.Context, input WorkTran
 	}
 	var plan *workEffectsPlan
 	if err == nil {
-		plan, err = h.prepareWorkEffectsLocked(e)
+		plan, err = h.prepareWorkTransactionLocked(input, e)
 	}
 	if err == nil {
 		// Same h.mu -> sorted controller order as C3 final commit.
