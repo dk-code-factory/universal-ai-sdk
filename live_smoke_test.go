@@ -20,6 +20,10 @@ func TestLiveSmokeClaude(t *testing.T) {
 	t.Parallel()
 	testLiveSmoke(t, Claude)
 }
+func TestLiveSmokeAntigravity(t *testing.T) {
+	t.Parallel()
+	testLiveSmoke(t, Antigravity)
+}
 func testLiveSmoke(t *testing.T, p Provider) {
 	prefix := "UNIVERSAL_LIVE_" + strings.ToUpper(string(p))
 	if os.Getenv(prefix) != "1" {
@@ -36,6 +40,9 @@ func testLiveSmoke(t *testing.T, p Provider) {
 	}
 	if p == Claude {
 		runtime.ClaudeServer = ClaudeServer{Endpoint: endpoint, BearerToken: os.Getenv("UNIVERSAL_LIVE_CLAUDE_TOKEN")}
+	}
+	if p == Antigravity {
+		runtime.AntigravityServer = AntigravityServer{Endpoint: endpoint, BearerToken: os.Getenv("UNIVERSAL_LIVE_ANTIGRAVITY_TOKEN")}
 	}
 	var calls atomic.Int32
 	sentinel := "probe-" + newID()

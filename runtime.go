@@ -19,34 +19,38 @@ import (
 // verified executables and persistent provider state. It is not an OS sandbox.
 // Configure Env before use and do not mutate the runtime while agents are alive.
 type SDKRuntime struct {
-	Directory      string
-	Env            []string
-	MaxEventBytes  int
-	CodexServer    CodexServer
-	OpenCodeServer OpenCodeServer
-	ClaudeServer   ClaudeServer
-	mu             sync.Mutex
-	agents         map[string]*nativeAgent
-	initializing   map[string]*nativeStartup
+	Directory         string
+	Env               []string
+	MaxEventBytes     int
+	CodexServer       CodexServer
+	OpenCodeServer    OpenCodeServer
+	ClaudeServer      ClaudeServer
+	AntigravityServer AntigravityServer
+	mu                sync.Mutex
+	agents            map[string]*nativeAgent
+	initializing      map[string]*nativeStartup
 }
 
 type nativeAgent struct {
-	exportMu            sync.Mutex
-	executable          string
-	executionEnv        []string
-	executionClosed     bool
-	nativeHistoryDirty  func()
-	borrowedCodex       bool
-	openCode            *openCodeHTTP
-	openCodeServer      OpenCodeServer
-	codexToolsURL       string
-	config              AgentConfig
-	conn                *connection
-	tools               *toolEndpoint
-	conversation, model string
-	failed              bool
-	openCodeCost        *float64
-	cleanup             func()
+	exportMu              sync.Mutex
+	executable            string
+	executionEnv          []string
+	executionClosed       bool
+	nativeHistoryDirty    func()
+	borrowedCodex         bool
+	openCode              *openCodeHTTP
+	openCodeServer        OpenCodeServer
+	codexToolsURL         string
+	antigravityAuthMethod string
+	antigravityDirectory  string
+	antigravityToolsURL   string
+	config                AgentConfig
+	conn                  *connection
+	tools                 *toolEndpoint
+	conversation, model   string
+	failed                bool
+	openCodeCost          *float64
+	cleanup               func()
 	// Immutable content transport support from initialization or pinned native schemas.
 	promptImages, promptResources bool
 	gate                          sync.Mutex
@@ -218,7 +222,7 @@ func (r *SDKRuntime) startAgent(ctx context.Context, request Request, source str
 	if (billing == UnknownBilling || billing == "") && request.Agent.Provider != OpenCode {
 		billing = Subscription
 	}
-	borrowed := (request.Agent.Provider == Codex && r.borrowedCodex()) || (request.Agent.Provider == OpenCode && r.OpenCodeServer.Endpoint != "") || (request.Agent.Provider == Claude && r.ClaudeServer.Endpoint != "")
+	borrowed := (request.Agent.Provider == Codex && r.borrowedCodex()) || (request.Agent.Provider == OpenCode && r.OpenCodeServer.Endpoint != "") || (request.Agent.Provider == Claude && r.ClaudeServer.Endpoint != "") || (request.Agent.Provider == Antigravity && r.AntigravityServer.Endpoint != "")
 	if request.Agent.Provider == OpenCode {
 		if err := validateOpenCodeServer(r.OpenCodeServer); err != nil {
 			return err
@@ -236,6 +240,11 @@ func (r *SDKRuntime) startAgent(ctx context.Context, request Request, source str
 			return err
 		}
 	}
+	if request.Agent.Provider == Antigravity {
+		if err := validateAntigravityServer(r.AntigravityServer); err != nil {
+			return err
+		}
+	}
 	if !borrowed {
 		env, err = r.environment(request.Agent.Provider, billing)
 		if err != nil {
@@ -249,7 +258,7 @@ func (r *SDKRuntime) startAgent(ctx context.Context, request Request, source str
 			return err
 		}
 	}
-	if (request.Agent.Provider == Claude && !borrowed) || (request.Agent.Provider == Antigravity && billing != API) {
+	if (request.Agent.Provider == Claude && !borrowed) || (request.Agent.Provider == Antigravity && billing != API && !borrowed) {
 		if err := nativeAuthStatus(ctx, executable, request.Agent.Provider, env, billing); err != nil {
 			return err
 		}
@@ -309,6 +318,8 @@ func (r *SDKRuntime) startAgent(ctx context.Context, request Request, source str
 		n.conn, err = r.openCodexConnection(startup, executable, env, request.Agent.Directory, n.callback, request.Agent.workspaceLease)
 	} else if request.Agent.Provider == Claude {
 		n.conn, err = r.openClaudeConnection(startup, n, executable, env, billing, source, request.Agent.workspaceLease)
+	} else if request.Agent.Provider == Antigravity {
+		n.conn, err = r.openAntigravityConnection(startup, n, executable, env, billing, request.Agent.workspaceLease)
 	} else if request.Agent.Provider == OpenCode {
 		n.conn, n.openCode, err = r.openOpenCodeConnection(startup, executable, env, request.Agent)
 	} else {

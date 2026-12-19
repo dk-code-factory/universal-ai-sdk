@@ -1,0 +1,41 @@
+{
+  "providerVersion": "1.5.28",
+  "protocolVersion": 1,
+  "artifact": {
+    "version": "1.5.28",
+    "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.28-5974023193100288/linux-x64/cli_linux_x64.tar.gz",
+    "sha512": "011437903a2f6ecd91e7ad84730a8601429ae143efdbd3ffe1878147674bd5d083a692d6af5324dd85bb81806d7e78deacf0b97b2cb24e5a75711699597ebc11"
+  },
+  "binarySha256LinuxAMD64": "ac7c7ffdd49aad6a38cf7c71177782c29d2e8d6d7c7508951ba8674cca3dfb16",
+  "officialSources": [
+    "https://antigravity.google/docs/cli/acp/",
+    "https://antigravity.google/docs/ide/extensions/acp/",
+    "https://antigravity.google/docs/cli/reference/",
+    "https://antigravity.google/docs/sdk/overview/",
+    "https://antigravity.google/docs/changelog/?tab=cli&version=1.6.0"
+  ],
+  "verification": "Official checksum-pinned archive extracted and binary --version, --help, acp --help and server help inspected offline. ACP help explicitly specifies stdio, with no HTTP/WebSocket listener flag. The hidden server subcommand rejects execution unless AGY_ENABLE_SHARED_SERVER=1; its opt-in help manages a shared local CLI server and exposes no listener/API/schema flags. No supported external control API for that hidden interface was verified. Current documentation is contextual, not proof of additional pinned-version capabilities. No native server or authenticated model work was started.",
+  "alternatives": {
+    "sharedCLI": "Current changelog introduces the public shared CLI server and --hub in1.6.0, outside the pin. Hidden1.5.28 server-management help does not establish a supported third-party network control contract.",
+    "pythonSDK": "Official overview describes google-antigravity0.1.24, bundled localharness, and local WebSocket JSON/protobuf connection strategies. That is a separate runtime/API from CLI1.5.28 ACP and would not establish this CLI harness contract.",
+    "remoteAgents": "Managed cloud/Remote Control interfaces are separate products and do not establish the pinned local ACP callback, configuration and credential contract."
+  },
+  "wrapper": {
+    "owner": "universal-ai-sdk repository",
+    "protocol": "universal-antigravity-acp-v1",
+    "package": "cmd/antigravity-server and NewAntigravityService",
+    "implementation": "Explicit Go HTTP/WebSocket service around supported agy acp --stdio --gemini-dir PRIVATE_STATE; not a native Google network endpoint or Python SDK dependency.",
+    "versionBoundary": "Client/server from the same repository revision; exact native artifact receipt and native version verified on service; ACP initialize independently requires protocol1 and agentInfo.version1.5.28.",
+    "credentials": "Native credentials/state/env live on service host. API method is selected from server environment and confirmed in readiness without credentials; client authenticates with the natively advertised method. Endpoint bearer is independent and grants trusted native execution authority.",
+    "ownership": "One fresh native process/session per connection. Default SDK-owned loopback service; optional borrowed independently managed service. Borrowed agent close affects only its process. No reconnect, replay or settlement inference.",
+    "inputBound": "Native output uses MaxEventBytes. Authenticated client input defaults to existing native stdin support, optionally capped separately by MaxInputBytes. Shared8MiB pre-encoding content may exceed16MiB after JSON encoding. Input backlog256frames plus active writer; no total-byte memory-bound claim.",
+    "shutdown": "Independent socket reader observes disconnect during native verification/startup and blocked stdin. Kill/join native group and forwarding writer/reader before admission release. Caller cancellation bounds shutdown acknowledgement; uncertainty remains an error/lost partial view."
+  },
+  "unchangedLimits": [
+    "Graceful interruption/steering unsupported; destructive context cancellation poisons instance.",
+    "OutputSchema unsupported; no transport-inferred capabilities.",
+    "ACP prompt capabilities/HTTP MCP/prompt append and available model membership remain gated by native advertisements.",
+    "Native children/accounting/provenance limitations remain as documented; context occupancy is not billable usage."
+  ],
+  "validationLimits": "Deterministic offline subprocess/network fixtures establish transport and shared-provider conformance. Explicitly opted-in TestLiveSmokeAntigravity implemented but not run. Credentials, entitlements, model behavior and production TLS deployment are not certified."
+}

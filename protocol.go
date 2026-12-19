@@ -35,30 +35,33 @@ type wireFrame struct {
 // A dedicated reader dispatches replies and callbacks without executing user code.
 // A bounded event backlog fails the connection instead of silently losing usage.
 type connection struct {
-	ws             *websocket.Conn
-	httpClose      func()
-	cancelClose    context.CancelFunc // Optional cancellation of a network shutdown acknowledgement.
-	cmd            *exec.Cmd
-	stdin          io.WriteCloser
-	stdout         io.ReadCloser
-	mu             sync.Mutex
-	writeMu        sync.Mutex
-	pending        map[string]chan wireFrame
-	callbacks      map[string]context.CancelFunc
-	next           uint64
-	events         chan wireFrame
-	done           chan struct{}
-	exited         chan struct{}
-	closeDone      chan struct{}
-	closeOnce      sync.Once
-	err            error
-	shutdownErr    error // Explicit network process-settlement failure, if any.
-	rpc            bool
-	handler        func(context.Context, wireFrame) (any, error)
-	ctx            context.Context
-	cancel         context.CancelFunc
-	maximum        int
-	callbackParent context.Context
+	ws                    *websocket.Conn
+	httpClose             func()
+	cancelClose           context.CancelFunc // Optional cancellation of a network shutdown acknowledgement.
+	cmd                   *exec.Cmd
+	stdin                 io.WriteCloser
+	stdout                io.ReadCloser
+	mu                    sync.Mutex
+	writeMu               sync.Mutex
+	pending               map[string]chan wireFrame
+	callbacks             map[string]context.CancelFunc
+	next                  uint64
+	events                chan wireFrame
+	done                  chan struct{}
+	exited                chan struct{}
+	closeDone             chan struct{}
+	closeOnce             sync.Once
+	err                   error
+	shutdownErr           error // Explicit network process-settlement failure, if any.
+	rpc                   bool
+	omitJSONRPC           bool // Codex app-server WebSocket omits the stdio JSON-RPC marker.
+	antigravityAuthMethod string
+	antigravityDirectory  string
+	handler               func(context.Context, wireFrame) (any, error)
+	ctx                   context.Context
+	cancel                context.CancelFunc
+	maximum               int
+	callbackParent        context.Context
 }
 
 func newConnection(rpc bool, maximum int, handler func(context.Context, wireFrame) (any, error)) *connection {
@@ -151,7 +154,7 @@ func (c *connection) send(value any) error { return c.sendContext(c.ctx, c.ctx, 
 // and captured message scope under the writer lock immediately before starting
 // the irreversible OS write. Parent cancellation can precede child propagation.
 func (c *connection) sendContext(ctx, scope context.Context, value any) error {
-	if c.ws != nil {
+	if c.ws != nil && c.omitJSONRPC {
 		if frame, ok := value.(map[string]any); ok {
 			copy := make(map[string]any, len(frame))
 			for key, v := range frame {

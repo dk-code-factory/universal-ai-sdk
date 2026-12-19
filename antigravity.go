@@ -49,9 +49,9 @@ func (n *nativeAgent) initAntigravity(ctx context.Context, env []string, billing
 		return typed(ErrUnavailable, "Antigravity does not advertise prompt-append support")
 	}
 	if billing == API {
-		method := "gemini-api-key"
-		if envValue(env, "GOOGLE_GENAI_USE_VERTEXAI") == "true" || envValue(env, "GOOGLE_APPLICATION_CREDENTIALS") != "" {
-			method = "agent-platform"
+		method := n.antigravityAuthMethod
+		if method == "" {
+			method = antigravityAPIAuthMethod(env)
 		}
 		advertised := false
 		for _, m := range init.AuthMethods {
@@ -70,12 +70,15 @@ func (n *nativeAgent) initAntigravity(ctx context.Context, env []string, billing
 	if err != nil {
 		return err
 	}
+	if n.antigravityDirectory != "" {
+		cwd = n.antigravityDirectory
+	}
 	servers := []any{}
 	if len(n.tools.tools()) > 0 {
 		if !advertisedTrue(init.AgentCapabilities.MCP.HTTP) {
 			return typed(ErrUnavailable, "Antigravity does not advertise HTTP MCP support")
 		}
-		servers = append(servers, map[string]any{"type": "http", "name": "universal", "url": n.tools.url, "headers": []map[string]any{{"name": "Authorization", "value": "Bearer " + n.tools.token}}})
+		servers = append(servers, map[string]any{"type": "http", "name": "universal", "url": n.antigravityToolsAddress(), "headers": []map[string]any{{"name": "Authorization", "value": "Bearer " + n.tools.token}}})
 	}
 	params := map[string]any{"cwd": cwd, "mcpServers": servers}
 	if n.config.Instructions != "" {
@@ -262,3 +265,10 @@ func acpProgressKind(kind string) string {
 }
 
 func advertisedTrue(v *bool) bool { return v != nil && *v }
+
+func (n *nativeAgent) antigravityToolsAddress() string {
+	if n.antigravityToolsURL != "" {
+		return n.antigravityToolsURL
+	}
+	return n.tools.url
+}
