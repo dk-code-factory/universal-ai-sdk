@@ -10,6 +10,9 @@ on:
 permissions:
   contents: read
 
+env:
+  GOTOOLCHAIN: local
+
 concurrency:
   # Reuse PR groups; keep other events isolated by their unique run IDs.
   group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
@@ -17,39 +20,33 @@ concurrency:
 
 jobs:
   capacity:
-    name: Checkpoint capacity (Go ${{ matrix.go }})
+    name: Checkpoint capacity (Go stable)
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        go: ['1.22.x', stable]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: ${{ matrix.go }}
+          go-version: stable
+          check-latest: true
           cache: true
       # Keep the stress workload off the race runners, while both jobs run
       # concurrently. The race suite retains the other capacity scenarios.
       - run: go test -count=1 -run '^TestCheckpointCapacityDefaultActual500$' .
   test:
-    name: Go ${{ matrix.go }}
+    name: Go stable
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        go: ['1.22.x', stable]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: ${{ matrix.go }}
+          go-version: stable
+          check-latest: true
           cache: true
       - name: Check formatting
         run: |
@@ -80,20 +77,17 @@ jobs:
           go mod tidy
           git diff --exit-code -- go.mod go.sum
   supporting-tests:
-    name: Supporting packages (Go ${{ matrix.go }})
+    name: Supporting packages (Go stable)
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        go: ['1.22.x', stable]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: ${{ matrix.go }}
+          go-version: stable
+          check-latest: true
           cache: true
       - name: Run supporting package race tests
         shell: bash

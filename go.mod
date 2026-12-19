@@ -1,6 +1,6 @@
 module github.com/dkropachev/universal-ai-sdk
 
-go 1.22
+go 1.27.5
 
 require (
 	github.com/fsnotify/fsnotify v1.8.0
