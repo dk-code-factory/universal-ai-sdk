@@ -118,12 +118,21 @@ already-resolved errors are accepted only for the matching interaction ID and
 operation; unrelated missing-session or API failures remain errors.
 
 Go MCP `request_input` and `request_questions` keep their shared validation.
-Native session forms map required string choices/free text and multiselect
-choices to `OnQuestion`, with the existing single-free-text `OnInput` fallback.
-Native option values remain distinct from host IDs/display labels. Unsupported
-conditional, constrained, hidden, defaulted, optional, numeric, external and
-custom-multiselect forms are canceled explicitly; invalid answers and callback
-failures also cancel rather than sending a weakened answer. Global/location-only
+Native session forms map string choices/free text and multiselect choices to
+`OnQuestion`, including the pinned built-in `question` tool's optional,
+custom-enabled fields (`packages/core/src/tool/plugin/question.ts:toField`).
+The existing single-free-text `OnInput` fallback applies to option-free fields.
+Native option values remain distinct from host IDs/display labels. The shared
+response answers every field or cancels the entire form: per-field omission is
+unavailable. A custom multiselect answer can select declared options or supply
+one custom string through `Text`; mixed/custom lists are unavailable. `Text`
+is never split into a list. Optional string fields preserve explicit empty
+strings; required empty strings cancel, while a native multiselect containing
+an empty string remains a valid selection. Unsupported conditional, constrained,
+hidden, defaulted, numeric and external forms are canceled explicitly; invalid
+answers and callback failures also cancel rather than sending a weakened answer.
+Approval callback/event panics reject the permission without granting authority.
+Global/location-only
 elicitation is not attributed to a session and is ignored. Native forms have no
 shared sensitive-field marker; configure callbacks for the content you accept.
 
@@ -144,9 +153,12 @@ main answer. Native identities are replaced by task-scoped host IDs in events.
 
 `POST /api/session/{id}/prompt` returns a **queue receipt**, not completion. The
 adapter correlates `session.inbox.delivered` with its fresh message ID, observes
-execution start and a terminal event on its one live feed, and joins native
-settlement with `/api/experimental/session/{id}/wait`. A terminal event without
-the original delivery/start evidence cannot establish settlement.
+a subsequent terminal event on its one live feed, and joins native settlement
+with `/api/experimental/session/{id}/wait`. Matching delivery proves the prompt
+was promoted within an execution, as in the pinned ACP translator. A native
+steer may join an existing busy period whose `execution.started` predates this
+host turn; a second start is unnecessary. A terminal event without the original
+delivery cannot establish settlement.
 
 Hard cancellation closes transport and makes the conversation unusable. Borrowed
 connections also attempt bounded interruption of their owned session; a failed
@@ -197,6 +209,7 @@ native-child observation remain unsupported even though native routes exist.
 | Failed-connection request exclusion, bounded coverage probes and final sockets | `TestOpenCodeRequestsRejectClosedConnection`, `TestOpenCodeChildCoverageDoesNotRescanKnownTree`, `TestOpenCodeBorrowedCleanupClosesFinalHTTPConnection`, `TestOpenCodeFixtureConcurrentTerminal` |
 | Native successors, startup/end interaction handoff and native resolution races | `TestOpenCodeSettlementServicesSuccessorInteractions`, `TestOpenCodePreflightPreservesPendingInteractions`, `TestOpenCodeTurnEndDeniesQueuedInteraction`, `TestOpenCodeParallelIdleDenialsTolerateNativeResolution`, `TestOpenCodeInteractionResolutionErrorIdentity` |
 | Publication synchronization, empty closed choices and concurrent child accounting | `TestOpenCodeOwnershipPublicationConcurrentLookup`, `TestOpenCodeNativeForms`, `TestOpenCodeCostTraversalOverlapsIndependentChildren`, `TestOpenCodeSettlementFailureKeepsChildCostUnknown` |
+| Coalesced busy periods, approval panic containment and built-in question semantics | `TestOpenCodePromptJoinsExistingBusyPeriod`, `TestOpenCodeApprovalPanicRejectsWithoutLosingController`, `TestOpenCodeNativeForms`, `TestOpenCodeNativeQuestionDispatch` |
 
 Fixtures use HTTP/SSE subprocesses and caller-managed test servers without model
 requests. Race-instrumented subprocess tests use the CI setting

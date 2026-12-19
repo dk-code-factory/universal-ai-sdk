@@ -422,3 +422,105 @@ func TestOpenCodeQueuedPromptIgnoresPrecedingExecution(t *testing.T) {
 		t.Fatal("preceding native execution replaced queued prompt outcome", response, err)
 	}
 }
+
+func TestOpenCodePromptJoinsExistingBusyPeriod(t *testing.T) {
+	t.Parallel()
+	for _, startAt := range []string{"idle", "startup-prefix"} {
+		t.Run(startAt, func(t *testing.T) {
+			t.Parallel()
+			f := newOpenCodeFixture("private")
+			var prompts, waits atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/prompt") {
+					prompts.Add(1)
+					var body struct{ ID string }
+					if json.NewDecoder(r.Body).Decode(&body) != nil {
+						t.Error("invalid prompt")
+						w.WriteHeader(400)
+						return
+					}
+					parts := strings.Split(r.URL.Path, "/")
+					id := parts[len(parts)-2]
+					// A native steer joins a busy period: no second started event.
+					f.event("session.inbox.delivered", id, map[string]any{"inboxID": body.ID})
+					f.event("session.text.delta", id, map[string]any{"assistantMessageID": "msg_joined", "ordinal": 0, "delta": "joined"})
+					f.event("session.execution.succeeded", id, map[string]any{})
+					_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"id": body.ID, "type": "user"}})
+					return
+				}
+				if strings.HasSuffix(r.URL.Path, "/wait") {
+					waits.Add(1)
+				}
+				f.ServeHTTP(w, r)
+			}))
+			t.Cleanup(server.Close)
+			r := &SDKRuntime{OpenCodeServer: OpenCodeServer{Endpoint: server.URL, Password: "private"}}
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			t.Cleanup(func() { _ = r.CloseAgent(context.Background(), "a") })
+			if err := r.Start(ctx, Request{AgentID: "a", Agent: AgentConfig{Provider: OpenCode}}); err != nil {
+				t.Fatal(err)
+			}
+			n := r.agents["a"]
+			start, _ := json.Marshal(map[string]string{"sessionID": n.conversation})
+			if startAt == "idle" {
+				n.router.route(wireFrame{Method: "session.execution.started", Params: start})
+			}
+			scope, err := n.router.begin(Request{AgentID: "a", TaskID: "one"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer n.router.end(scope)
+			if startAt == "startup-prefix" {
+				n.router.route(wireFrame{Method: "session.execution.started", Params: start})
+			}
+			n.tools.begin(ctx, nil)
+			defer n.tools.end()
+			response, err := n.runOpenCode(ctx, []map[string]any{{"type": "text", "text": "hello"}}, func(Event) {}, scope)
+			if err != nil || response.Text != "joined" || prompts.Load() != 1 || waits.Load() != 1 {
+				t.Fatal("coalesced native execution did not settle", response, err, prompts.Load(), waits.Load())
+			}
+		})
+	}
+}
+
+func TestOpenCodeApprovalPanicRejectsWithoutLosingController(t *testing.T) {
+	t.Parallel()
+	for _, panicAt := range []string{"approval-handler", "approval-event"} {
+		t.Run(panicAt, func(t *testing.T) {
+			t.Parallel()
+			f := newOpenCodeFixture("private")
+			server := httptest.NewServer(f)
+			t.Cleanup(server.Close)
+			r := &SDKRuntime{OpenCodeServer: OpenCodeServer{Endpoint: server.URL, Password: "private"}}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			t.Cleanup(func() { _ = r.CloseAgent(context.Background(), "a") })
+			var panics atomic.Int32
+			config := AgentConfig{Provider: OpenCode, OnApproval: func(context.Context, ApprovalRequest) (ApprovalDecision, error) {
+				if panicAt == "approval-handler" {
+					panics.Add(1)
+					panic("secret-approval-panic")
+				}
+				return AllowOnce, nil
+			}}
+			if err := r.Start(ctx, Request{AgentID: "a", Agent: config}); err != nil {
+				t.Fatal(err)
+			}
+			emit := func(event Event) {
+				if panicAt == "approval-event" && event.Type == "approval.request" {
+					panics.Add(1)
+					panic("secret-event-panic")
+				}
+			}
+			response, err := r.Run(ctx, Request{AgentID: "a", TaskID: "one", Prompt: "approval"}, emit)
+			if err != nil || !strings.HasSuffix(response.Text, ":reject") || panics.Load() != 1 {
+				t.Fatal("panicking approval did not fail closed", response, err, panics.Load())
+			}
+			response, err = r.Run(ctx, Request{AgentID: "a", TaskID: "two", Prompt: "hello"}, nil)
+			if err != nil || !strings.HasSuffix(response.Text, ":hello") {
+				t.Fatal("approval panic lost healthy controller", response, err)
+			}
+		})
+	}
+}

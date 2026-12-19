@@ -41,6 +41,18 @@ func openCodeInteractionEvent(kind string) bool {
 	return false
 }
 
+func (n *nativeAgent) openCodeApproval(ctx context.Context, details json.RawMessage) (allow bool) {
+	// The former protocol callback boundary contained user callback panics.
+	// A failed native approval, including its event callback, must fail closed.
+	defer func() {
+		if recover() != nil {
+			allow = false
+		}
+	}()
+	allow, _ = n.tools.approval(ctx, "permission.asked", "", details)
+	return allow
+}
+
 func (n *nativeAgent) runOpenCode(ctx context.Context, input []map[string]any, emit func(Event), scope *nativeTurnScope) (response Response, err error) {
 	h := n.openCode
 	output := newNativeOutput(emit)
@@ -104,8 +116,7 @@ func (n *nativeAgent) runOpenCode(ctx context.Context, input []map[string]any, e
 		}
 		callbacks.Unlock()
 	}
-	accepted, delivered, started := false, false, false
-	liveExecution := false
+	accepted, delivered := false, false
 	terminal := ""
 	terminalError := ""
 	consume := func(frame wireFrame) error {
@@ -165,16 +176,11 @@ func (n *nativeAgent) runOpenCode(ctx context.Context, input []map[string]any, e
 		switch frame.Method {
 		case "session.inbox.delivered":
 			if e.InboxID == promptID {
+				// Delivery promotes this prompt within a native execution. A steer
+				// can join an existing busy period whose start predates this Run.
 				delivered = true
-				started = liveExecution
-			}
-		case "session.execution.started":
-			liveExecution = true
-			if delivered {
-				started = true
 			}
 		case "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted":
-			liveExecution = false
 			if delivered && terminal == "" {
 				terminal = frame.Method
 				terminalError = e.Error.Type
@@ -217,7 +223,7 @@ func (n *nativeAgent) runOpenCode(ctx context.Context, input []map[string]any, e
 		case "permission.asked":
 			details := append(json.RawMessage(nil), frame.Params...)
 			if err = callback(e.ID, func(parent context.Context) error {
-				allow, _ := n.tools.approval(parent, "permission.asked", "", details)
+				allow := n.openCodeApproval(parent, details)
 				decision := "reject"
 				if allow {
 					decision = "once"
@@ -283,7 +289,7 @@ func (n *nativeAgent) runOpenCode(ctx context.Context, input []map[string]any, e
 	var settlementWorkers sync.WaitGroup
 	defer func() { cancelSettlement(); settlementWorkers.Wait() }()
 	for {
-		if accepted && delivered && started && terminal != "" && !settling {
+		if accepted && delivered && terminal != "" && !settling {
 			settling = true
 			result := make(chan settlement, 1)
 			settled = result

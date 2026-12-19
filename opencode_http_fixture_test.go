@@ -269,7 +269,7 @@ func (f *openCodeFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			w.WriteHeader(204)
 		case "form":
-			var body struct{ Answer map[string]string }
+			var body struct{ Answer map[string]any }
 			_ = json.NewDecoder(r.Body).Decode(&body)
 			f.mu.Lock()
 			ch := f.permissions[id]
@@ -278,7 +278,16 @@ func (f *openCodeFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				if r.Method == "DELETE" {
 					ch <- "cancelled"
 				} else {
-					ch <- body.Answer["language"]
+					value := body.Answer["language"]
+					if value == nil {
+						value = body.Answer["q0"]
+					}
+					switch answer := value.(type) {
+					case string:
+						ch <- answer
+					case []any:
+						ch <- fmt.Sprint(answer)
+					}
 				}
 			}
 			w.WriteHeader(204)
@@ -343,12 +352,17 @@ func (f *openCodeFixture) run(_ context.Context, s *openCodeFixtureSession, prom
 		f.event("permission.asked", interactionSession, map[string]any{"id": "per_fixture", "action": "read", "resources": []string{"fixture"}})
 		text = <-ch
 	}
-	if prompt == "native-question" || prompt == "child-question" {
+	if prompt == "native-question" || prompt == "native-multi-question" || prompt == "child-question" {
 		ch := make(chan string, 1)
 		f.mu.Lock()
 		f.permissions[interactionSession] = ch
 		f.mu.Unlock()
-		f.event("form.created", interactionSession, map[string]any{"form": map[string]any{"id": "frm_native", "sessionID": interactionSession, "title": "Language?", "fields": []any{map[string]any{"key": "language", "type": "string", "title": "Language?", "required": true}}}})
+		kind := "string"
+		if prompt == "native-multi-question" {
+			kind = "multiselect"
+		}
+		// Pinned built-in question.toField omits required and always permits custom.
+		f.event("form.created", interactionSession, map[string]any{"form": map[string]any{"id": "frm_native", "sessionID": interactionSession, "title": "Questions", "fields": []any{map[string]any{"key": "q0", "type": kind, "title": "Language?", "description": "Which language?", "custom": true, "options": []any{map[string]any{"value": "Go", "label": "Go", "description": "Use Go"}}}}}})
 		text = <-ch
 	}
 	f.event("session.text.delta", "ses_child", map[string]any{"assistantMessageID": "msg_child", "ordinal": 0, "delta": "secret-child"})

@@ -97,24 +97,24 @@ func (n *nativeAgent) answerOpenCodeForm(ctx context.Context, form openCodeForm)
 	}
 	request := QuestionRequest{Provider: OpenCode}
 	values := map[string]map[string]string{}
+	type shape struct{ multi, required bool }
+	shapes := map[string]shape{}
 	for _, f := range form.Fields {
 		constrained := len(f.When)+len(f.Default)+len(f.MinLength)+len(f.MaxLength)+len(f.Pattern)+len(f.Format)+len(f.Minimum)+len(f.Maximum)+len(f.MinItems)+len(f.MaxItems) > 0
-		if (f.Type != "string" && f.Type != "multiselect") || f.Hidden || constrained || (f.Required == nil || !*f.Required) {
+		if (f.Type != "string" && f.Type != "multiselect") || f.Hidden || constrained {
 			return cancel()
 		}
 		if f.Type == "string" && f.Options != nil && len(f.Options) == 0 && !f.Custom {
 			return cancel()
 		}
-		q := Question{ID: f.Key, Header: f.Title, Text: f.Description, MultiSelect: f.Type == "multiselect", AllowFreeText: f.Type == "string" && (f.Options == nil || f.Custom)}
+		q := Question{ID: f.Key, Header: f.Title, Text: f.Description, MultiSelect: f.Type == "multiselect", AllowFreeText: f.Custom || (f.Type == "string" && f.Options == nil)}
 		if q.Text == "" {
 			q.Text = f.Title
 		}
 		if q.Text == "" {
 			q.Text = form.Title
 		}
-		if q.MultiSelect && f.Custom {
-			return cancel()
-		}
+		shapes[q.ID] = shape{multi: q.MultiSelect, required: f.Required != nil && *f.Required}
 		values[q.ID] = map[string]string{}
 		for _, o := range f.Options {
 			id := newID()
@@ -129,26 +129,29 @@ func (n *nativeAgent) answerOpenCodeForm(ctx context.Context, form openCodeForm)
 	}
 	answer := map[string]any{}
 	for _, a := range response.Answers {
+		s := shapes[a.QuestionID]
 		if a.Text != nil {
-			if *a.Text == "" {
+			if s.required && !s.multi && *a.Text == "" {
 				return cancel()
 			}
-			answer[a.QuestionID] = *a.Text
+			if s.multi {
+				// Shared Text is one custom value, not a delimiter-encoded list.
+				answer[a.QuestionID] = []string{*a.Text}
+			} else {
+				answer[a.QuestionID] = *a.Text
+			}
 			continue
 		}
 		selected := []string{}
 		for _, id := range a.OptionIDs {
 			selected = append(selected, values[a.QuestionID][id])
 		}
-		multi := false
-		for _, q := range request.Questions {
-			if q.ID == a.QuestionID {
-				multi = q.MultiSelect
-			}
-		}
-		if multi {
+		if s.multi {
 			answer[a.QuestionID] = selected
 		} else {
+			if s.required && selected[0] == "" {
+				return cancel()
+			}
 			answer[a.QuestionID] = selected[0]
 		}
 	}

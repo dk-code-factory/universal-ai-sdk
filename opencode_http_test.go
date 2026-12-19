@@ -182,7 +182,7 @@ func TestOpenCodeNativeCostTree(t *testing.T) {
 
 func TestOpenCodeNativeForms(t *testing.T) {
 	t.Parallel()
-	for _, mode := range []string{"text", "select", "multiselect", "unsupported", "invalid-answer", "cancel", "expired", "empty-options", "empty-custom-options"} {
+	for _, mode := range []string{"text", "select", "multiselect", "unsupported", "invalid-answer", "cancel", "expired", "empty-options", "empty-custom-options", "required-empty-select", "required-empty-text", "optional-empty-select", "optional-empty-text", "multi-empty-select", "custom-multi-text", "custom-multi-select"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
 			var replied, cancelled, called atomic.Int32
@@ -209,11 +209,17 @@ func TestOpenCodeNativeForms(t *testing.T) {
 				answer := QuestionAnswer{QuestionID: q.ID}
 				if mode == "invalid-answer" {
 					answer.QuestionID = "wrong"
-				} else if len(q.Options) == 0 {
+				} else if len(q.Options) == 0 || mode == "custom-multi-text" {
 					text := "Go"
+					if mode == "required-empty-text" || mode == "optional-empty-text" {
+						text = ""
+					}
 					answer.Text = &text
 				} else {
 					answer.OptionIDs = []string{q.Options[0].ID}
+					if mode == "custom-multi-select" {
+						answer.OptionIDs = append(answer.OptionIDs, q.Options[1].ID)
+					}
 				}
 				return QuestionResponse{Answers: []QuestionAnswer{answer}}, nil
 			}})
@@ -244,6 +250,23 @@ func TestOpenCodeNativeForms(t *testing.T) {
 				}
 				raw = `{"id":"frm_123","sessionID":"ses_owned","title":"Language?","fields":[{"key":"language","type":"string","required":true,"title":"Language?","options":[],"custom":` + custom + `}]}`
 			}
+			if mode == "required-empty-select" || mode == "optional-empty-select" || mode == "multi-empty-select" {
+				kind, required := "string", "true"
+				if mode == "optional-empty-select" {
+					required = "false"
+				}
+				if mode == "multi-empty-select" {
+					kind = "multiselect"
+				}
+				raw = `{"id":"frm_123","sessionID":"ses_owned","title":"Language?","fields":[{"key":"language","type":"` + kind + `","required":` + required + `,"title":"Language?","options":[{"value":"","label":"Empty"}]}]}`
+			}
+			if mode == "optional-empty-text" {
+				raw = `{"id":"frm_123","sessionID":"ses_owned","title":"Language?","fields":[{"key":"language","type":"string","title":"Language?"}]}`
+			}
+			if mode == "custom-multi-text" || mode == "custom-multi-select" {
+				// Exact built-in question shape: omitted required and custom=true.
+				raw = `{"id":"frm_123","sessionID":"ses_owned","title":"Questions","fields":[{"key":"language","type":"multiselect","title":"Language?","custom":true,"options":[{"value":"native-go","label":"Go"},{"value":"native-rust","label":"Rust"}]}]}`
+			}
 			var form openCodeForm
 			if json.Unmarshal([]byte(raw), &form) != nil {
 				t.Fatal("fixture")
@@ -254,7 +277,7 @@ func TestOpenCodeNativeForms(t *testing.T) {
 			if err = n.answerOpenCodeForm(ctx, form); err != nil {
 				t.Fatal(err)
 			}
-			wantCancel := mode == "unsupported" || mode == "invalid-answer" || mode == "cancel" || mode == "expired" || mode == "empty-options"
+			wantCancel := mode == "unsupported" || mode == "invalid-answer" || mode == "cancel" || mode == "expired" || mode == "empty-options" || mode == "required-empty-select" || mode == "required-empty-text"
 			if wantCancel {
 				if cancelled.Load() != 1 || replied.Load() != 0 {
 					t.Fatal("unsupported answer escaped", replied.Load(), cancelled.Load())
@@ -267,6 +290,28 @@ func TestOpenCodeNativeForms(t *testing.T) {
 			}
 			if mode == "select" && received["answer"].(map[string]any)["language"] != "native-go" {
 				t.Fatal("display label replaced native option value", received)
+			}
+			if mode == "optional-empty-text" || mode == "optional-empty-select" {
+				if received["answer"].(map[string]any)["language"] != "" {
+					t.Fatal("native optional empty string changed", received)
+				}
+			}
+			if mode == "multi-empty-select" || mode == "custom-multi-text" || mode == "custom-multi-select" {
+				want := ""
+				if mode == "custom-multi-text" {
+					want = "Go"
+				}
+				if mode == "custom-multi-select" {
+					want = "native-go"
+				}
+				got := received["answer"].(map[string]any)["language"].([]any)
+				count := 1
+				if mode == "custom-multi-select" {
+					count = 2
+				}
+				if len(got) != count || got[0] != want || (count == 2 && got[1] != "native-rust") {
+					t.Fatal("native multiselect value changed", received)
+				}
 			}
 		})
 	}
@@ -430,7 +475,7 @@ func TestOpenCodeNativeQuestionDispatch(t *testing.T) {
 	var calls atomic.Int32
 	config := AgentConfig{Provider: OpenCode, OnQuestion: func(ctx context.Context, request QuestionRequest) (QuestionResponse, error) {
 		calls.Add(1)
-		if request.Provider != OpenCode || len(request.Questions) != 1 {
+		if request.Provider != OpenCode || len(request.Questions) != 1 || !request.Questions[0].AllowFreeText || request.Questions[0].ID != "q0" {
 			t.Error("native question lost identity", request)
 		}
 		text := "Go"
@@ -439,9 +484,15 @@ func TestOpenCodeNativeQuestionDispatch(t *testing.T) {
 	if err := r.Start(ctx, Request{AgentID: "a", Agent: config}); err != nil {
 		t.Fatal(err)
 	}
-	response, err := r.Run(ctx, Request{AgentID: "a", TaskID: "one", Prompt: "native-question"}, nil)
-	if err != nil || !strings.Contains(response.Text, ":1:Go") || calls.Load() != 1 {
-		t.Fatal("native form event was not answered", response, err, calls.Load())
+	for i, prompt := range []string{"native-question", "native-multi-question"} {
+		response, err := r.Run(ctx, Request{AgentID: "a", TaskID: prompt, Prompt: prompt}, nil)
+		want := ":1:Go"
+		if i == 1 {
+			want = ":2:[Go]"
+		}
+		if err != nil || !strings.Contains(response.Text, want) || calls.Load() != int32(i+1) {
+			t.Fatal("built-in native question form was not answered", response, err, calls.Load())
+		}
 	}
 }
 
