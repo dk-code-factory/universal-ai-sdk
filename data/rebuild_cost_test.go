@@ -1,0 +1,522 @@
+package data
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	agents "github.com/dkropachev/universal-ai-sdk"
+)
+
+// All accounting in these tests travels through the SDK's real managed-worker
+// result/valuation path. No test injects a cost record into a stored snapshot.
+func costBackend(repair bool) agents.Backend {
+	return backendFunc(func(_ context.Context, request agents.Request, _ func(agents.Event)) (agents.Response, error) {
+		var prompt struct {
+			Sources  []SourceRevision    `json:"sources"`
+			Repair   *ReviewDecision     `json:"repair"`
+			Proposal Proposal[testValue] `json:"proposal"`
+		}
+		if err := json.Unmarshal([]byte(request.Prompt), &prompt); err != nil {
+			return agents.Response{}, err
+		}
+		amount := 0.25
+		var output any
+		if len(prompt.Sources) > 0 {
+			text := string(prompt.Sources[0].Content)
+			if text == "expensive" {
+				amount = 0.75
+			}
+			output = Proposal[testValue]{RequestKey: "model-output", Changes: []Change[testValue]{put("derived", text, 0)}}
+		} else if repair && prompt.Proposal.RequestKey != "" && strings.HasSuffix(prompt.Proposal.RequestKey, ":0") {
+			output = ReviewDecision{Kind: RequestChanges, Repairs: []RepairRequest{{ChangeIndex: 0, Correction: "retry"}}}
+		} else {
+			output = ReviewDecision{Kind: Accept}
+		}
+		b, _ := json.Marshal(output)
+		if len(prompt.Sources) > 0 && string(prompt.Sources[0].Content) == "unreported" {
+			return agents.Response{Structured: b}, nil
+		}
+		response := agents.Response{Structured: b, Accounting: &agents.NativeAccounting{Provider: agents.Claude, Model: "test-model-secret-name", ReportedUSD: agents.USD(amount), Models: map[string]json.RawMessage{"test-model-secret-name": json.RawMessage(`{"inputTokens":10,"outputTokens":5,"cacheReadInputTokens":0,"cacheCreationInputTokens":0,"webSearchRequests":0}`)}}}
+		if len(prompt.Sources) > 0 && string(prompt.Sources[0].Content) == "partial" {
+			response.Accounting.ReportedUSD = nil
+			response.Accounting.Models["test-model-secret-name"] = json.RawMessage(`{"inputTokens":10}`)
+		}
+		return response, nil
+	})
+}
+
+func costFixture(t *testing.T, store *Store, managedGuard bool, modify func(*PipelineSpec[string, testValue])) (*Catalog, *Instance[string, testValue], *atomic.Value) {
+	t.Helper()
+	sourceValue := &atomic.Value{}
+	sourceValue.Store("cheap")
+	c, err := New(Options{Store: store, Namespace: "cost", Agents: agents.Options{Backend: costBackend(managedGuard), Prices: agents.PriceBook{agents.Claude: {"test-model-secret-name": {Input: 1, Output: 2, CacheRead: agents.USD(0), CacheWrite: agents.USD(0), WebSearchPerRequest: agents.USD(0), Label: "secret-label"}}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	input := retentionReviewInput(admissionSource(func(context.Context, CaptureRequest) (SourceRevision, error) {
+		return SourceRevision{Identity: "secret-identity", URI: "https://credential:password@example.invalid", Content: []byte(sourceValue.Load().(string))}, nil
+	}))
+	input.Ingest = AgentIngestor[string, testValue](AgentSpec{Config: agents.AgentConfig{Provider: agents.Claude}})
+	policy := defaultRetention()
+	policy.Snapshots.Eviction = CheapestToRebuild
+	policy.Snapshots.CostUnit = SDKReportedUSD
+	spec := PipelineSpec[string, testValue]{ID: "facts", Revision: "build-1", Key: StringKey(), Contract: testContract(t), Guard: acceptGuard(), Inputs: []Input[string, testValue]{input}, Retention: &policy}
+	if managedGuard {
+		spec.Guard = AgentGuard[string, testValue](AgentSpec{Config: agents.AgentConfig{Provider: agents.Claude}})
+	}
+	if modify != nil {
+		modify(&spec)
+	}
+	p, err := Define(c, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = c.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	i, err := p.For("key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c, i, sourceValue
+}
+func costRefresh(t *testing.T, i *Instance[string, testValue], options RefreshOptions) SnapshotInfo {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	run, err := i.Refresh(ctx, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outcome, err := run.Wait(ctx)
+	if err != nil || outcome.Status != RunSucceeded {
+		t.Fatal(outcome, err)
+	}
+	view, err := i.OpenSnapshot(ctx, outcome.Snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer view.Close()
+	return view.Snapshot()
+}
+func costScore(t *testing.T, info SnapshotInfo, unit CostUnit) RebuildScore {
+	t.Helper()
+	score, err := ScoreRebuildCost(info.RebuildCost, unit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return score
+}
+
+func TestRebuildCostManagedMeasurementsRepairsAndPrivacy(t *testing.T) {
+	store, err := NewMemoryStore(StoreOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	_, i, _ := costFixture(t, store, true, nil)
+	info := costRefresh(t, i, RefreshOptions{})
+	cost := info.RebuildCost
+	if cost == nil || cost.Version != RebuildCostVersion || cost.DefinitionRevision != "build-1" || cost.ManifestDigest != digest(info.Manifest) || cost.BuildKey != info.BuildKey || cost.InputRevisionsDigest == "" || cost.Base == "" || !cost.FullBuild {
+		t.Fatalf("missing exact build provenance: %+v", cost)
+	}
+	counts := map[string]int{}
+	sdkRows := 0
+	for _, work := range cost.Work {
+		counts[work.Stage]++
+		if work.Nanoseconds <= 0 {
+			t.Fatalf("unmeasured work: %+v", work)
+		}
+		sdkRows += len(work.SDK)
+		if work.Stage == "capture" && work.CapturedBytes != 5 {
+			t.Fatal(work)
+		}
+	}
+	if counts["capture"] != 1 || counts["select_sources"] != 1 || counts["ingest"] != 2 || counts["review"] != 2 || sdkRows != 4 {
+		t.Fatal("missing or double-counted retry work", counts, sdkRows)
+	}
+	if score := costScore(t, info, CallbackNanoseconds); score.Coverage != CostComplete || score.Value == "0" {
+		t.Fatal(score)
+	}
+	if score := costScore(t, info, SDKReportedUSD); score.Coverage != CostPartial || score.Value != "1" {
+		t.Fatal("USD must retain unaccounted source work", score)
+	}
+	if score := costScore(t, info, SDKEstimatedUSD); score.Coverage != CostPartial || score.Value == "0" {
+		t.Fatal(score)
+	}
+	encoded, _ := json.Marshal(cost)
+	for _, secret := range []string{"secret-identity", "credential", "password", "secret-label", "test-model-secret-name", "derived", "retry"} {
+		if bytes.Contains(encoded, []byte(secret)) {
+			t.Fatalf("diagnostic retained %q: %s", secret, encoded)
+		}
+	}
+	// Same source/build reuses the accepted observation; it must not replace it
+	// with a fresh complete zero measurement or add this cache lookup's work.
+	cached := costRefresh(t, i, RefreshOptions{})
+	if cached.ID != info.ID || !reflect.DeepEqual(cached.RebuildCost, cost) {
+		t.Fatal("cached build rewrote measured provenance")
+	}
+}
+
+func TestRebuildCostMissingPartialExactReuseAndRevisions(t *testing.T) {
+	store, err := NewMemoryStore(StoreOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	c, i, value := costFixture(t, store, false, nil)
+	first := costRefresh(t, i, RefreshOptions{})
+	if costScore(t, first, SDKReportedUSD).Coverage != CostPartial {
+		t.Fatal("custom guard/source accounting became complete")
+	}
+	var revision SourceRevisionID
+	for _, binding := range first.Manifest.Bindings {
+		revision = binding.Revision
+	}
+	exact := costRefresh(t, i, RefreshOptions{Force: true, Sources: SourceSelection{"evidence": {Revision: revision}}})
+	if exact.RebuildCost.FullBuild || costScore(t, exact, CallbackNanoseconds).Coverage != CostPartial {
+		t.Fatal("exact captured revision reuse became complete capture measurement")
+	}
+	value.Store("expensive")
+	next := costRefresh(t, i, RefreshOptions{})
+	if next.RebuildCost.ManifestDigest == first.RebuildCost.ManifestDigest || next.BuildKey == first.BuildKey {
+		t.Fatal("different source borrowed old cost provenance")
+	}
+	if costScore(t, next, SDKReportedUSD).Value != "3/4" {
+		t.Fatal("new source did not retain its own SDK result")
+	}
+	old := costScore(t, first, SDKEstimatedUSD)
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// Defining another build revision cannot reprice stored estimates or make an
+	// old observation newer. Historical scores do not depend on the current clock.
+	c2, i2, _ := costFixture(t, store, false, func(spec *PipelineSpec[string, testValue]) { spec.Revision = "build-2" })
+	_ = c2
+	view, err := i2.OpenSnapshot(context.Background(), first.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	persisted := view.Snapshot()
+	_ = view.Close()
+	if got := costScore(t, persisted, SDKEstimatedUSD); !reflect.DeepEqual(got, old) {
+		t.Fatal("historical score changed with definition revision", got, old)
+	}
+	newer := costRefresh(t, i2, RefreshOptions{})
+	if newer.RebuildCost.DefinitionRevision != "build-2" || newer.BuildKey == first.BuildKey {
+		t.Fatal("new build borrowed old revision observation")
+	}
+	unknown, err := ScoreRebuildCost(nil, SDKReportedUSD)
+	if err != nil || unknown.Coverage != CostUnknown {
+		t.Fatal(unknown, err)
+	}
+	// A host write has review measurements, but no observed capture/ingestion.
+	host := publish(t, i2, "host", put("host", "manual", 0))
+	view, err = i2.OpenSnapshot(context.Background(), host.PublishedSnapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer view.Close()
+	if costScore(t, view.Snapshot(), SDKReportedUSD).Coverage != CostUnknown || costScore(t, view.Snapshot(), CallbackNanoseconds).Coverage != CostPartial {
+		t.Fatal("host-only review claimed a full rebuild")
+	}
+}
+
+func TestRebuildCostUnavailableAndPartialSDKAccounting(t *testing.T) {
+	store, err := NewMemoryStore(StoreOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	_, i, value := costFixture(t, store, false, nil)
+	value.Store("unreported")
+	unknown := costRefresh(t, i, RefreshOptions{})
+	if costScore(t, unknown, SDKReportedUSD).Coverage != CostUnknown || costScore(t, unknown, SDKEstimatedUSD).Coverage != CostUnknown {
+		t.Fatal("unreported SDK cost became a complete zero")
+	}
+	value.Store("partial")
+	partial := costRefresh(t, i, RefreshOptions{})
+	if costScore(t, partial, SDKReportedUSD).Coverage != CostUnknown || costScore(t, partial, SDKEstimatedUSD).Coverage != CostPartial || costScore(t, partial, SDKEstimatedUSD).Value == "0" {
+		t.Fatal("partial usage lost its lower bound or invented a full cost")
+	}
+	value.Store("cheap")
+	measured := costRefresh(t, i, RefreshOptions{})
+	order, err := i.pipeline.budgetOrder(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	positions := map[SnapshotID]int{}
+	for n, id := range order {
+		positions[id] = n
+	}
+	if positions[measured.ID] >= positions[unknown.ID] {
+		t.Fatal("unknown accounting was treated as free", order)
+	}
+}
+
+func TestRebuildCostFailedWorkAndInvalidConfiguration(t *testing.T) {
+	cost := &RebuildCost{Version: RebuildCostVersion, FullBuild: true}
+	_, err := measureRebuildWork(context.Background(), cost, "capture", func(context.Context) (int, error) { return 0, ErrInterrupted })
+	if !errors.Is(err, ErrInterrupted) || cost.FullBuild || len(cost.Work) != 1 || !cost.Work[0].Failed {
+		t.Fatal("failed stage claimed complete measurement", cost, err)
+	}
+	score, err := ScoreRebuildCost(cost, CallbackNanoseconds)
+	if err != nil || score.Coverage != CostPartial {
+		t.Fatal(score, err)
+	}
+	for _, unit := range []CostUnit{CallbackNanoseconds, SDKReportedUSD, SDKEstimatedUSD} {
+		p := defaultRetention()
+		p.Snapshots.Eviction = CheapestToRebuild
+		p.Snapshots.CostUnit = unit
+		if err := validateRetention(p); err != nil {
+			t.Fatal(unit, err)
+		}
+	}
+	p := defaultRetention()
+	p.Snapshots.CostUnit = "unknown"
+	if !errors.Is(validateRetention(p), ErrInvalidConfig) {
+		t.Fatal("invalid unit accepted")
+	}
+	if _, err := ScoreRebuildCost(cost, "unknown"); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatal(err)
+	}
+}
+
+func TestRebuildCostCollectionAndBudgetOrdering(t *testing.T) {
+	for _, mode := range []string{"collect", "budget"} {
+		t.Run(mode, func(t *testing.T) {
+			store, err := NewMemoryStore(StoreOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer store.Close()
+			c, i, value := costFixture(t, store, false, func(spec *PipelineSpec[string, testValue]) { spec.Retention.Snapshots.KeepLast = 2 })
+			value.Store("expensive")
+			expensive := costRefresh(t, i, RefreshOptions{})
+			value.Store("cheap")
+			cheap := costRefresh(t, i, RefreshOptions{})
+			value.Store("current")
+			current := costRefresh(t, i, RefreshOptions{})
+			if mode == "collect" {
+				if _, err := c.Collect(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				// Tighten the real admission budget by the exact retained cheap snapshot
+				// charge, then admit a new instance. This exercises pipelineBudget rather
+				// than sorting a helper-only fixture.
+				var max int64
+				err := store.read(context.Background(), func(st *storeState) error {
+					max = pipelineBytes(st, i.address) - retainedEntryBytes(string(cheap.ID), st.Snapshots[cheap.ID])
+					return nil
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				i.pipeline.policy.Budget.MaxBytes = max
+				// Existing durable current head is protected. ensure admits no new data;
+				// it still runs the configured transactional eviction pipeline.
+				if err := store.update(context.Background(), func(st *storeState) error {
+					d := st.Definitions[definitionKey("cost", "facts")]
+					d.Retention.Budget.MaxBytes = max
+					st.Definitions[definitionKey("cost", "facts")] = d
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				// Publication admission enforces the tightened budget using the
+				// configured cost order before admitting new pending work.
+				receipt, err := i.Submit(context.Background(), Proposal[testValue]{RequestKey: "budget-work", Changes: []Change[testValue]{put("new", "budget", 0)}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				state, err := i.WaitProposal(context.Background(), receipt.ID)
+				if err != nil || state.Status != Published {
+					t.Fatal(state, err)
+				}
+			}
+			view, err := i.OpenSnapshot(context.Background(), cheap.ID)
+			if view != nil {
+				_ = view.Close()
+			}
+			if !errors.Is(err, ErrNotFound) {
+				t.Fatal("cheaper recent build survived eligible eviction", err)
+			}
+			view, err = i.OpenSnapshot(context.Background(), expensive.ID)
+			if err != nil {
+				t.Fatal("more expensive old build evicted first", err)
+			}
+			_ = view.Close()
+			view, err = i.OpenSnapshot(context.Background(), current.ID)
+			if err != nil {
+				t.Fatal("durable head lost", err)
+			}
+			_ = view.Close()
+		})
+	}
+}
+
+func TestRebuildCostCrossProcessOrdering(t *testing.T) {
+	if directory := os.Getenv("DATA_COST_CHILD_STORE"); directory != "" {
+		store, err := OpenFileStore(context.Background(), directory, StoreOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer store.Close()
+		_, i, _ := costFixture(t, store, false, nil)
+		order, err := i.pipeline.budgetOrder(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var records []SnapshotInfo
+		err = store.read(context.Background(), func(st *storeState) error {
+			for _, id := range order {
+				records = append(records, st.Snapshots[id].Info)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := json.Marshal(records)
+		if err := os.WriteFile(os.Getenv("DATA_COST_CHILD_RESULT"), b, 0600); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	directory := filepath.Join(t.TempDir(), "store")
+	store, err := OpenFileStore(context.Background(), directory, StoreOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	c, i, value := costFixture(t, store, false, nil)
+	for _, text := range []string{"expensive", "cheap", "another-cheap"} {
+		value.Store(text)
+		costRefresh(t, i, RefreshOptions{})
+	}
+	order, err := i.pipeline.budgetOrder(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var records []SnapshotInfo
+	err = store.read(context.Background(), func(st *storeState) error {
+		for _, id := range order {
+			records = append(records, st.Snapshots[id].Info)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if records[0].ID > records[1].ID || costScore(t, records[0], SDKReportedUSD).Value != "1/4" || costScore(t, records[1], SDKReportedUSD).Value != "1/4" {
+		t.Fatal("equal costs lack stable snapshot-ID tie break", order)
+	}
+	expected, _ := json.Marshal(records)
+	if err = c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err = store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	result := filepath.Join(t.TempDir(), "result.json")
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestRebuildCostCrossProcessOrdering$")
+	cmd.Env = append(os.Environ(), "DATA_COST_CHILD_STORE="+directory, "DATA_COST_CHILD_RESULT="+result)
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("fresh process: %v\n%s", err, output)
+	}
+	actual, err := os.ReadFile(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(expected, actual) {
+		t.Fatalf("stored score inputs/order changed across process:\n%s\n%s", expected, actual)
+	}
+}
+
+func TestRebuildCostConcurrentPublicationPinAndProtectedBudget(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var i *Instance[string, testValue]
+	var pin *Pin
+	var enabled atomic.Bool
+	var newest SnapshotID
+	c, instance := fixture(t, func(spec *PipelineSpec[string, testValue]) {
+		p := defaultRetention()
+		p.Snapshots.KeepLast = 0
+		p.Snapshots.Eviction = CheapestToRebuild
+		p.Snapshots.Rank = func(info SnapshotInfo) float64 {
+			if enabled.CompareAndSwap(true, false) {
+				view, err := i.OpenSnapshot(ctx, info.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				pin, err = view.Pin(ctx, "concurrent-cost-evidence")
+				_ = view.Close()
+				if err != nil {
+					t.Fatal(err)
+				}
+				newest = publish(t, i, "during-ranking", put("concurrent", "new", 0)).PublishedSnapshot
+			}
+			return 0
+		}
+		spec.Retention = &p
+	})
+	i = instance
+	for n := uint64(0); n < 3; n++ {
+		publish(t, i, fmt.Sprint(n), put("host", fmt.Sprint(n), n))
+	}
+	enabled.Store(true)
+	if _, err := c.Collect(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if pin == nil || newest == "" {
+		t.Fatal("concurrency transition was not stimulated")
+	}
+	defer pin.Close()
+	view, err := i.OpenSnapshot(ctx, newest)
+	if err != nil {
+		t.Fatal("concurrent durable publication lost", err)
+	}
+	defer view.Close()
+	if err := c.options.Store.read(ctx, func(st *storeState) error {
+		if st.Snapshots[st.Pins[pin.id].Snapshot] == nil {
+			t.Fatal("transaction did not recheck newly pinned candidate")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Force an impossible budget with live pins and a durable current head.
+	// The failed transaction must not weaken protections or partially delete data.
+	before := 0
+	if err := c.options.Store.read(ctx, func(st *storeState) error { before = len(st.Snapshots); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	i.pipeline.policy.Budget.MaxBytes = 1
+	if _, err := i.Submit(ctx, Proposal[testValue]{RequestKey: "cannot-fit", Changes: []Change[testValue]{put("new", "too large", 0)}}); !errors.Is(err, ErrLimit) {
+		t.Fatalf("protected budget accepted growth: %v", err)
+	}
+	if err := c.options.Store.read(ctx, func(st *storeState) error {
+		if len(st.Snapshots) != before || st.Snapshots[newest] == nil {
+			t.Fatal("budget failure partially evicted protected data")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}

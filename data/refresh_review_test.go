@@ -138,6 +138,10 @@ func TestPartialCaptureRetainsLatestExcludedManifest(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer view.Close()
+	score, scoreErr := ScoreRebuildCost(view.Snapshot().RebuildCost, CallbackNanoseconds)
+	if scoreErr != nil || score.Coverage != CostPartial || view.Snapshot().RebuildCost.FullBuild {
+		t.Fatal("partial input refresh claimed a complete rebuild", score, scoreErr)
+	}
 	for key, want := range map[string]string{"a": "A2", "b": "B2"} {
 		record, err := view.Get(ctx, key)
 		if err != nil || record.Value.Text != want {

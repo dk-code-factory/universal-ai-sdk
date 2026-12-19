@@ -187,6 +187,7 @@ func TestRetentionReviewCarriedRecordRetainsDecisionAndApproval(t *testing.T) {
 	catalog, instance := fixture(t, func(spec *PipelineSpec[string, testValue]) {
 		policy := defaultRetention()
 		policy.Snapshots.KeepLast = 0
+		policy.Snapshots.Eviction = CheapestToRebuild
 		policy.History.DecisionTTL = time.Nanosecond
 		spec.Retention = &policy
 		spec.Guard = GuardFunc[string, testValue](func(_ context.Context, request ReviewRequest[string, testValue]) (ReviewDecision, error) {
@@ -317,6 +318,7 @@ func retentionReviewDisk(t *testing.T, directory string) (*Store, *Catalog, *Ins
 	t.Cleanup(func() { _ = catalog.Close() })
 	policy := defaultRetention()
 	policy.Snapshots.KeepLast = 0
+	policy.Snapshots.Eviction = CheapestToRebuild
 	policy.Pins = PinPolicy{LeaseDuration: 2 * time.Second, RenewEvery: 500 * time.Millisecond}
 	pipeline, err := Define(catalog, PipelineSpec[string, testValue]{ID: "facts", Revision: "1", Key: StringKey(), Contract: testContract(t), Guard: acceptGuard(), Retention: &policy})
 	if err != nil {
@@ -416,6 +418,7 @@ func TestRetentionReviewHostEvidencePinsExactUpstreamSnapshot(t *testing.T) {
 	t.Cleanup(func() { _ = catalog.Close() })
 	policy := defaultRetention()
 	policy.Snapshots.KeepLast = 0
+	policy.Snapshots.Eviction = CheapestToRebuild
 	spec := PipelineSpec[string, testValue]{ID: "upstream", Revision: "1", Key: StringKey(), Contract: testContract(t), Mode: Cache, Guard: acceptGuard(), Retention: &policy}
 	upstreamPipeline, err := Define(catalog, spec)
 	if err != nil {

@@ -19,6 +19,7 @@ func TestRejectedIngestionProposalRetainsRevisionDependencies(t *testing.T) {
 			var ingestions atomic.Int32
 			catalog, instance := fixture(t, func(spec *PipelineSpec[string, testValue]) {
 				policy := defaultRetention()
+				policy.Snapshots.Eviction = CheapestToRebuild
 				policy.History.RunDetailsTTL = time.Nanosecond
 				policy.History.RejectedProposalTTL = 0
 				policy.Sources.UnreferencedTTL = sourceTTL
@@ -115,6 +116,7 @@ func TestRejectedBodyCollectionReleasesDependencies(t *testing.T) {
 			defer cancel()
 			catalog, instance := fixture(t, func(spec *PipelineSpec[string, testValue]) {
 				policy := defaultRetention()
+				policy.Snapshots.Eviction = CheapestToRebuild
 				policy.Snapshots.KeepLast = 100
 				policy.History.RunDetailsTTL = time.Nanosecond
 				policy.History.RejectedProposalTTL = time.Nanosecond

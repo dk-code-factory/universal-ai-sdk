@@ -111,6 +111,7 @@ type ManifestBinding struct {
 	Revision  SourceRevisionID `json:"revision"`
 }
 type SnapshotInfo struct {
+	RebuildCost   *RebuildCost   `json:"rebuild_cost,omitempty"`
 	ID            SnapshotID     `json:"id"`
 	Address       Address        `json:"address"`
 	Revision      uint64         `json:"revision"`
@@ -498,6 +499,7 @@ type Eviction string
 const (
 	LeastRecentlyUsed Eviction = "lru"
 	OldestFirst       Eviction = "oldest_first"
+	CheapestToRebuild Eviction = "cheapest_to_rebuild"
 )
 
 type EvidenceMode string
@@ -514,6 +516,8 @@ const (
 )
 
 type SnapshotRetention struct {
+	// CostUnit applies to CheapestToRebuild; empty selects CallbackNanoseconds.
+	CostUnit CostUnit
 	KeepLast int
 	MaxAge   time.Duration
 	IdleTTL  time.Duration

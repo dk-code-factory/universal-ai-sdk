@@ -129,7 +129,7 @@ func Define[K, T any](catalog *Catalog, spec PipelineSpec[K, T]) (*Pipeline[K, T
 			undos = append(undos, undo)
 		}
 	}
-	definition := storedDefinition{Retention: policy, Name: spec.Name, Description: spec.Description, ContractID: spec.Contract.ID(), KeyID: spec.Key.ID(), Schema: digest(spec.Contract.Schema()), Scope: spec.Scope, Revision: spec.Revision, Mode: spec.Mode}
+	definition := storedDefinition{HasCustomRank: policy.Snapshots.Rank != nil, Retention: policy, Name: spec.Name, Description: spec.Description, ContractID: spec.Contract.ID(), KeyID: spec.Key.ID(), Schema: digest(spec.Contract.Schema()), Scope: spec.Scope, Revision: spec.Revision, Mode: spec.Mode}
 	e = catalog.options.Store.update(context.Background(), func(st *storeState) error {
 		key := definitionKey(catalog.options.Namespace, spec.ID)
 		if old, ok := st.Definitions[key]; ok {

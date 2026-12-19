@@ -13,15 +13,16 @@ import (
 )
 
 type storedDefinition struct {
-	Retention   RetentionPolicy
-	Name        string
-	Description string
-	ContractID  string
-	KeyID       string
-	Schema      string
-	Scope       Scope
-	Revision    string
-	Mode        StorageMode
+	HasCustomRank bool `json:"HasCustomRank,omitempty"`
+	Retention     RetentionPolicy
+	Name          string
+	Description   string
+	ContractID    string
+	KeyID         string
+	Schema        string
+	Scope         Scope
+	Revision      string
+	Mode          StorageMode
 }
 type storedInstance struct {
 	Address     Address
@@ -43,6 +44,7 @@ type storedSnapshot struct {
 	LastAccess    time.Time
 }
 type storedProposal struct {
+	RebuildCost        *RebuildCost `json:"RebuildCost,omitempty"`
 	TargetSelector     string
 	Contributions      contributions
 	RunFence           uint64
@@ -90,6 +92,7 @@ type storedAuthority struct {
 	Writes   WritePolicy
 }
 type storedRun struct {
+	RebuildCost        *RebuildCost `json:"RebuildCost,omitempty"`
 	Base               SnapshotID
 	DefinitionRevision string
 	Targets            map[string]uint64
