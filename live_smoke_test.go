@@ -26,13 +26,16 @@ func testLiveSmoke(t *testing.T, p Provider) {
 		t.Skip("requires explicit live provider opt-in and prepared credentials")
 	}
 	directory := os.Getenv("UNIVERSAL_LIVE_DIR")
-	endpoint := os.Getenv("UNIVERSAL_LIVE_CODEX_ENDPOINT")
-	if directory == "" && (p != Codex || endpoint == "") {
+	endpoint := os.Getenv(prefix + "_ENDPOINT")
+	if directory == "" && endpoint == "" {
 		t.Fatal("UNIVERSAL_LIVE_DIR is required")
 	}
 	runtime := &SDKRuntime{Directory: directory}
 	if p == Codex {
 		runtime.CodexServer = CodexServer{Endpoint: endpoint, BearerToken: os.Getenv("UNIVERSAL_LIVE_CODEX_TOKEN")}
+	}
+	if p == Claude {
+		runtime.ClaudeServer = ClaudeServer{Endpoint: endpoint, BearerToken: os.Getenv("UNIVERSAL_LIVE_CLAUDE_TOKEN")}
 	}
 	var calls atomic.Int32
 	sentinel := "probe-" + newID()
@@ -40,6 +43,11 @@ func testLiveSmoke(t *testing.T, p Provider) {
 		Model:        os.Getenv(prefix + "_MODEL"),
 		Instructions: "This is a minimal integration test. Answer concisely. Use only the registered Go MCP tool when requested; do not run shell commands or change files.",
 		Tools:        []Tool{{Name: "library_probe", Description: "Return this test's unique sentinel", InputSchema: map[string]any{"type": "object", "additionalProperties": false}, Execute: func(ctx context.Context, _ json.RawMessage) (any, error) { calls.Add(1); return sentinel, ctx.Err() }}},
+	}
+	if endpoint != "" {
+		if workdir := os.Getenv(prefix + "_WORKDIR"); workdir != "" {
+			config.Directory = workdir
+		}
 	}
 	if p == Codex {
 		config.Native = map[string]any{"thread": map[string]any{"approvalPolicy": "never", "sandbox": "read-only"}}
