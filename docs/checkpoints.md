@@ -191,8 +191,8 @@ recorded limits. A source with missing supervisor bounds cannot authorize recove
 of that adapter. Identical concurrent retries share one receipt; changed payloads
 conflict without another authorization call. Failed attempts release their own
 reservations and leave borrowed agents open. The receipt is in memory and does not
-confirm checkpoint durability. Explicit disposition and continuation remain tracked
-in issues #120 and #121; the complete recovery feature remains tracked in #44.
+confirm checkpoint durability. Explicit historical dispositions use the host entry documented below; continuation remains tracked
+in issue #121; the complete recovery feature remains tracked in #44.
 
 ## Integrated acceptance evidence
 
@@ -201,3 +201,34 @@ to deterministic runtime, storage and public conformance tests. Run the complete
 normal/race suites, vet, both downstream compilation checks and offline examples
 on the final integrated tree before closing that parent. Documentation and a
 successful compile alone do not establish the full matrix.
+
+## Exact historical host dispositions
+
+After Resume, read `Snapshot().WorkOwnership.Fences`. Each historical fence has
+an independent `Recovery` target: exact source checkpoint and artifact digest,
+current incarnation, original work/assignment/agent/epoch and owner revisions,
+source row, evidence digest, and the complete ordered operation-reference set.
+Copy that entire target into `WorkTransaction.Dispositions`, choose an outcome,
+and call the existing `ApplyWorkTransaction` host entry. The installed ownership
+validator runs outside locks. Its complete read set and targets are checked again
+in the final C3 transaction. Dispositions cannot mix with live ownership effects.
+
+`keep_unresolved` explicitly retains uncertainty; `not_started`, `settled` and
+`failed` record host evidence about the imported operation; `abandon` records the
+host's decision to abandon semantic continuation. Each changes only a separate
+canonical disposition observation. Original physical rows, effects, outcomes,
+reports and money remain unchanged. `PhysicalSettled` continues to describe the
+original evidence; a host observation never releases a physically running local
+worker. Independent fences and their uncertainty remain unchanged. These
+observations alone never start a task, approve work status or unblock continuation.
+
+Transactions are bounded by the existing ownership effect/text/history limits
+and journal ceilings. Repeat the exact transaction ID and payload after losing a
+response to retrieve its retained receipt without another validator call; changed
+payloads conflict. A later decision needs a new ID and the latest target's
+`ObservationRevision`. Successful observations enter D1 atomically before their
+in-memory effects. Only a separate explicit checkpoint/store operation establishes
+durability. Recapture and another recovery retain observations with their original
+provenance; a new incarnation requires new exact targets. Captures containing
+these observations require `historical_dispositions_v1`; older readers reject it.
+Native resume remains unsupported, and fresh continuation remains tracked in #121.

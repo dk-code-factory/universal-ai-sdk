@@ -561,5 +561,5 @@ func checkpointOwnsTaskHistory(row checkpointStateRecord) bool {
 	return row.Proposal != nil && row.Proposal.Route != nil || row.Effect != nil && row.Effect.OwnershipRevision != 0 || row.Fence != nil && row.Fence.OwnershipRevision != 0
 }
 func checkpointNeedsPrefix(r checkpointJournalRecord, rows []checkpointStateRecord) bool {
-	return r.Kind == "peer_proposal" || r.CoordinatorDecision != nil || r.ReplacementPreparation != nil || r.Native != nil || r.Callback != nil || r.Coordinator != nil || r.StatusPolicy != nil || r.PeerDecision != nil || r.DeliveryEvent != nil || r.Supervisor != nil || r.Kind == "liveness" || r.Kind == "liveness_handler" || r.Kind == "wrapped_effect" || r.Kind == "ownership_fence" || slices.ContainsFunc(rows, checkpointOwnsTaskHistory)
+	return r.HistoricalDisposition != nil || r.Kind == "peer_proposal" || r.CoordinatorDecision != nil || r.ReplacementPreparation != nil || r.Native != nil || r.Callback != nil || r.Coordinator != nil || r.StatusPolicy != nil || r.PeerDecision != nil || r.DeliveryEvent != nil || r.Supervisor != nil || r.Kind == "liveness" || r.Kind == "liveness_handler" || r.Kind == "wrapped_effect" || r.Kind == "ownership_fence" || slices.ContainsFunc(rows, checkpointOwnsTaskHistory)
 }

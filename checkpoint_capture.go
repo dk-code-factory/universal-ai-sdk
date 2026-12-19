@@ -230,6 +230,9 @@ func (h *Collaboration) captureCheckpointLocked(options CheckpointCaptureOptions
 	if h.recovery != nil || h.peers != nil && h.coordinator == nil {
 		features = checkpointRecoveryFeatures()
 	}
+	if slices.ContainsFunc(snapshot.Records, func(r checkpointJournalRecord) bool { return r.HistoricalDisposition != nil }) {
+		features = checkpointDispositionFeatures()
+	}
 	d := checkpointStateDocument{Schema: 1, Identity: identity, OriginID: snapshot.OriginID, CollaborationID: h.id, Features: features, Position: snapshot.Position, Content: snapshot.Options.Content, Records: rows, Journal: snapshot}
 	d.Time, err = h.checkpointRecoveryTimeLocked()
 	if err != nil {

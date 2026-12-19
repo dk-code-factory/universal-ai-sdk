@@ -381,6 +381,9 @@ func (j *checkpointJournal) stage(id string, record checkpointJournalRecord) (*c
 	if err := checkpointValidateCallback(record, previous, options.Content, checkpointReadLimits{MaxBytes: int64(options.MaxBytes), MaxRecords: options.MaxEntries}, options.MaxRecordHistory); err != nil {
 		return nil, err
 	}
+	if err := checkpointValidateDispositions(record, previous, checkpointReadLimits{MaxBytes: int64(options.MaxBytes), MaxRecords: options.MaxHistory, MaxValidationBytes: options.MaxValidationBytes}); err != nil {
+		return nil, err
+	}
 	if err := checkpointValidateRecovery(record, previous); err != nil {
 		return nil, err
 	}
