@@ -125,7 +125,7 @@ func TestRebuildCostManagedMeasurementsRepairsAndPrivacy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer store.Close()
+	t.Cleanup(func() { _ = store.Close() })
 	_, i, _ := costFixture(t, store, true, nil)
 	info := costRefresh(t, i, RefreshOptions{})
 	cost := info.RebuildCost
@@ -175,7 +175,7 @@ func TestRebuildCostMissingPartialExactReuseAndRevisions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer store.Close()
+	t.Cleanup(func() { _ = store.Close() })
 	c, i, value := costFixture(t, store, false, nil)
 	first := costRefresh(t, i, RefreshOptions{})
 	if costScore(t, first, SDKReportedUSD).Coverage != CostPartial {
@@ -239,7 +239,7 @@ func TestRebuildCostUnavailableAndPartialSDKAccounting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer store.Close()
+	t.Cleanup(func() { _ = store.Close() })
 	_, i, value := costFixture(t, store, false, nil)
 	value.Store("unreported")
 	unknown := costRefresh(t, i, RefreshOptions{})
@@ -297,11 +297,13 @@ func TestRebuildCostFailedWorkAndInvalidConfiguration(t *testing.T) {
 func TestRebuildCostCollectionAndBudgetOrdering(t *testing.T) {
 	for _, mode := range []string{"collect", "budget"} {
 		t.Run(mode, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
 			store, err := NewMemoryStore(StoreOptions{})
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer store.Close()
+			t.Cleanup(func() { _ = store.Close() })
 			c, i, value := costFixture(t, store, false, func(spec *PipelineSpec[string, testValue]) { spec.Retention.Snapshots.KeepLast = 2 })
 			value.Store("expensive")
 			expensive := costRefresh(t, i, RefreshOptions{})
@@ -310,7 +312,7 @@ func TestRebuildCostCollectionAndBudgetOrdering(t *testing.T) {
 			value.Store("current")
 			current := costRefresh(t, i, RefreshOptions{})
 			if mode == "collect" {
-				if _, err := c.Collect(context.Background()); err != nil {
+				if _, err := c.Collect(ctx); err != nil {
 					t.Fatal(err)
 				}
 			} else {
@@ -318,7 +320,7 @@ func TestRebuildCostCollectionAndBudgetOrdering(t *testing.T) {
 				// charge, then admit a new instance. This exercises pipelineBudget rather
 				// than sorting a helper-only fixture.
 				var max int64
-				err := store.read(context.Background(), func(st *storeState) error {
+				err := store.read(ctx, func(st *storeState) error {
 					max = pipelineBytes(st, i.address) - retainedEntryBytes(string(cheap.ID), st.Snapshots[cheap.ID])
 					return nil
 				})
@@ -328,7 +330,7 @@ func TestRebuildCostCollectionAndBudgetOrdering(t *testing.T) {
 				i.pipeline.policy.Budget.MaxBytes = max
 				// Existing durable current head is protected. ensure admits no new data;
 				// it still runs the configured transactional eviction pipeline.
-				if err := store.update(context.Background(), func(st *storeState) error {
+				if err := store.update(ctx, func(st *storeState) error {
 					d := st.Definitions[definitionKey("cost", "facts")]
 					d.Retention.Budget.MaxBytes = max
 					st.Definitions[definitionKey("cost", "facts")] = d
@@ -338,28 +340,28 @@ func TestRebuildCostCollectionAndBudgetOrdering(t *testing.T) {
 				}
 				// Publication admission enforces the tightened budget using the
 				// configured cost order before admitting new pending work.
-				receipt, err := i.Submit(context.Background(), Proposal[testValue]{RequestKey: "budget-work", Changes: []Change[testValue]{put("new", "budget", 0)}})
+				receipt, err := i.Submit(ctx, Proposal[testValue]{RequestKey: "budget-work", Changes: []Change[testValue]{put("new", "budget", 0)}})
 				if err != nil {
 					t.Fatal(err)
 				}
-				state, err := i.WaitProposal(context.Background(), receipt.ID)
+				state, err := i.WaitProposal(ctx, receipt.ID)
 				if err != nil || state.Status != Published {
 					t.Fatal(state, err)
 				}
 			}
-			view, err := i.OpenSnapshot(context.Background(), cheap.ID)
+			view, err := i.OpenSnapshot(ctx, cheap.ID)
 			if view != nil {
 				_ = view.Close()
 			}
 			if !errors.Is(err, ErrNotFound) {
 				t.Fatal("cheaper recent build survived eligible eviction", err)
 			}
-			view, err = i.OpenSnapshot(context.Background(), expensive.ID)
+			view, err = i.OpenSnapshot(ctx, expensive.ID)
 			if err != nil {
 				t.Fatal("more expensive old build evicted first", err)
 			}
 			_ = view.Close()
-			view, err = i.OpenSnapshot(context.Background(), current.ID)
+			view, err = i.OpenSnapshot(ctx, current.ID)
 			if err != nil {
 				t.Fatal("durable head lost", err)
 			}
@@ -374,7 +376,7 @@ func TestRebuildCostCrossProcessOrdering(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer store.Close()
+		t.Cleanup(func() { _ = store.Close() })
 		_, i, _ := costFixture(t, store, false, nil)
 		order, err := i.pipeline.budgetOrder(context.Background())
 		if err != nil {
@@ -401,7 +403,7 @@ func TestRebuildCostCrossProcessOrdering(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer store.Close()
+	t.Cleanup(func() { _ = store.Close() })
 	c, i, value := costFixture(t, store, false, nil)
 	for _, text := range []string{"expensive", "cheap", "another-cheap"} {
 		value.Store(text)
