@@ -65,7 +65,7 @@ See the [content semantics and provider table](sdks/content.md). `go run ./examp
 
 ## Native setup and login
 
-Go 1.22+; native runtimes target Linux amd64/arm64. Live execution requires installed official binaries; Node and Python are unnecessary.
+Go 1.27.5+; native runtimes target Linux amd64/arm64. Live execution requires installed official binaries; Node and Python are unnecessary.
 
 ```sh
 go run ./examples/setup -dir .runtime -providers codex -login codex
@@ -296,7 +296,7 @@ replays external effects.
 
 ## CI and releases
 
-GitHub Actions runs formatting, unit/subprocess/race tests, vet, dependency checks and downstream compilation on pushes and pull requests with Go 1.22 and the current stable Go release. The release workflow runs the authenticated Antigravity integration test after verification and before publication, using the encrypted `ANTIGRAVITY_KEYRING_B64` Actions secret. Missing credentials, expired authentication, and skipped live tests block publication. Ordinary push, pull-request, and manual CI runs require no provider credentials. See [Antigravity live CI setup](sdks/antigravity.md#live-ci).
+GitHub Actions runs formatting, unit/subprocess/race tests, vet, dependency checks and downstream compilation on pushes and pull requests. All workflows use only the latest stable Go release, including scheduled binding checks and releases. Keep this single-version policy for future workflow changes. The release workflow runs the authenticated Antigravity integration test after verification and before publication, using the encrypted `ANTIGRAVITY_KEYRING_B64` Actions secret. Missing credentials, expired authentication, and skipped live tests block publication. Ordinary push, pull-request, and manual CI runs require no provider credentials. See [Antigravity live CI setup](sdks/antigravity.md#live-ci).
 
 Pushing a version tag such as `v0.1.0` runs the same checks before creating a GitHub release with Linux amd64/arm64 workflow examples and SHA-256 checksums. These packages do not include provider binaries or credentials; use the setup example to install the pinned runtimes. Go consumers import the library at the version tag. No release is created merely by pushing to `main`.
 
