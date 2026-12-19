@@ -409,6 +409,8 @@ unchanged.
 
 `ScoreRebuildCost` returns the scoring version, selected unit, a copied set of
 all inputs, an exact rational numeric string (for example `"3/4"`), and coverage.
+Invalid units return `ErrInvalidConfig`; inputs that cannot be represented as
+JSON (including non-finite numbers) return `ErrInvalidRecord`.
 Known work with missing components is `CostPartial`; no known value, absent
 records, or an unrecognized measurement version is `CostUnknown`. Nil monetary
 amounts never mean zero. Uninstrumented callbacks have unknown monetary cost,

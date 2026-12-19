@@ -2,6 +2,7 @@ package data
 
 import (
 	"context"
+	"encoding/json"
 	"math"
 	"math/big"
 	"sync"
@@ -96,11 +97,21 @@ type RebuildScore struct {
 }
 
 // ScoreRebuildCost uses only persisted observations. It never reprices, expires,
-// or borrows another revision's estimates. Invalid units return ErrInvalidConfig.
+// or borrows another revision's estimates. Invalid units return ErrInvalidConfig;
+// inputs that cannot be represented as JSON return ErrInvalidRecord.
 func ScoreRebuildCost(cost *RebuildCost, unit CostUnit) (RebuildScore, error) {
 	score, err := scoreRebuildCost(cost, unit)
-	score.Inputs = copyJSON(cost)
-	return score, err
+	if err != nil {
+		return score, err
+	}
+	encoded, err := json.Marshal(cost)
+	if err != nil {
+		return score, ErrInvalidRecord
+	}
+	if err := json.Unmarshal(encoded, &score.Inputs); err != nil {
+		return score, ErrInvalidRecord
+	}
+	return score, nil
 }
 
 func scoreRebuildCost(cost *RebuildCost, unit CostUnit) (RebuildScore, error) {

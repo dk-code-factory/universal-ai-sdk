@@ -900,6 +900,12 @@ func validateDecision(d ReviewDecision, changes int) error {
 	return nil
 }
 func (i *Instance[K, T]) finishProposal(id ProposalID, fence uint64, status ProposalStatus, d ReviewDecision, code string, costs ...*RebuildCost) {
+	// Compute custom ranks outside the transaction, including cost tie breaks.
+	order, orderErr := i.pipeline.budgetOrder(context.Background())
+	if orderErr != nil {
+		// Optional measurements must not prevent the existing terminal receipt path.
+		costs = nil
+	}
 	applied := false
 	actualStatus, actualCode := status, code
 	apply := func(compact bool) error {
@@ -911,11 +917,11 @@ func (i *Instance[K, T]) finishProposal(id ProposalID, fence uint64, status Prop
 			}
 			if len(costs) > 0 && !compact {
 				p.RebuildCost = copyJSON(costs[0])
-				if err := pipelineBudget(st, p.Address, i.pipeline.policy.Budget.MaxBytes); err != nil {
+				if err := pipelineBudget(st, p.Address, i.pipeline.policy.Budget.MaxBytes, order); err != nil {
 					return err
 				}
 			}
-			if err := retainProposalOutcome(st, id, status, d, code, i.pipeline.policy.Budget.MaxBytes, compact); err != nil {
+			if err := retainProposalOutcome(st, id, status, d, code, i.pipeline.policy.Budget.MaxBytes, compact, order); err != nil {
 				return err
 			}
 			decision := st.Decisions[id]
