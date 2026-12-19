@@ -117,6 +117,8 @@ func (n *nativeAgent) runOpenCode(ctx context.Context, input []map[string]any, e
 		callbacks.Unlock()
 	}
 	accepted, delivered := false, false
+	liveExecution := false
+	executionGeneration := 0
 	terminal := ""
 	terminalError := ""
 	consume := func(frame wireFrame) error {
@@ -179,8 +181,13 @@ func (n *nativeAgent) runOpenCode(ctx context.Context, input []map[string]any, e
 				// Delivery promotes this prompt within a native execution. A steer
 				// can join an existing busy period whose start predates this Run.
 				delivered = true
+				liveExecution = true
 			}
+		case "session.execution.started":
+			executionGeneration++
+			liveExecution = true
 		case "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted":
+			liveExecution = false
 			if delivered && terminal == "" {
 				terminal = frame.Method
 				terminalError = e.Error.Type
@@ -285,12 +292,14 @@ func (n *nativeAgent) runOpenCode(ctx context.Context, input []map[string]any, e
 	}
 	var settled <-chan settlement
 	settling := false
+	settlementGeneration := 0
 	settlementCtx, cancelSettlement := context.WithCancel(ctx)
 	var settlementWorkers sync.WaitGroup
 	defer func() { cancelSettlement(); settlementWorkers.Wait() }()
 	for {
-		if accepted && delivered && terminal != "" && !settling {
+		if accepted && delivered && terminal != "" && !liveExecution && !settling {
 			settling = true
+			settlementGeneration = executionGeneration
 			result := make(chan settlement, 1)
 			settled = result
 			settlementWorkers.Add(1)
@@ -331,6 +340,14 @@ func (n *nativeAgent) runOpenCode(ctx context.Context, input []map[string]any, e
 				if err = consume(frame); err != nil {
 					return response, err
 				}
+			}
+			if liveExecution || executionGeneration != settlementGeneration {
+				// Wait completion does not flush the independent SSE feed. A
+				// known successor must end before return; then refresh settlement
+				// and cost so an earlier snapshot cannot undercount that period.
+				settled = nil
+				settling = false
+				continue
 			}
 			cost = result.cost
 			fullSnapshot = true

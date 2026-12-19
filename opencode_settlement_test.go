@@ -21,11 +21,18 @@ func TestOpenCodeSettlementServicesSuccessorInteractions(t *testing.T) {
 			t.Parallel()
 			f := newOpenCodeFixture("private")
 			var prompts, callbacks atomic.Int32
+			var successors atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if strings.HasSuffix(r.URL.Path, "/prompt") {
 					prompts.Add(1)
 				}
 				if strings.HasSuffix(r.URL.Path, "/wait") {
+					// Rejoining the same settled period must not create new work.
+					if successors.Load() >= prompts.Load() {
+						w.WriteHeader(204)
+						return
+					}
+					successors.Add(1)
 					parts := strings.Split(r.URL.Path, "/")
 					id := parts[len(parts)-2]
 					ch := make(chan string, 1)
@@ -520,6 +527,111 @@ func TestOpenCodeApprovalPanicRejectsWithoutLosingController(t *testing.T) {
 			response, err = r.Run(ctx, Request{AgentID: "a", TaskID: "two", Prompt: "hello"}, nil)
 			if err != nil || !strings.HasSuffix(response.Text, ":hello") {
 				t.Fatal("approval panic lost healthy controller", response, err)
+			}
+		})
+	}
+}
+
+func TestOpenCodeSettlementWaitsForDelayedSuccessorTerminal(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"permission", "form"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			f := newOpenCodeFixture("private")
+			accounted := make(chan struct{}, 1)
+			var waits, prompts, callbacks atomic.Int32
+			var nativeWaitReturned atomic.Bool
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/prompt") {
+					prompts.Add(1)
+				}
+				if strings.HasSuffix(r.URL.Path, "/wait") {
+					if waits.Add(1) > 1 {
+						w.WriteHeader(204)
+						return
+					}
+					parts := strings.Split(r.URL.Path, "/")
+					id := parts[len(parts)-2]
+					reply := make(chan string, 1)
+					f.mu.Lock()
+					f.permissions[id] = reply
+					f.mu.Unlock()
+					f.event("session.execution.started", id, map[string]any{})
+					if kind == "permission" {
+						f.event("permission.asked", id, map[string]any{"id": "per_delayed", "action": "read", "resources": []string{"fixture"}})
+					} else {
+						f.event("form.created", id, map[string]any{"form": map[string]any{"id": "frm_delayed", "sessionID": id, "title": "Language?", "fields": []any{map[string]any{"key": "language", "type": "string", "title": "Language?"}}}})
+					}
+					select {
+					case <-reply:
+					case <-r.Context().Done():
+						return
+					}
+					// Native completion and queued event delivery are independent.
+					// Keep the successor tail off SSE until the test releases it.
+					nativeWaitReturned.Store(true)
+					w.WriteHeader(204)
+					return
+				}
+				f.ServeHTTP(w, r)
+				if r.Method == "GET" && strings.HasPrefix(r.URL.Path, "/api/session/ses_") && nativeWaitReturned.Load() {
+					select {
+					case accounted <- struct{}{}:
+					default:
+					}
+				}
+			}))
+			t.Cleanup(server.Close)
+			r := &SDKRuntime{OpenCodeServer: OpenCodeServer{Endpoint: server.URL, Password: "private"}}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			t.Cleanup(func() { _ = r.CloseAgent(context.Background(), "a") })
+			config := AgentConfig{Provider: OpenCode, OnApproval: func(context.Context, ApprovalRequest) (ApprovalDecision, error) {
+				callbacks.Add(1)
+				return AllowOnce, nil
+			}, OnQuestion: func(_ context.Context, q QuestionRequest) (QuestionResponse, error) {
+				callbacks.Add(1)
+				answer := "Go"
+				return QuestionResponse{Answers: []QuestionAnswer{{QuestionID: q.Questions[0].ID, Text: &answer}}}, nil
+			}}
+			if err := r.Start(ctx, Request{AgentID: "a", Agent: config}); err != nil {
+				t.Fatal(err)
+			}
+			type outcome struct {
+				response Response
+				err      error
+			}
+			result := make(chan outcome, 1)
+			go func() {
+				response, err := r.Run(ctx, Request{AgentID: "a", TaskID: "one", Prompt: "hello"}, nil)
+				result <- outcome{response, err}
+			}()
+			select {
+			case <-accounted:
+			case <-ctx.Done():
+				t.Fatal("initial native settlement did not reach accounting")
+			}
+			select {
+			case got := <-result:
+				t.Fatal("returned before known successor terminal reached the feed", got)
+			case <-time.After(100 * time.Millisecond):
+			case <-ctx.Done():
+				t.Fatal("delayed-feed schedule expired")
+			}
+			n := r.agents["a"]
+			f.mu.Lock()
+			f.sessions[n.conversation].cost = USD(.02)
+			f.mu.Unlock()
+			f.event("session.text.delta", n.conversation, map[string]any{"assistantMessageID": "msg_delayed", "ordinal": 0, "delta": " delayed"})
+			// Preserve the original success even though this later period failed.
+			f.event("session.execution.failed", n.conversation, map[string]any{"error": map[string]string{"type": "provider.auth", "message": "later failure"}})
+			select {
+			case got := <-result:
+				if got.err != nil || !strings.HasSuffix(got.response.Text, " delayed") || got.response.Accounting == nil || got.response.Accounting.ReportedUSD == nil || *got.response.Accounting.ReportedUSD != .02 || prompts.Load() != 1 || waits.Load() != 2 || callbacks.Load() != 1 {
+					t.Fatal("delayed successor lost text, original outcome or fresh accounting", got, prompts.Load(), waits.Load(), callbacks.Load())
+				}
+			case <-ctx.Done():
+				t.Fatal("delayed successor did not settle")
 			}
 		})
 	}

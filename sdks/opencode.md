@@ -112,6 +112,9 @@ their answer text stays excluded. With no active host turn, owned permission ask
 are rejected and session forms canceled without invoking host callbacks. Foreign
 sessions never receive this controller's replies.
 Interaction handling continues while native wait/accounting joins settlement.
+Native wait does not flush the independent SSE feed. A known root successor
+must reach its feed terminal before return; a changed busy period triggers a
+fresh wait/cost snapshot while retaining the original prompt's terminal outcome.
 The startup barrier retains pending asks, and turn-end handoff denies/cancels
 queued asks whose host interaction window has ended. Exact pinned native
 already-resolved errors are accepted only for the matching interaction ID and
@@ -210,6 +213,7 @@ native-child observation remain unsupported even though native routes exist.
 | Native successors, startup/end interaction handoff and native resolution races | `TestOpenCodeSettlementServicesSuccessorInteractions`, `TestOpenCodePreflightPreservesPendingInteractions`, `TestOpenCodeTurnEndDeniesQueuedInteraction`, `TestOpenCodeParallelIdleDenialsTolerateNativeResolution`, `TestOpenCodeInteractionResolutionErrorIdentity` |
 | Publication synchronization, empty closed choices and concurrent child accounting | `TestOpenCodeOwnershipPublicationConcurrentLookup`, `TestOpenCodeNativeForms`, `TestOpenCodeCostTraversalOverlapsIndependentChildren`, `TestOpenCodeSettlementFailureKeepsChildCostUnknown` |
 | Coalesced busy periods, approval panic containment and built-in question semantics | `TestOpenCodePromptJoinsExistingBusyPeriod`, `TestOpenCodeApprovalPanicRejectsWithoutLosingController`, `TestOpenCodeNativeForms`, `TestOpenCodeNativeQuestionDispatch` |
+| Delayed successor feed after native wait, original outcome and fresh accounting | `TestOpenCodeSettlementWaitsForDelayedSuccessorTerminal`, `TestOpenCodeSettlementServicesSuccessorInteractions` |
 
 Fixtures use HTTP/SSE subprocesses and caller-managed test servers without model
 requests. Race-instrumented subprocess tests use the CI setting
