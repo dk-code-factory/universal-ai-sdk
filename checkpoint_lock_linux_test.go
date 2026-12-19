@@ -92,6 +92,42 @@ func TestCheckpointLockLifetime(t *testing.T) {
 		t.Fatalf("caller descriptor closed: %v", err)
 	}
 }
+func TestCheckpointLockCloseReleasesSharedDescription(t *testing.T) {
+	t.Parallel()
+
+	dir, _ := checkpointLockTestDirectory(t)
+	first := checkpointLockTestOpen(t, dir, "state").(*checkpointLinuxWriterLock)
+	// Retain the same open-file description that fork inherits before exec.
+	// Duplicate atomically with CLOEXEC so parallel subprocesses cannot leak it.
+	fd, _, errno := syscall.Syscall(syscall.SYS_FCNTL, first.file.Fd(), syscall.F_DUPFD_CLOEXEC, 0)
+	if errno != 0 {
+		t.Fatal(errno)
+	}
+	inherited := os.NewFile(fd, "inherited-lock")
+	t.Cleanup(func() { inherited.Close() })
+	checkpointLockTestError(t, dir, "state", errCheckpointBusy)
+	if err := first.close(); err != nil {
+		t.Fatal(err)
+	}
+	// Close ends SDK exclusion even while the shared description remains alive.
+	reopened := checkpointLockTestOpen(t, dir, "state")
+	if err := inherited.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := first.close(); err != nil {
+		t.Fatal(err)
+	}
+	// Draining the old description or repeating Close cannot release its successor.
+	checkpointLockTestError(t, dir, "state", errCheckpointBusy)
+	if err := reopened.check(); err != nil {
+		t.Fatal(err)
+	}
+	if err := reopened.close(); err != nil {
+		t.Fatal(err)
+	}
+	_ = checkpointLockTestOpen(t, dir, "state")
+}
+
 func TestCheckpointLockEquivalentLookup(t *testing.T) {
 	t.Parallel()
 	for _, pair := range [][2]string{{"state", "STATE"}, {"é", "e\u0301"}, {"Straße", "STRASSE"}} {

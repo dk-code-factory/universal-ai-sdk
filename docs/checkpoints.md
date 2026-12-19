@@ -108,7 +108,9 @@ underlying diagnostics.
 
 The caller must close every opened store. Collaborations and orchestrators never
 own it. `Close` stops admission, joins any physical store operation and releases
-descriptors/writer exclusion. Captured/read handles remain usable afterward.
+descriptors/writer exclusion. On Linux it explicitly unlocks its owned file
+description before closing descriptors, so an inherited descriptor cannot extend
+SDK writer exclusion beyond Close. Captured/read handles remain usable afterward.
 Operations are synchronous with one physical owner; concurrent calls can return
 Busy. There is no hidden retry, automatic confirmation or background queue.
 
