@@ -99,10 +99,10 @@ func Define[K, T any](catalog *Catalog, spec PipelineSpec[K, T]) (*Pipeline[K, T
 	if spec.Retention != nil {
 		policy = *spec.Retention
 	}
-	policy.Lifecycle = copyJSON(policy.Lifecycle)
 	if e = validateRetention(policy); e != nil {
 		return nil, e
 	}
+	policy.Lifecycle = copyJSON(policy.Lifecycle)
 	rankingPolicyID := ""
 	if policy.Snapshots.Rank != nil {
 		rankingPolicyID = newID()

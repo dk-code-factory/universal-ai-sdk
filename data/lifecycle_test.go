@@ -940,7 +940,8 @@ func TestLifecycleRevisionReuseRequiresNewEvent(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(func() { _ = store.Close() })
+			initialStore := store
+			t.Cleanup(func() { _ = initialStore.Close() })
 			customRank := func(p *RetentionPolicy) {
 				p.Snapshots.Eviction = CheapestToRebuild
 				p.Snapshots.Rank = func(SnapshotInfo) float64 { return 0 }
@@ -1002,10 +1003,12 @@ func TestLifecycleRevisionReuseRequiresNewEvent(t *testing.T) {
 				if err = store.Close(); err != nil {
 					t.Fatal(err)
 				}
-				store, err = OpenFileStore(ctx, directory, StoreOptions{})
-				if err != nil {
-					t.Fatal(err)
+				reopened, reopenErr := OpenFileStore(ctx, directory, StoreOptions{})
+				if reopenErr != nil {
+					t.Fatal(reopenErr)
 				}
+				t.Cleanup(func() { _ = reopened.Close() })
+				store = reopened
 				c, i = lifecycleFileFixture(t, store, customRank)
 			}
 			// Old retries must not adopt a later policy transition's identity.
@@ -1091,5 +1094,65 @@ func TestLifecyclePolicyEpochOverflowRollsBack(t *testing.T) {
 	p.Lifecycle.Grace[PRClosed] = 0
 	if _, err = Define(other, spec); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestLifecycleRejectsMalformedPolicyRevisionBeforeCopy(t *testing.T) {
+	t.Parallel()
+	store, err := NewMemoryStore(StoreOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	c, err := New(Options{Store: store, Namespace: "invalid-policy"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	p := lifecyclePolicy()
+	p.Lifecycle.Revision = string([]byte{0xff})
+	before := lifecycleDigest(t, store)
+	_, err = Define(c, PipelineSpec[string, testValue]{ID: "facts", Revision: "1", Key: StringKey(), Contract: testContract(t), Guard: acceptGuard(), Retention: &p})
+	if !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("malformed policy revision was changed and accepted: %v", err)
+	}
+	if lifecycleDigest(t, store) != before {
+		t.Fatal("invalid policy registered state")
+	}
+}
+
+func TestLifecycleValidatesUTCYearBeforeReceiptAdmission(t *testing.T) {
+	t.Parallel()
+	p := lifecyclePolicy()
+	c, i := fixture(t, func(spec *PipelineSpec[string, testValue]) { spec.Retention = &p })
+	for n, stamp := range []time.Time{
+		time.Date(1, 1, 1, 0, 30, 0, 0, time.FixedZone("plus-one", 3600)),
+		time.Date(9999, 12, 31, 23, 30, 0, 0, time.FixedZone("minus-one", -3600)),
+	} {
+		before := lifecycleDigest(t, c.options.Store)
+		event := lifecycleEvent(string(rune('a'+n)), uint64(n+1), PRClosed)
+		event.OccurredAt = stamp
+		if err := i.RecordLifecycle(context.Background(), event); !errors.Is(err, ErrInvalidConfig) {
+			t.Fatalf("invalid UTC year %d admitted from %v: %v", stamp.UTC().Year(), stamp, err)
+		}
+		if lifecycleDigest(t, c.options.Store) != before {
+			t.Fatal("invalid UTC year changed receipts")
+		}
+	}
+	// These local calendar dates are outside the documented UTC range, but their
+	// normalized instants are valid and must accept equivalent UTC retries.
+	for n, stamp := range []time.Time{
+		time.Date(0, 12, 31, 23, 30, 0, 0, time.FixedZone("minus-one", -3600)),
+		time.Date(10000, 1, 1, 0, 30, 0, 0, time.FixedZone("plus-one", 3600)),
+	} {
+		event := lifecycleEvent(string(rune('c'+n)), uint64(n+3), BranchDeleted)
+		event.OccurredAt = stamp
+		recordLifecycle(t, i, event)
+		before := lifecycleDigest(t, c.options.Store)
+		event.OccurredAt = stamp.UTC()
+		recordLifecycle(t, i, event)
+		if lifecycleDigest(t, c.options.Store) != before {
+			t.Fatal("equivalent UTC boundary retry mutated receipts")
+		}
 	}
 }

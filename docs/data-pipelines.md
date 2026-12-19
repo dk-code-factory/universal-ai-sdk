@@ -404,8 +404,9 @@ used independently for another exact key.
 
 The latest event makes optional snapshots, terminal proposal/run details, and
 unreferenced decisions eligible at `OccurredAt + grace`, including equality.
-`OccurredAt` is a nonzero host timestamp in years 1 through 9999, normalized to
-UTC. Future timestamps delay eligibility; a late delivery can already be eligible.
+`OccurredAt` is normalized to UTC before validation; the resulting nonzero
+UTC timestamp must be in years 1 through 9999. Future timestamps delay
+eligibility; a late delivery can already be eligible.
 No timestamp subtraction into a limited-duration counter is used for eligibility.
 Set `Reactivate: true` on a new higher-sequence event to cancel lifecycle
 eligibility, for example when a PR reopens or a branch is recreated. Reactivation
@@ -454,9 +455,12 @@ Collection recomputes lifecycle eligibility and all protections inside its delet
 transaction, including a reopen or pin added while ranking ran. Archival overrides
 optional snapshot count floors and thinning preferences. Budget enforcement in
 collection, admission, publication, and terminal bookkeeping puts archived optional
-history before other optional history across all keys in the pipeline; thinning
-and configured rank/cost order apply within each tier. Lifecycle and durable-pin
-changes invalidate completed custom rank plans. Terminal completion, cancellation,
+snapshots before other optional snapshots across all keys in the pipeline;
+thinning and configured rank/cost order apply within each snapshot tier. Terminal
+proposal/run details and unreferenced decisions retain their lifecycle eligibility
+and protection checks. Collection processes them after snapshots; their archival
+eligibility does not promise priority over snapshots during budget enforcement.
+Lifecycle and durable-pin changes invalidate completed custom rank plans. Terminal completion, cancellation,
 and shutdown continue to use intrinsic fallback without invoking host rank
 callbacks when a plan no longer applies. Protected-budget exhaustion rejects
 growth and rolls back attempted evictions.

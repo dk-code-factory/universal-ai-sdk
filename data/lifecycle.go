@@ -90,10 +90,10 @@ func (i *Instance[K, T]) RecordLifecycle(ctx context.Context, event LifecycleEve
 	if err := i.pipeline.catalog.check(); err != nil {
 		return err
 	}
+	event.OccurredAt = event.OccurredAt.UTC()
 	if !validText(event.ID) || event.Sequence == 0 || !validText(event.PolicyRevision) || !validLifecycleKind(event.Kind) || event.OccurredAt.IsZero() || event.OccurredAt.Year() < 1 || event.OccurredAt.Year() > 9999 {
 		return ErrInvalidConfig
 	}
-	event.OccurredAt = event.OccurredAt.UTC()
 	return i.pipeline.catalog.options.Store.update(ctx, func(st *storeState) error {
 		key := addressKey(i.address)
 		state := st.Lifecycle[key]
