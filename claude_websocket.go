@@ -66,6 +66,9 @@ func (r *SDKRuntime) openClaudeConnection(ctx context.Context, n *nativeAgent, e
 	defer func() {
 		if err != nil {
 			cleanup()
+			if ctx.Err() != nil {
+				err = ctx.Err()
+			}
 		}
 	}()
 	if owned {
@@ -110,9 +113,26 @@ func (r *SDKRuntime) openClaudeConnection(ctx context.Context, n *nativeAgent, e
 	}
 	headers := http.Header{"Authorization": []string{"Bearer " + server.BearerToken}}
 	dialer := websocket.Dialer{HandshakeTimeout: 5 * time.Second, Subprotocols: []string{ClaudeBridgeProtocol}}
+	var stopHandshake func() bool
+	dialer.NetDialContext = func(dialContext context.Context, network, address string) (net.Conn, error) {
+		conn, err := (&net.Dialer{}).DialContext(dialContext, network, address)
+		if err == nil {
+			stopHandshake = context.AfterFunc(ctx, func() { _ = conn.Close() })
+		}
+		return conn, err
+	}
 	ws, response, dialErr := dialer.DialContext(ctx, server.Endpoint, headers)
+	if stopHandshake != nil {
+		stopHandshake()
+	}
 	if response != nil && response.Body != nil {
 		_ = response.Body.Close()
+	}
+	if ctx.Err() != nil {
+		if ws != nil {
+			_ = ws.Close()
+		}
+		return nil, ctx.Err()
 	}
 	if dialErr != nil {
 		return nil, typed(ErrUnavailable, "Claude bridge connection failed; check endpoint, TLS and transport authentication")

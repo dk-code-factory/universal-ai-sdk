@@ -622,3 +622,147 @@ func TestClaudeBridgeTaskCancellationWithStalledDeletion(t *testing.T) {
 		}
 	}
 }
+
+func TestClaudeBridgeCancelledStartup(t *testing.T) {
+	for _, phase := range []string{"upgrade", "readiness"} {
+		t.Run(phase, func(t *testing.T) {
+			entered, release, returned := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			var once sync.Once
+			unblock := func() { once.Do(func() { close(release) }) }
+			host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if phase == "readiness" {
+					upgrader := websocket.Upgrader{Subprotocols: []string{ClaudeBridgeProtocol}}
+					ws, err := upgrader.Upgrade(w, r, nil)
+					if err != nil {
+						return
+					}
+					defer ws.Close()
+					_ = ws.SetReadDeadline(time.Now().Add(5 * time.Second))
+					// Signal only after receiving the startup envelope, while
+					// withholding readiness from the client.
+					if _, _, err := ws.ReadMessage(); err != nil {
+						return
+					}
+					close(entered)
+					for {
+						if _, _, err := ws.ReadMessage(); err != nil {
+							return
+						}
+					}
+				}
+				close(entered)
+				select {
+				case <-release:
+				case <-r.Context().Done():
+				}
+				http.Error(w, "not ready", 503)
+			}))
+			runtime := &SDKRuntime{ClaudeServer: ClaudeServer{Endpoint: "ws" + strings.TrimPrefix(host.URL, "http") + "/v1/conversations", BearerToken: strings.Repeat("t", 32)}}
+			ctx, cancel := context.WithCancel(context.Background())
+			finished := make(chan error, 1)
+			t.Cleanup(func() {
+				cancel()
+				unblock()
+				host.Close()
+				select {
+				case <-returned:
+				case <-time.After(5 * time.Second):
+					t.Error("startup cleanup did not drain")
+				}
+			})
+			go func() {
+				defer close(returned)
+				finished <- runtime.Start(ctx, Request{AgentID: "handshake", Agent: AgentConfig{Provider: Claude}})
+			}()
+			select {
+			case <-entered:
+			case <-time.After(5 * time.Second):
+				t.Fatal("upgrade request did not arrive")
+			}
+			cancel()
+			select {
+			case err := <-finished:
+				if !errors.Is(err, context.Canceled) {
+					t.Fatal("cancelled startup lost caller category", err)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("cancelled startup waited for handshake timeout")
+			}
+		})
+	}
+}
+
+func TestClaudeBridgeCancellationDuringNativeInitialize(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "initialize-ready")
+	runtime, service, _ := fixtureClaudeService(t, 1, "FIXTURE_FORK=1", "FIXTURE_FORK_START_HANG=1", "FIXTURE_FORK_READY="+marker)
+	release, returned := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "DELETE" {
+			select {
+			case <-release:
+			case <-r.Context().Done():
+			}
+			http.Error(w, "uncertain", 503)
+			return
+		}
+		service.ServeHTTP(w, r)
+	}))
+	runtime.ClaudeServer.Endpoint = "ws" + strings.TrimPrefix(proxy.URL, "http") + "/v1/conversations"
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	startup, stop := context.WithCancel(ctx)
+	finished := make(chan error, 1)
+	t.Cleanup(func() {
+		stop()
+		unblock()
+		cleanup, done := context.WithTimeout(context.Background(), 5*time.Second)
+		defer done()
+		_ = runtime.CloseAgent(cleanup, "initialize-stalled")
+		proxy.Close()
+		select {
+		case <-returned:
+		case <-cleanup.Done():
+			t.Error("native initialize startup did not drain")
+		}
+	})
+	go func() {
+		defer close(returned)
+		finished <- runtime.Start(startup, Request{AgentID: "initialize-stalled", Agent: AgentConfig{Provider: Claude}})
+	}()
+	tick := time.NewTicker(time.Millisecond)
+	defer tick.Stop()
+	for {
+		if _, err := os.Stat(marker); err == nil {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("native initialize did not start")
+		case <-tick.C:
+		}
+	}
+	stop()
+	select {
+	case err := <-finished:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatal("cancelled native initialize lost category", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("cancelled native initialize waited for DELETE")
+	}
+	for {
+		service.mu.Lock()
+		remaining := len(service.sessions)
+		service.mu.Unlock()
+		if remaining == 0 {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("cancelled startup process stayed live")
+		case <-tick.C:
+		}
+	}
+}

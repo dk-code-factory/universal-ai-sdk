@@ -322,7 +322,7 @@ func (r *SDKRuntime) startAgent(ctx context.Context, request Request, source str
 	endpoint.mu.Lock()
 	endpoint.native = n.router
 	endpoint.mu.Unlock()
-	stop := context.AfterFunc(startup, n.conn.close)
+	stop := context.AfterFunc(startup, func() { _ = n.conn.closeContext(startup) })
 	switch request.Agent.Provider {
 	case Codex:
 		err = n.initializeCodex(startup, env, billing, source)
@@ -338,7 +338,7 @@ func (r *SDKRuntime) startAgent(ctx context.Context, request Request, source str
 		err = startup.Err()
 	}
 	if err != nil {
-		n.conn.close()
+		_ = n.conn.closeContext(startup)
 		endpoint.close()
 		return err
 	}
@@ -355,7 +355,7 @@ func (r *SDKRuntime) startAgent(ctx context.Context, request Request, source str
 	r.mu.Lock()
 	if startup.Err() != nil {
 		r.mu.Unlock()
-		n.conn.close()
+		_ = n.conn.closeContext(startup)
 		endpoint.close()
 		return startup.Err()
 	}
