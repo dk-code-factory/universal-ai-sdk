@@ -316,7 +316,7 @@ func (f *openCodeFixture) run(_ context.Context, s *openCodeFixtureSession, prom
 	f.event("session.execution.started", id, map[string]any{})
 	f.event("session.inbox.delivered", id, map[string]any{"inboxID": promptID})
 	f.event("session.instructions.updated", id, map[string]any{"delta": map[string]any{}})
-	f.event("session.instructions.updated", "ses_foreign", map[string]any{"delta": map[string]any{"entry": map[string]any{"value": "private instructions"}}})
+	f.event("session.instructions.updated", "ses_foreign", map[string]any{"delta": map[string]any{"entry": "removed"}})
 	if prompt == "auth-error" {
 		f.finishData(s, "session.execution.failed", map[string]any{"error": map[string]any{"type": "provider.auth", "message": "secret-provider-error"}})
 		return
@@ -374,7 +374,7 @@ func (f *openCodeFixture) run(_ context.Context, s *openCodeFixtureSession, prom
 	f.event("session.text.ended", id, map[string]any{"assistantMessageID": "msg_" + strconv.Itoa(turn), "ordinal": 0, "text": answer})
 	f.event("session.step.ended", id, map[string]any{"assistantMessageID": "msg_" + strconv.Itoa(turn), "tokens": map[string]any{"input": 100, "output": 20, "reasoning": 5, "cache": map[string]int{"read": 10, "write": 0}}, "cost": .01})
 	if prompt == "fail-after-usage" {
-		f.finish(s, "session.execution.failed")
+		f.finishData(s, "session.execution.failed", map[string]any{"error": map[string]any{"type": "provider.transport", "message": "secret-provider-failure"}})
 		return
 	}
 	if prompt == "disconnect" {

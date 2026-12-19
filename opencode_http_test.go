@@ -182,7 +182,7 @@ func TestOpenCodeNativeCostTree(t *testing.T) {
 
 func TestOpenCodeNativeForms(t *testing.T) {
 	t.Parallel()
-	for _, mode := range []string{"text", "select", "multiselect", "unsupported", "invalid-answer", "cancel"} {
+	for _, mode := range []string{"text", "select", "multiselect", "unsupported", "invalid-answer", "cancel", "expired", "empty-options", "empty-custom-options"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
 			var replied, cancelled, called atomic.Int32
@@ -199,7 +199,7 @@ func TestOpenCodeNativeForms(t *testing.T) {
 			defer server.Close()
 			conn := newConnection(false, 0, nil)
 			defer conn.cancel()
-			n := &nativeAgent{conversation: "ses_owned", openCode: &openCodeHTTP{base: server.URL, password: "secret", client: server.Client(), conn: conn}}
+			n := &nativeAgent{conn: conn, conversation: "ses_owned", openCode: &openCodeHTTP{base: server.URL, password: "secret", client: server.Client(), conn: conn}}
 			endpoint, err := openTools(AgentConfig{Provider: OpenCode, OnQuestion: func(ctx context.Context, request QuestionRequest) (QuestionResponse, error) {
 				called.Add(1)
 				q := request.Questions[0]
@@ -237,14 +237,24 @@ func TestOpenCodeNativeForms(t *testing.T) {
 			if mode == "unsupported" {
 				raw = `{"id":"frm_123","sessionID":"ses_owned","title":"Sensitive?","fields":[{"key":"secret","type":"string","required":true,"title":"Secret","pattern":"secret"}]}`
 			}
+			if mode == "empty-options" || mode == "empty-custom-options" {
+				custom := "false"
+				if mode == "empty-custom-options" {
+					custom = "true"
+				}
+				raw = `{"id":"frm_123","sessionID":"ses_owned","title":"Language?","fields":[{"key":"language","type":"string","required":true,"title":"Language?","options":[],"custom":` + custom + `}]}`
+			}
 			var form openCodeForm
 			if json.Unmarshal([]byte(raw), &form) != nil {
 				t.Fatal("fixture")
 			}
+			if mode == "expired" {
+				cancel()
+			}
 			if err = n.answerOpenCodeForm(ctx, form); err != nil {
 				t.Fatal(err)
 			}
-			wantCancel := mode == "unsupported" || mode == "invalid-answer" || mode == "cancel"
+			wantCancel := mode == "unsupported" || mode == "invalid-answer" || mode == "cancel" || mode == "expired" || mode == "empty-options"
 			if wantCancel {
 				if cancelled.Load() != 1 || replied.Load() != 0 {
 					t.Fatal("unsupported answer escaped", replied.Load(), cancelled.Load())
@@ -252,7 +262,7 @@ func TestOpenCodeNativeForms(t *testing.T) {
 			} else if replied.Load() != 1 || cancelled.Load() != 0 {
 				t.Fatal("native form did not answer")
 			}
-			if mode == "unsupported" && called.Load() != 0 {
+			if (mode == "unsupported" || mode == "empty-options" || mode == "expired") && called.Load() != 0 {
 				t.Fatal("unsupported form reached callback")
 			}
 			if mode == "select" && received["answer"].(map[string]any)["language"] != "native-go" {

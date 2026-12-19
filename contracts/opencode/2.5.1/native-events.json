@@ -109,5 +109,22 @@
         "message": "redacted fixture"
       }
     }
+  },
+  {
+    "id": "evt_failure",
+    "created": 9,
+    "type": "session.execution.failed",
+    "durable": {
+      "aggregateID": "ses_main",
+      "seq": 7,
+      "version": 1
+    },
+    "data": {
+      "sessionID": "ses_main",
+      "error": {
+        "type": "provider.transport",
+        "message": "redacted fixture"
+      }
+    }
   }
 ]

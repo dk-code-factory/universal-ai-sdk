@@ -1,0 +1,388 @@
+package agents
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func TestOpenCodeSettlementServicesSuccessorInteractions(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"permission", "form"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			f := newOpenCodeFixture("private")
+			var prompts, callbacks atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/prompt") {
+					prompts.Add(1)
+				}
+				if strings.HasSuffix(r.URL.Path, "/wait") {
+					parts := strings.Split(r.URL.Path, "/")
+					id := parts[len(parts)-2]
+					ch := make(chan string, 1)
+					f.mu.Lock()
+					f.permissions[id] = ch
+					f.mu.Unlock()
+					// Pinned awaitIdle follows a late-doorbell successor. Model its
+					// interactive dependency after the original terminal, not before it.
+					f.event("session.execution.started", id, map[string]any{})
+					if kind == "permission" {
+						f.event("permission.asked", id, map[string]any{"id": "per_successor", "action": "read", "resources": []string{"fixture"}})
+					} else {
+						f.event("form.created", id, map[string]any{"form": map[string]any{"id": "frm_successor", "sessionID": id, "title": "Language?", "fields": []any{map[string]any{"key": "language", "type": "string", "required": true, "title": "Language?"}}}})
+					}
+					select {
+					case answer := <-ch:
+						if answer != "once" && answer != "Go" {
+							t.Error("successor got wrong reply", answer)
+						}
+					case <-r.Context().Done():
+						return
+					}
+					f.event("session.text.delta", id, map[string]any{"assistantMessageID": "msg_successor", "ordinal": 0, "delta": " successor"})
+					f.event("session.execution.succeeded", id, map[string]any{})
+					w.WriteHeader(204)
+					return
+				}
+				f.ServeHTTP(w, r)
+			}))
+			t.Cleanup(server.Close)
+			r := &SDKRuntime{OpenCodeServer: OpenCodeServer{Endpoint: server.URL, Password: "private"}}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			t.Cleanup(func() { _ = r.CloseAgent(context.Background(), "a") })
+			config := AgentConfig{Provider: OpenCode, OnApproval: func(context.Context, ApprovalRequest) (ApprovalDecision, error) {
+				callbacks.Add(1)
+				return AllowOnce, nil
+			}, OnQuestion: func(_ context.Context, q QuestionRequest) (QuestionResponse, error) {
+				callbacks.Add(1)
+				answer := "Go"
+				return QuestionResponse{Answers: []QuestionAnswer{{QuestionID: q.Questions[0].ID, Text: &answer}}}, nil
+			}}
+			if err := r.Start(ctx, Request{AgentID: "a", Agent: config}); err != nil {
+				t.Fatal(err)
+			}
+			for turn := 0; turn < 2; turn++ {
+				response, err := r.Run(ctx, Request{AgentID: "a", TaskID: fmt.Sprint(turn), Prompt: "hello"}, nil)
+				if err != nil || !strings.Contains(response.Text, ":hello") || !strings.HasSuffix(response.Text, " successor") {
+					t.Fatal("interactive successor did not settle", response, err)
+				}
+			}
+			if prompts.Load() != 2 || callbacks.Load() != 2 {
+				t.Fatal("successor handling replayed or lost work", prompts.Load(), callbacks.Load())
+			}
+		})
+	}
+}
+
+func TestOpenCodePreflightPreservesPendingInteractions(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"permission", "form"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			f := newOpenCodeFixture("private")
+			decision := make(chan string, 1)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/prompt") {
+					select {
+					case answer := <-decision:
+						if answer != "once" && answer != "Go" {
+							t.Error("wrong preflight decision", answer)
+						}
+					case <-r.Context().Done():
+						return
+					}
+				}
+				f.ServeHTTP(w, r)
+			}))
+			t.Cleanup(server.Close)
+			r := &SDKRuntime{OpenCodeServer: OpenCodeServer{Endpoint: server.URL, Password: "private"}}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			t.Cleanup(func() { _ = r.CloseAgent(context.Background(), "a") })
+			config := AgentConfig{Provider: OpenCode, OnApproval: func(context.Context, ApprovalRequest) (ApprovalDecision, error) { return AllowOnce, nil }, OnQuestion: func(_ context.Context, q QuestionRequest) (QuestionResponse, error) {
+				a := "Go"
+				return QuestionResponse{Answers: []QuestionAnswer{{QuestionID: q.Questions[0].ID, Text: &a}}}, nil
+			}}
+			if err := r.Start(ctx, Request{AgentID: "a", Agent: config}); err != nil {
+				t.Fatal(err)
+			}
+			n := r.agents["a"]
+			child := &openCodeFixtureSession{id: "ses_preflight_child", parentID: n.conversation, cost: USD(0), done: make(chan struct{})}
+			close(child.done)
+			f.mu.Lock()
+			f.sessions[child.id] = child
+			f.permissions[child.id] = decision
+			f.mu.Unlock()
+			scope, err := n.router.begin(Request{AgentID: "a", TaskID: "one"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer n.router.end(scope)
+			n.tools.begin(ctx, nil)
+			defer n.tools.end()
+			data := map[string]any{"id": "per_preflight", "sessionID": child.id, "action": "read", "resources": []string{"fixture"}}
+			method := "permission.asked"
+			if kind == "form" {
+				method = "form.created"
+				data = map[string]any{"form": map[string]any{"id": "frm_preflight", "sessionID": child.id, "title": "Language?", "fields": []any{map[string]any{"key": "language", "type": "string", "required": true, "title": "Language?"}}}}
+			}
+			params, _ := json.Marshal(data)
+			// Route after begin, before runOpenCode's synchronization barrier.
+			n.router.route(wireFrame{Method: method, Params: params})
+			response, err := n.runOpenCode(ctx, []map[string]any{{"type": "text", "text": "hello"}}, func(Event) {}, scope)
+			if err != nil || !strings.Contains(response.Text, ":hello") {
+				t.Fatal("preflight interaction was discarded", response, err)
+			}
+		})
+	}
+}
+
+func TestOpenCodeTurnEndDeniesQueuedInteraction(t *testing.T) {
+	t.Parallel()
+	f := newOpenCodeFixture("private")
+	server := httptest.NewServer(f)
+	t.Cleanup(server.Close)
+	r := &SDKRuntime{OpenCodeServer: OpenCodeServer{Endpoint: server.URL, Password: "private"}}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	t.Cleanup(func() { _ = r.CloseAgent(context.Background(), "a") })
+	if err := r.Start(ctx, Request{AgentID: "a", Agent: AgentConfig{Provider: OpenCode}}); err != nil {
+		t.Fatal(err)
+	}
+	n := r.agents["a"]
+	reply := make(chan string, 1)
+	f.mu.Lock()
+	f.permissions[n.conversation] = reply
+	f.mu.Unlock()
+	scope, err := n.router.begin(Request{AgentID: "a", TaskID: "one"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, _ := json.Marshal(map[string]string{"id": "per_handoff", "sessionID": n.conversation})
+	n.router.route(wireFrame{Method: "permission.asked", Params: data})
+	n.router.end(scope)
+	select {
+	case decision := <-reply:
+		if decision != "reject" {
+			t.Fatal(decision)
+		}
+	case <-ctx.Done():
+		t.Fatal("turn handoff lost pending interaction")
+	}
+}
+
+func TestOpenCodeOwnershipPublicationConcurrentLookup(t *testing.T) {
+	t.Parallel()
+	c := newConnection(false, 0, nil)
+	t.Cleanup(c.cancel)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, `{"data":{}}`) }))
+	t.Cleanup(server.Close)
+	h := &openCodeHTTP{conn: c, base: server.URL, client: server.Client()}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var workers sync.WaitGroup
+	workers.Add(1)
+	go func() {
+		defer workers.Done()
+		for i := 0; i < 5000; i++ {
+			h.mu.Lock()
+			h.session = "ses_root"
+			h.mu.Unlock()
+		}
+	}()
+	for i := 0; i < 5000; i++ {
+		h.ownsSession(ctx, "ses_root")
+	}
+	done := make(chan struct{})
+	go func() { workers.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-ctx.Done():
+		t.Fatal("ownership publication did not settle")
+	}
+}
+
+func TestOpenCodeCostTraversalOverlapsIndependentChildren(t *testing.T) {
+	t.Parallel()
+	entered := make(chan struct{}, 4)
+	release := make(chan struct{})
+	var calls, active, peak atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.URL.Path == "/api/session/ses_root" {
+			io.WriteString(w, `{"data":{"cost":0.01}}`)
+			return
+		}
+		if r.URL.Query().Get("parentID") == "ses_root" {
+			io.WriteString(w, `{"data":[{"id":"ses_1","cost":0.01},{"id":"ses_2","cost":0.01},{"id":"ses_3","cost":0.01},{"id":"ses_4","cost":0.01}],"cursor":{}}`)
+			return
+		}
+		n := active.Add(1)
+		defer active.Add(-1)
+		for p := peak.Load(); n > p && !peak.CompareAndSwap(p, n); p = peak.Load() {
+		}
+		entered <- struct{}{}
+		select {
+		case <-release:
+			io.WriteString(w, `{"data":[],"cursor":{}}`)
+		case <-r.Context().Done():
+		}
+	}))
+	t.Cleanup(server.Close)
+	c := newConnection(false, 0, nil)
+	t.Cleanup(c.cancel)
+	h := &openCodeHTTP{conn: c, session: "ses_root", base: server.URL, client: server.Client()}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	type outcome struct {
+		cost *float64
+		err  error
+	}
+	result := make(chan outcome, 1)
+	go func() { cost, err := h.nativeCost(ctx); result <- outcome{cost, err} }()
+	for i := 0; i < 4; i++ {
+		select {
+		case <-entered:
+		case <-ctx.Done():
+			t.Fatal("independent child requests were serialized")
+		}
+	}
+	close(release)
+	select {
+	case got := <-result:
+		if got.err != nil || got.cost == nil || *got.cost < .04999 || *got.cost > .05001 || peak.Load() != 4 || calls.Load() != 6 {
+			t.Fatal(got, peak.Load(), calls.Load())
+		}
+	case <-ctx.Done():
+		t.Fatal("cost traversal did not settle")
+	}
+}
+
+func TestOpenCodeInteractionResolutionErrorIdentity(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, method, path, body string
+		status                   int
+		settled                  bool
+	}{
+		{"permission", "POST", "/api/session/ses_root/permission/per_1/reply", `{"_tag":"PermissionNotFoundError","requestID":"per_1","message":"gone"}`, 404, true},
+		{"wrong-request", "POST", "/api/session/ses_root/permission/per_1/reply", `{"_tag":"PermissionNotFoundError","requestID":"per_other","message":"gone"}`, 404, false},
+		{"session-gone", "POST", "/api/session/ses_root/permission/per_1/reply", `{"_tag":"SessionNotFoundError","sessionID":"ses_root","message":"gone"}`, 404, false},
+		{"invalid-json", "POST", "/api/session/ses_root/permission/per_1/reply", `not-json`, 404, false},
+		{"missing-field", "POST", "/api/session/ses_root/permission/per_1/reply", `{"_tag":"PermissionNotFoundError","requestID":"per_1"}`, 404, false},
+		{"wrong-status", "POST", "/api/session/ses_root/permission/per_1/reply", `{"_tag":"PermissionNotFoundError","requestID":"per_1","message":"gone"}`, 500, false},
+		{"other-operation", "GET", "/api/session/ses_root", `{"_tag":"PermissionNotFoundError","requestID":"per_1","message":"gone"}`, 404, false},
+		{"form-gone", "DELETE", "/api/session/ses_root/form/frm_1", `{"_tag":"FormNotFoundError","id":"frm_1","message":"gone"}`, 404, true},
+		{"form-settled", "POST", "/api/session/ses_root/form/frm_1/reply", `{"_tag":"FormAlreadySettledError","id":"frm_1","message":"settled"}`, 409, true},
+		{"wrong-form", "DELETE", "/api/session/ses_root/form/frm_1", `{"_tag":"FormAlreadySettledError","id":"frm_other","message":"settled"}`, 409, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(test.status); io.WriteString(w, test.body) }))
+			t.Cleanup(server.Close)
+			c := newConnection(false, 0, nil)
+			t.Cleanup(c.cancel)
+			h := &openCodeHTTP{conn: c, base: server.URL, client: server.Client()}
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			err := h.request(ctx, test.method, test.path, nil, nil)
+			if (err == nil) != test.settled {
+				t.Fatal("native resolution classification changed", test.name, err)
+			}
+		})
+	}
+}
+
+func TestOpenCodeParallelIdleDenialsTolerateNativeResolution(t *testing.T) {
+	t.Parallel()
+	f := newOpenCodeFixture("private")
+	replies := make(chan struct{}, 2)
+	var replied atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/permission/") && strings.HasSuffix(r.URL.Path, "/reply") {
+			defer func() { replies <- struct{}{} }()
+			if replied.Swap(true) {
+				parts := strings.Split(r.URL.Path, "/")
+				id := parts[len(parts)-2]
+				w.WriteHeader(404)
+				_ = json.NewEncoder(w).Encode(map[string]string{"_tag": "PermissionNotFoundError", "requestID": id, "message": "already resolved by rejection of parallel ask"})
+			} else {
+				w.WriteHeader(204)
+			}
+			return
+		}
+		f.ServeHTTP(w, r)
+	}))
+	t.Cleanup(server.Close)
+	r := &SDKRuntime{OpenCodeServer: OpenCodeServer{Endpoint: server.URL, Password: "private"}}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	t.Cleanup(func() { _ = r.CloseAgent(context.Background(), "a") })
+	if err := r.Start(ctx, Request{AgentID: "a", Agent: AgentConfig{Provider: OpenCode}}); err != nil {
+		t.Fatal(err)
+	}
+	n := r.agents["a"]
+	for _, id := range []string{"per_parallel1", "per_parallel2"} {
+		f.event("permission.asked", n.conversation, map[string]any{"id": id, "action": "read", "resources": []string{"fixture"}})
+	}
+	for i := 0; i < 2; i++ {
+		select {
+		case <-replies:
+		case <-ctx.Done():
+			t.Fatal("parallel denials did not resolve")
+		}
+	}
+	done := make(chan struct{})
+	go func() { n.openCode.idleWorkers.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-ctx.Done():
+		t.Fatal("parallel denial workers did not settle")
+	}
+	response, err := r.Run(ctx, Request{AgentID: "a", TaskID: "one", Prompt: "hello"}, nil)
+	if err != nil || !strings.Contains(response.Text, ":hello") {
+		t.Fatal("native resolution poisoned healthy controller", response, err)
+	}
+}
+
+func TestOpenCodeSettlementFailureKeepsChildCostUnknown(t *testing.T) {
+	t.Parallel()
+	f := newOpenCodeFixture("private")
+	var settling atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/wait") {
+			settling.Store(true)
+		}
+		if r.URL.Path == "/api/session" && r.Method == "GET" && settling.Load() {
+			if r.URL.Query().Get("parentID") == "ses_late_child" {
+				w.WriteHeader(500)
+				return
+			}
+			io.WriteString(w, `{"data":[{"id":"ses_late_child","cost":0.02}],"cursor":{}}`)
+			return
+		}
+		f.ServeHTTP(w, r)
+	}))
+	t.Cleanup(server.Close)
+	r := &SDKRuntime{OpenCodeServer: OpenCodeServer{Endpoint: server.URL, Password: "private"}}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	t.Cleanup(func() { _ = r.CloseAgent(context.Background(), "a") })
+	if err := r.Start(ctx, Request{AgentID: "a", Agent: AgentConfig{Provider: OpenCode}}); err != nil {
+		t.Fatal(err)
+	}
+	response, err := r.Run(ctx, Request{AgentID: "a", TaskID: "one", Prompt: "hello"}, nil)
+	if err == nil || !strings.Contains(response.Text, ":hello") || response.Accounting == nil || response.Accounting.ReportedUSD != nil {
+		t.Fatal("incomplete asynchronous child snapshot reported parent-only cost", response, err)
+	}
+}

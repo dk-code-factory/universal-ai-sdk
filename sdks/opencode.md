@@ -111,6 +111,11 @@ Owned native descendants receive the same callbacks during an active host turn;
 their answer text stays excluded. With no active host turn, owned permission asks
 are rejected and session forms canceled without invoking host callbacks. Foreign
 sessions never receive this controller's replies.
+Interaction handling continues while native wait/accounting joins settlement.
+The startup barrier retains pending asks, and turn-end handoff denies/cancels
+queued asks whose host interaction window has ended. Exact pinned native
+already-resolved errors are accepted only for the matching interaction ID and
+operation; unrelated missing-session or API failures remain errors.
 
 Go MCP `request_input` and `request_questions` keep their shared validation.
 Native session forms map required string choices/free text and multiselect
@@ -161,8 +166,8 @@ adjustments and does not prove complete billable coverage. `EstimatedUSD` and
 `KnownEstimatedUSD`. Native USD can be provider-reported or catalog-priced.
 Native session cost excludes descendants: the adapter composes a bounded,
 paginated descendant tree at settlement, visiting each session once per snapshot,
-then uses private cumulative
-baselines for task deltas. Missing/invalid/decreasing snapshots leave unknown
+with at most four independent child-list requests in flight. Private cumulative
+baselines give task deltas. Missing/invalid/decreasing snapshots leave unknown
 deltas; missing snapshots break the next baseline. Partial answers/cost snapshots
 survive failure. Partial cost stays unknown when descendant coverage is
 incomplete. Child cost is never added twice.
@@ -190,6 +195,8 @@ native-child observation remain unsupported even though native routes exist.
 | Unsupported schema/billing and independent capabilities | `TestOpenCodeRejectsUnsupportedBeforeSetup`, static reviewed capabilities plus pinned operation/schema evidence above |
 | Native instructions event shape, provider authentication and child interactions | Instruction events in all native fixture runs; `TestOpenCodeFailurePreservesPartialAndPoisonsConversation`, `TestOpenCodeOwnedChildInteractions`, `TestOpenCodeIdleChildInteractionsDefaultDeny` |
 | Failed-connection request exclusion, bounded coverage probes and final sockets | `TestOpenCodeRequestsRejectClosedConnection`, `TestOpenCodeChildCoverageDoesNotRescanKnownTree`, `TestOpenCodeBorrowedCleanupClosesFinalHTTPConnection`, `TestOpenCodeFixtureConcurrentTerminal` |
+| Native successors, startup/end interaction handoff and native resolution races | `TestOpenCodeSettlementServicesSuccessorInteractions`, `TestOpenCodePreflightPreservesPendingInteractions`, `TestOpenCodeTurnEndDeniesQueuedInteraction`, `TestOpenCodeParallelIdleDenialsTolerateNativeResolution`, `TestOpenCodeInteractionResolutionErrorIdentity` |
+| Publication synchronization, empty closed choices and concurrent child accounting | `TestOpenCodeOwnershipPublicationConcurrentLookup`, `TestOpenCodeNativeForms`, `TestOpenCodeCostTraversalOverlapsIndependentChildren`, `TestOpenCodeSettlementFailureKeepsChildCostUnknown` |
 
 Fixtures use HTTP/SSE subprocesses and caller-managed test servers without model
 requests. Race-instrumented subprocess tests use the CI setting

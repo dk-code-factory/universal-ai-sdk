@@ -102,7 +102,10 @@ func (n *nativeAgent) answerOpenCodeForm(ctx context.Context, form openCodeForm)
 		if (f.Type != "string" && f.Type != "multiselect") || f.Hidden || constrained || (f.Required == nil || !*f.Required) {
 			return cancel()
 		}
-		q := Question{ID: f.Key, Header: f.Title, Text: f.Description, MultiSelect: f.Type == "multiselect", AllowFreeText: f.Type == "string" && (len(f.Options) == 0 || f.Custom)}
+		if f.Type == "string" && f.Options != nil && len(f.Options) == 0 && !f.Custom {
+			return cancel()
+		}
+		q := Question{ID: f.Key, Header: f.Title, Text: f.Description, MultiSelect: f.Type == "multiselect", AllowFreeText: f.Type == "string" && (f.Options == nil || f.Custom)}
 		if q.Text == "" {
 			q.Text = f.Title
 		}

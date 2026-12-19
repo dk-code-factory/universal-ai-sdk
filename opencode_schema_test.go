@@ -64,6 +64,33 @@ func TestOpenCodePinnedNativeSchemas(t *testing.T) {
 			t.Fatal("fixture contradicts pinned native event schema", event["type"], err)
 		}
 	}
+	// Validate the actual generic-failure fixture's consumed error projection,
+	// rather than relying only on a separate canonical authentication example.
+	f := newOpenCodeFixture("private")
+	stream := make(chan map[string]any, 32)
+	f.streams[1] = stream
+	session := &openCodeFixtureSession{id: "ses_schema", done: make(chan struct{})}
+	f.run(context.Background(), session, "fail-after-usage", "msg_prompt", 1)
+	schema, err = compiler.Compile("urn:opencode#/components/schemas/Session.StructuredError")
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for len(stream) > 0 {
+		event := <-stream
+		if event["type"] == "session.execution.failed" {
+			encoded, _ := json.Marshal(event)
+			var wire map[string]any
+			_ = json.Unmarshal(encoded, &wire)
+			if err = schema.Validate(wire["data"].(map[string]any)["error"]); err != nil {
+				t.Fatal("generic native failure fixture violates pinned schema", err)
+			}
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("generic failure fixture emitted no failure")
+	}
 }
 
 func TestOpenCodeNativeEventFraming(t *testing.T) {

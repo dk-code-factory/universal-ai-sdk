@@ -87,11 +87,26 @@ func (r *nativeRouter) begin(request Request) (*nativeTurnScope, error) {
 	return s, nil
 }
 func (r *nativeRouter) end(s *nativeTurnScope) {
+	var pending []wireFrame
 	r.mu.Lock()
 	if r.active == s {
 		r.active = nil
+		if r.n.config.Provider == OpenCode {
+			for count := len(s.events); count > 0; count-- {
+				f, ok := <-s.events
+				if !ok {
+					break
+				}
+				if f.Method == "permission.asked" || f.Method == "form.created" {
+					pending = append(pending, f)
+				}
+			}
+		}
 	}
 	r.mu.Unlock()
+	for _, f := range pending {
+		r.n.rejectIdleOpenCodeInteraction(f)
+	}
 }
 func (r *nativeRouter) bindTurn(s *nativeTurnScope, turn string) error {
 	if !privateNativeKey(turn) {

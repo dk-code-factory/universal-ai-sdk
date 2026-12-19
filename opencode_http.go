@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -85,6 +86,14 @@ func (h *openCodeHTTP) do(ctx context.Context, method, path string, payload any)
 		return nil, typed(ErrConversationLost, "OpenCode request uncertain; start a new agent explicitly")
 	}
 	if res.StatusCode < 200 || res.StatusCode > 299 {
+		if res.StatusCode == 404 || res.StatusCode == 409 {
+			body, readErr := io.ReadAll(io.LimitReader(res.Body, int64(h.conn.maximum)+1))
+			if readErr == nil && len(body) <= h.conn.maximum && openCodeInteractionSettled(method, path, res.StatusCode, body) {
+				res.Body.Close()
+				res.Body = io.NopCloser(strings.NewReader(""))
+				return res, nil
+			}
+		}
 		res.Body.Close()
 		if res.StatusCode == 401 {
 			return nil, typed(ErrAuthenticationRequired, "OpenCode server authentication failed")
@@ -92,6 +101,33 @@ func (h *openCodeHTTP) do(ctx context.Context, method, path string, payload any)
 		return nil, typed(ErrProtocolFailure, "OpenCode API request failed; conversation cannot continue")
 	}
 	return res, nil
+}
+
+func openCodeInteractionSettled(method, path string, status int, body []byte) bool {
+	u, err := url.Parse(path)
+	if err != nil {
+		return false
+	}
+	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+	if len(parts) < 5 || parts[0] != "api" || parts[1] != "session" {
+		return false
+	}
+	var native struct {
+		Tag       string  `json:"_tag"`
+		ID        string  `json:"id"`
+		RequestID string  `json:"requestID"`
+		Message   *string `json:"message"`
+	}
+	if json.Unmarshal(body, &native) != nil || native.Message == nil {
+		return false
+	}
+	if method == "POST" && len(parts) == 6 && parts[3] == "permission" && parts[5] == "reply" {
+		return status == 404 && native.Tag == "PermissionNotFoundError" && native.RequestID == parts[4]
+	}
+	if parts[3] == "form" && ((method == "DELETE" && len(parts) == 5) || (method == "POST" && len(parts) == 6 && parts[5] == "reply")) {
+		return native.ID == parts[4] && ((status == 404 && native.Tag == "FormNotFoundError") || (status == 409 && native.Tag == "FormAlreadySettledError"))
+	}
+	return false
 }
 func (h *openCodeHTTP) request(ctx context.Context, method, path string, payload, result any) error {
 	if h.conn.ctx.Err() != nil {
@@ -481,7 +517,7 @@ func openCodePrompt(input []map[string]any) map[string]any {
 }
 
 func (h *openCodeHTTP) refreshChildCoverage(ctx context.Context) error {
-	if h.hasChildren {
+	if h.childrenKnown() {
 		return nil
 	}
 	var page struct {
@@ -493,8 +529,21 @@ func (h *openCodeHTTP) refreshChildCoverage(ctx context.Context) error {
 	}
 	// A continuation without rows is incomplete coverage too. Either shape
 	// conservatively forbids a parent-only partial cost snapshot.
-	h.hasChildren = len(page.Data) != 0 || page.Cursor.Next != ""
+	if len(page.Data) != 0 || page.Cursor.Next != "" {
+		h.noteChildren()
+	}
 	return nil
+}
+
+func (h *openCodeHTTP) childrenKnown() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.hasChildren
+}
+func (h *openCodeHTTP) noteChildren() {
+	h.mu.Lock()
+	h.hasChildren = true
+	h.mu.Unlock()
 }
 
 // nativeCost reproduces the pinned client's recursive cost composition. Native
@@ -514,52 +563,85 @@ func (h *openCodeHTTP) nativeCost(ctx context.Context) (*float64, error) {
 		return nil, nil
 	}
 	value := *total
-	seen := map[string]bool{h.session: true}
-	queue := []string{h.session}
-	reads := 0
-	for len(queue) > 0 {
-		parent := queue[0]
-		queue = queue[1:]
+	type child struct {
+		ID   string   `json:"id"`
+		Cost *float64 `json:"cost"`
+	}
+	type listing struct {
+		children []child
+		valid    bool
+		err      error
+	}
+	var reads atomic.Int32
+	fetch := func(ctx context.Context, parent string) listing {
+		result := listing{valid: true}
 		cursor := ""
 		pages := map[string]bool{}
 		for {
-			reads++
-			if reads > 4096 {
-				return nil, nil
+			if reads.Add(1) > 4096 {
+				return listing{}
 			}
 			path := "/api/session?parentID=" + url.QueryEscape(parent) + "&limit=100"
 			if cursor != "" {
 				path = "/api/session?cursor=" + url.QueryEscape(cursor) + "&limit=100"
 			}
 			var page struct {
-				Data []struct {
-					ID   string   `json:"id"`
-					Cost *float64 `json:"cost"`
-				} `json:"data"`
+				Data   []child `json:"data"`
 				Cursor struct {
 					Next string `json:"next"`
 				} `json:"cursor"`
 			}
 			if err := h.request(ctx, "GET", path, nil, &page); err != nil {
-				return nil, err
+				return listing{err: err}
 			}
-			for _, child := range page.Data {
+			if len(result.children)+len(page.Data) > 1024 {
+				return listing{}
+			}
+			result.children = append(result.children, page.Data...)
+			cursor = page.Cursor.Next
+			if cursor == "" {
+				return result
+			}
+			if pages[cursor] || len(pages) >= 1024 {
+				return listing{}
+			}
+			pages[cursor] = true
+		}
+	}
+	seen := map[string]bool{h.session: true}
+	queue := []string{h.session}
+	workCtx, cancel := context.WithCancel(ctx)
+	var workers sync.WaitGroup
+	defer func() { cancel(); workers.Wait() }()
+	for len(queue) > 0 {
+		// Match pinned native sibling traversal concurrency without changing
+		// page/session bounds or counting a descendant more than once.
+		count := min(4, len(queue))
+		results := make(chan listing, count)
+		for _, parent := range queue[:count] {
+			workers.Add(1)
+			go func(parent string) { defer workers.Done(); results <- fetch(workCtx, parent) }(parent)
+		}
+		queue = queue[count:]
+		for i := 0; i < count; i++ {
+			result := <-results
+			if result.err != nil {
+				return nil, result.err
+			}
+			if !result.valid {
+				return nil, nil
+			}
+			if len(result.children) > 0 {
+				h.noteChildren()
+			}
+			for _, child := range result.children {
 				if !privateNativeKey(child.ID) || seen[child.ID] || len(seen) >= 1024 || child.Cost == nil || !finite(*child.Cost) || *child.Cost < 0 {
 					return nil, nil
 				}
-				h.hasChildren = true
 				seen[child.ID] = true
 				queue = append(queue, child.ID)
 				value += *child.Cost
 			}
-			cursor = page.Cursor.Next
-			if cursor == "" {
-				break
-			}
-			if pages[cursor] || len(pages) >= 1024 {
-				return nil, nil
-			}
-			pages[cursor] = true
 		}
 	}
 	if !finite(value) {
@@ -575,9 +657,15 @@ func (h *openCodeHTTP) ownsSession(ctx context.Context, id string) bool {
 	if ctx.Err() != nil || h.conn.ctx.Err() != nil {
 		return false
 	}
+	h.mu.Lock()
+	root := h.session
+	h.mu.Unlock()
+	if root == "" {
+		return false
+	}
 	seen := map[string]bool{}
 	for id != "" && len(seen) < 128 {
-		if id == h.session {
+		if id == root {
 			return true
 		}
 		if !strings.HasPrefix(id, "ses") || !privateNativeKey(id) || seen[id] {
