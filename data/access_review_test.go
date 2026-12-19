@@ -42,6 +42,7 @@ func (c *collectAfterAcquireContext) Err() error {
 	return c.Context.Err()
 }
 func TestOpenAccessRetainsAcquiredPinThroughScopedOpen(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []StorageMode{Cache, Ephemeral, Durable} {
 		t.Run(string(mode), func(t *testing.T) {
 			c, i := fixture(t, func(spec *PipelineSpec[string, testValue]) {

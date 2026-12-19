@@ -899,6 +899,7 @@ func TestWorkDeliveryLegacyQuotaWhileRoutePending(t *testing.T) {
 }
 
 func TestWorkExternalCloseReconcilesRejectedIntent(t *testing.T) {
+	t.Parallel()
 	for _, closed := range []bool{false, true} {
 		name, want := "live", "failed"
 		if closed {

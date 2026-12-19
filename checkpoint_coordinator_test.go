@@ -43,6 +43,7 @@ func coordinatorRequestFacts(t *testing.T, h *Collaboration, id string) checkpoi
 	return checkpointCoordinatorRequest{}
 }
 func TestCheckpointCoordinatorHeldValidatorRetainsOriginalRequest(t *testing.T) {
+	t.Parallel()
 	for _, generic := range []bool{false, true} {
 		t.Run(map[bool]string{false: "named", true: "generic"}[generic], func(t *testing.T) {
 			entered, release := make(chan struct{}), make(chan struct{})
@@ -112,6 +113,7 @@ func TestCheckpointCoordinatorHeldValidatorRetainsOriginalRequest(t *testing.T) 
 }
 
 func TestCheckpointCoordinatorRepairHistoryAndStaleRequests(t *testing.T) {
+	t.Parallel()
 	f := coordinatorJournalFixture(t, false, nil, &CheckpointJournalOptions{})
 	s := f.start(t, "repair", "a")
 	peerPropose(t, s, "root", "b")
@@ -238,6 +240,7 @@ func coordinatorRejectHistoryMutations(t *testing.T, h *Collaboration) {
 	}
 }
 func TestCheckpointCoordinatorTargetsRequireExplicitStage(t *testing.T) {
+	t.Parallel()
 	candidates := []CollaborationParticipant{{Participant: "same", AgentID: "agent"}}
 	assignments := []WorkAssignmentSnapshot{{AssignmentID: "one", WorkAssignment: WorkAssignment{Participant: "same"}, AgentID: "agent", Epoch: 2, PipelineStageID: "first"}, {AssignmentID: "two", WorkAssignment: WorkAssignment{Participant: "same"}, AgentID: "agent", Epoch: 5, PipelineStageID: "second"}}
 	for _, stage := range []string{"first", "second", "", "unknown"} {
@@ -248,6 +251,7 @@ func TestCheckpointCoordinatorTargetsRequireExplicitStage(t *testing.T) {
 }
 
 func TestCheckpointCoordinatorActualReviewGuidance(t *testing.T) {
+	t.Parallel()
 	input := make(chan AssignedWork, 2)
 	cap := 1
 	o := collaborationOptions{Journal: &CheckpointJournalOptions{}, CollaborationOptions: CollaborationOptions{AssignedWork: &AssignedWorkOptions{Work: input, StatusPolicy: rejectWorkPolicy}, Connection: &CollaborationConnectionOptions{Participants: [2]string{"a", "b"}, ReviewRevise: &ReviewReviseOptions{Author: "a", Reviewer: "b", MaxRevisions: &cap, Exhaustion: "await_policy"}}, Coordinator: &CoordinatorOptions{Decisions: make(chan CoordinatorDecision, 16)}}}
@@ -286,6 +290,7 @@ func TestCheckpointCoordinatorActualReviewGuidance(t *testing.T) {
 }
 
 func TestCheckpointCoordinatorActualRepeatedAliasTargets(t *testing.T) {
+	t.Parallel()
 	graph := pipelineLinearFixture(true)
 	graph.Edges = nil
 	first := graph.Stages[0]
@@ -346,6 +351,7 @@ func TestCheckpointCoordinatorActualRepeatedAliasTargets(t *testing.T) {
 	}
 }
 func TestCheckpointCoordinatorValidatorCapacityAndGoexit(t *testing.T) {
+	t.Parallel()
 	for _, bounded := range []bool{true, false} {
 		t.Run(map[bool]string{true: "capacity", false: "goexit"}[bounded], func(t *testing.T) {
 			entered := make(chan struct{}, 1)
@@ -389,6 +395,7 @@ func TestCheckpointCoordinatorValidatorCapacityAndGoexit(t *testing.T) {
 	}
 }
 func TestCheckpointCoordinatorProtectedUninvokedTerminal(t *testing.T) {
+	t.Parallel()
 	f := coordinatorJournalFixture(t, true, nil, &CheckpointJournalOptions{})
 	s := f.start(t, "poison", "a")
 	coordinatorFinishOnCleanup(t, s)
@@ -416,6 +423,7 @@ func TestCheckpointCoordinatorProtectedUninvokedTerminal(t *testing.T) {
 }
 
 func TestCheckpointCoordinatorAdmissionProtectsLifetimeBytes(t *testing.T) {
+	t.Parallel()
 	f := coordinatorJournalFixture(t, true, nil, &CheckpointJournalOptions{})
 	s := f.start(t, "bytes", "a")
 	coordinatorFinishOnCleanup(t, s)

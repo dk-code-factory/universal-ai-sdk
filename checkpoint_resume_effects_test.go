@@ -14,6 +14,7 @@ import (
 // Retain the actual pre-effect durable cut, let the old owner perform its
 // external mutation, then deliberately recover without its later evidence.
 func TestCheckpointResumeCallbackEvidenceLoss(t *testing.T) {
+	t.Parallel()
 	for _, generic := range []bool{false, true} {
 		for _, kind := range []string{"status", "factory", "validator", "grant", "ownership"} {
 			t.Run(fmt.Sprint(generic, "/", kind), func(t *testing.T) {
@@ -135,6 +136,7 @@ func TestCheckpointResumeCallbackEvidenceLoss(t *testing.T) {
 }
 
 func TestCheckpointResumeWrappedEffectEvidenceLoss(t *testing.T) {
+	t.Parallel()
 	for _, generic := range []bool{false, true} {
 		t.Run(fmt.Sprint(generic), func(t *testing.T) {
 			entered, release := make(chan struct{}), make(chan struct{})
@@ -194,6 +196,7 @@ func TestCheckpointResumeWrappedEffectEvidenceLoss(t *testing.T) {
 }
 
 func TestCheckpointResumeNarrowedEffectHistory(t *testing.T) {
+	t.Parallel()
 	f := checkpointEffectFixture(t, func(ctx context.Context) (string, error) {
 		for i := 0; i < 10; i++ {
 			if _, err := RunCollaborationEffect(ctx, fmt.Sprint("distinct-effect-", i), func(context.Context) (string, error) { return "completed", nil }); err != nil {
@@ -223,6 +226,7 @@ func TestCheckpointResumeNarrowedEffectHistory(t *testing.T) {
 }
 
 func TestCheckpointResumeLivenessEvidenceLoss(t *testing.T) {
+	t.Parallel()
 	for _, generic := range []bool{false, true} {
 		for _, handler := range []bool{false, true} {
 			t.Run(fmt.Sprint(generic, "/handler=", handler), func(t *testing.T) {

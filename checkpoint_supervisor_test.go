@@ -31,6 +31,7 @@ func supervisorReleased(t *testing.T, snapshot checkpointJournalSnapshot) {
 	}
 }
 func TestCheckpointSupervisorRepairAndOriginalNative(t *testing.T) {
+	t.Parallel()
 	f := supervisorJournalFixture(t, SupervisorOptions{}, nil)
 	source := f.start(t, "repair")
 	peerPropose(t, source, "proposal", "b")
@@ -110,6 +111,7 @@ func TestCheckpointSupervisorRepairAndOriginalNative(t *testing.T) {
 	journalFailIf(t, strings.Contains(string(raw), "private malformed"), "content-off leaked response")
 }
 func TestCheckpointSupervisorHeldStatusKeepsOriginalRole(t *testing.T) {
+	t.Parallel()
 	entered, release := make(chan struct{}, 1), make(chan struct{})
 	defer close(release)
 	f := supervisorJournalFixture(t, SupervisorOptions{AllowStatusSuggestions: true}, func(o *CollaborationOptions) {
@@ -161,6 +163,7 @@ func TestCheckpointSupervisorHeldStatusKeepsOriginalRole(t *testing.T) {
 }
 
 func TestCheckpointSupervisorHeldNativeCancellation(t *testing.T) {
+	t.Parallel()
 	entered, cancelled, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	var once sync.Once
 	defer once.Do(func() { close(release) })
@@ -227,6 +230,7 @@ func TestCheckpointSupervisorHeldNativeCancellation(t *testing.T) {
 }
 
 func TestCheckpointSupervisorHeldHostDecision(t *testing.T) {
+	t.Parallel()
 	entered, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
 	defer once.Do(func() { close(release) })
@@ -271,6 +275,7 @@ func TestCheckpointSupervisorHeldHostDecision(t *testing.T) {
 }
 
 func TestCheckpointSupervisorAdmissionBounds(t *testing.T) {
+	t.Parallel()
 	t.Run("history", func(t *testing.T) { testCheckpointSupervisorAdmissionRejected(t, SupervisorOptions{MaxRepairs: 42}, 0) })
 	t.Run("escaped-terminal", func(t *testing.T) { testCheckpointSupervisorAdmissionRejected(t, SupervisorOptions{}, 2704) })
 }
@@ -327,6 +332,7 @@ func TestCheckpointSupervisorEveryDecision(t *testing.T) {
 }
 
 func TestCheckpointSupervisorProtectedTerminalAfterExhaustion(t *testing.T) {
+	t.Parallel()
 	f := supervisorJournalFixture(t, SupervisorOptions{}, nil)
 	source := f.start(t, "exhausted")
 	peerPropose(t, source, "proposal", "b")
@@ -357,6 +363,7 @@ func TestCheckpointSupervisorProtectedTerminalAfterExhaustion(t *testing.T) {
 }
 
 func TestCheckpointSupervisorStrictDecisionHistory(t *testing.T) {
+	t.Parallel()
 	f := supervisorJournalFixture(t, SupervisorOptions{}, func(o *CollaborationOptions) {
 		o.Coordinator.ValidateGrants = func(context.Context, CoordinatorRequest, CoordinatorDecision) error { return ErrCoordinatorGrant }
 	})
@@ -406,6 +413,7 @@ func TestCheckpointSupervisorStrictDecisionHistory(t *testing.T) {
 	supervisorReleased(t, snapshot)
 }
 func TestCheckpointSupervisorStatusReceiptWorkAndParticipant(t *testing.T) {
+	t.Parallel()
 	f := supervisorJournalFixture(t, SupervisorOptions{AllowStatusSuggestions: true}, func(o *CollaborationOptions) {
 		o.Work = nil
 		o.AssignedWork = &AssignedWorkOptions{StatusPolicy: func(_ context.Context, _ WorkReport, s AssignedWorkSnapshot) (WorkStatusDecision, error) {
@@ -459,6 +467,7 @@ func TestCheckpointSupervisorStatusReceiptWorkAndParticipant(t *testing.T) {
 	}
 }
 func TestCheckpointSupervisorProtectedTerminalAfterFailure(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"allowance", "long-id", "nul-id", "repair-prompt"} {
 		t.Run(mode, func(t *testing.T) {
 			f := supervisorJournalFixture(t, SupervisorOptions{}, nil)

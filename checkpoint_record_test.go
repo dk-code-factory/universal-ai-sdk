@@ -10,6 +10,7 @@ import (
 var checkpointRecordTestKinds = strings.Fields("participant work assignment proposal decision delivery metadata group grant report status physical fence effect dependency timer limit money policy profile lifecycle genesis allowance replacement")
 
 func TestCheckpointRecordClosedVariantsAndReferences(t *testing.T) {
+	t.Parallel()
 	typ := reflect.TypeOf(checkpointStateRecord{})
 	fields := map[string]int{}
 	for i := 0; i < typ.NumField(); i++ {
@@ -114,6 +115,7 @@ func checkpointRecordTestFill(t *testing.T, v reflect.Value, changed bool) {
 }
 
 func TestCheckpointRecordCopiesDetachEveryVariant(t *testing.T) {
+	t.Parallel()
 	for _, kind := range checkpointRecordTestKinds {
 		t.Run(kind, func(t *testing.T) {
 			r := checkpointStateRecord{Kind: kind, ID: "original-id", Version: 7}
@@ -143,6 +145,7 @@ func TestCheckpointRecordCopiesDetachEveryVariant(t *testing.T) {
 }
 
 func TestCheckpointRecordDocumentCopiesAndBounds(t *testing.T) {
+	t.Parallel()
 	var d, frozen checkpointStateDocument
 	checkpointRecordTestFill(t, reflect.ValueOf(&d).Elem(), false)
 	checkpointRecordTestFill(t, reflect.ValueOf(&frozen).Elem(), false)
@@ -187,6 +190,7 @@ func TestCheckpointRecordDocumentCopiesAndBounds(t *testing.T) {
 }
 
 func TestCheckpointRecordJournalOptionsAreFiniteAndCopied(t *testing.T) {
+	t.Parallel()
 	o, err := (checkpointJournalOptions{}).normalized()
 	if err != nil || o.MaxEntries != 16384 || o.MaxBytes != 32<<20 || o.MaxHistory != 65536 || o.MaxPhysical != 16384 || o.MaxReservations != 8192 || o.MaxRecordBytes != 64<<10 || o.MaxRecordHistory != 128 || o.MaxValidationBytes != 64<<30 {
 		t.Fatal("finite defaults changed", o, err)
@@ -219,6 +223,7 @@ func TestCheckpointRecordJournalOptionsAreFiniteAndCopied(t *testing.T) {
 }
 
 func TestCheckpointRecordCopyExactBudgetAndCausalWireFields(t *testing.T) {
+	t.Parallel()
 	r := checkpointStateRecord{Kind: "group", ID: "id", Version: 17, Group: &checkpointGroupRecord{Name: "g", Participants: []string{"p"}}}
 	bytes := uint64(reflect.TypeOf(r).Size()+reflect.TypeOf(*r.Group).Size()+reflect.TypeOf("").Size()) + uint64(len(r.Kind)+len(r.ID)+len(r.Group.Name)+len(r.Group.Participants[0]))
 	if _, err := checkpointCopyData(r, bytes); err != nil {

@@ -57,6 +57,7 @@ func deliveryDecision(t *testing.T, f *assignedFixture, sessions map[string]coll
 	return d
 }
 func TestCheckpointDeliveryOriginalInboxAndFallback(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"inbox", "fallback", "redirect", "reject"} {
 		t.Run(mode, func(t *testing.T) {
 			f, sessions := deliveryFixture(t)
@@ -183,6 +184,7 @@ func TestCheckpointDeliveryOriginalInboxAndFallback(t *testing.T) {
 	}
 }
 func TestCheckpointDeliveryApprovalReservationIsAtomic(t *testing.T) {
+	t.Parallel()
 	f, sessions := deliveryFixture(t)
 	d := deliveryDecision(t, f, sessions, "approve")
 	h := f.h
@@ -250,6 +252,7 @@ func deliveryAssertRepair(t *testing.T, h *Collaboration, requestID, phase strin
 	}
 }
 func TestCheckpointDeliveryHeldFixtureCleanupBeforeReceive(t *testing.T) {
+	t.Parallel()
 	var f *assignedFixture
 	t.Run("unreceived", func(t *testing.T) {
 		var sessions map[string]collaborationToolSession
@@ -270,6 +273,7 @@ func TestCheckpointDeliveryHeldFixtureCleanupBeforeReceive(t *testing.T) {
 }
 
 func TestCheckpointDeliveryStopHoldsOriginalPhysicalOwner(t *testing.T) {
+	t.Parallel()
 	f, sessions := deliveryFixture(t, true)
 	d := deliveryDecision(t, f, sessions, "approve")
 	f.h.mu.Lock()
@@ -317,6 +321,7 @@ func TestCheckpointDeliveryStopHoldsOriginalPhysicalOwner(t *testing.T) {
 }
 
 func TestCheckpointDeliveryProtectedTerminalCapacity(t *testing.T) {
+	t.Parallel()
 	f, sessions := deliveryFixture(t)
 	d := deliveryDecision(t, f, sessions, "approve")
 	finishPeerSession(sessions["a"])

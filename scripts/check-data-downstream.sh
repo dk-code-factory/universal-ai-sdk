@@ -6,7 +6,7 @@ task_tmp=$(mktemp -d)
 trap 'rm -rf "$task_tmp"' EXIT INT TERM
 cd "$task_tmp"
 go mod init example.invalid/data-consumer >/dev/null
-go mod edit -go=1.22 -replace "github.com/dkropachev/universal-ai-sdk=$repo" -require github.com/dkropachev/universal-ai-sdk@v0.0.0
+go mod edit -replace "github.com/dkropachev/universal-ai-sdk=$repo" -require github.com/dkropachev/universal-ai-sdk@v0.0.0
 cat > main.go <<'GO'
 package main
 import (

@@ -13,6 +13,7 @@ import (
 )
 
 func TestCheckpointResumeMetadataOmissions(t *testing.T) {
+	t.Parallel()
 	for _, generic := range []bool{false, true} {
 		for _, keys := range [][]string{nil, {"allowed"}} {
 			t.Run(map[bool]string{false: "tools", true: "bridge"}[generic]+"/"+string(rune('0'+len(keys))), func(t *testing.T) {
@@ -79,6 +80,7 @@ func TestCheckpointResumeMetadataOmissions(t *testing.T) {
 }
 
 func TestCheckpointResumePublicReplacementConfiguration(t *testing.T) {
+	t.Parallel()
 	var calls atomic.Int32
 	replacements := ReplacementOptions{Factory: func(context.Context, ReplacementPreparation) (*Agent, error) {
 		calls.Add(1)
@@ -113,6 +115,7 @@ func TestCheckpointResumePublicReplacementConfiguration(t *testing.T) {
 }
 
 func TestCheckpointResumeActualMultiAssigneeReportsTimersAndCounts(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []struct {
 		name             string
 		generic, replace bool
@@ -242,6 +245,7 @@ func TestCheckpointResumeActualMultiAssigneeReportsTimersAndCounts(t *testing.T)
 }
 
 func TestCheckpointResumeCoordinatorHistory(t *testing.T) {
+	t.Parallel()
 	for _, generic := range []bool{false, true} {
 		for _, state := range []string{"pending", "accept", "revise"} {
 			t.Run(fmt.Sprint(generic, "/", state), func(t *testing.T) {
@@ -306,6 +310,7 @@ func TestCheckpointResumeCoordinatorHistory(t *testing.T) {
 }
 
 func TestCheckpointResumePeerDeliveryAndLostEvidence(t *testing.T) {
+	t.Parallel()
 	for _, generic := range []bool{false, true} {
 		for _, mode := range []string{"waiting", "delivered", "dispatching", "lost_evidence"} {
 			t.Run(fmt.Sprint(generic, "/", mode), func(t *testing.T) {
@@ -380,6 +385,7 @@ func TestCheckpointResumePeerDeliveryAndLostEvidence(t *testing.T) {
 }
 
 func TestCheckpointResumeNarrowedWorkLimits(t *testing.T) {
+	t.Parallel()
 	for _, generic := range []bool{false, true} {
 		for _, expired := range []bool{false, true} {
 			t.Run(fmt.Sprint(generic, "/expired=", expired), func(t *testing.T) {
@@ -494,6 +500,7 @@ func TestCheckpointResumeNarrowedWorkLimits(t *testing.T) {
 }
 
 func TestCheckpointResumeNarrowedTerminalWorkKeepsOutcome(t *testing.T) {
+	t.Parallel()
 	for _, generic := range []bool{false, true} {
 		t.Run(fmt.Sprint(generic), func(t *testing.T) {
 			clock := manualClockForTest(t, manualClockTestTime)
@@ -526,6 +533,7 @@ func TestCheckpointResumeNarrowedTerminalWorkKeepsOutcome(t *testing.T) {
 }
 
 func TestCheckpointResumeNarrowedLegacyDeadlineDoesNotRepeat(t *testing.T) {
+	t.Parallel()
 	for _, generic := range []bool{false, true} {
 		t.Run(fmt.Sprint(generic), func(t *testing.T) {
 			entered, finish, backend := ownerBlockedBackend(nil)
@@ -573,6 +581,7 @@ func TestCheckpointResumeNarrowedLegacyDeadlineDoesNotRepeat(t *testing.T) {
 }
 
 func TestCheckpointResumePendingPurePeerHistory(t *testing.T) {
+	t.Parallel()
 	for _, generic := range []bool{false, true} {
 		for _, mode := range []string{"pending", "rejected", "lost_evidence"} {
 			t.Run(fmt.Sprint(generic, "/", mode), func(t *testing.T) {
@@ -666,6 +675,7 @@ func TestCheckpointResumePendingPurePeerHistory(t *testing.T) {
 }
 
 func TestCheckpointPeerProposalReservesTerminalBeforeOutput(t *testing.T) {
+	t.Parallel()
 	for _, generic := range []bool{false, true} {
 		t.Run(fmt.Sprint(generic), func(t *testing.T) {
 			input := make(chan AssignedWork, 1)
@@ -690,6 +700,7 @@ func TestCheckpointPeerProposalReservesTerminalBeforeOutput(t *testing.T) {
 }
 
 func TestCheckpointResumeHistoricalControlAndTerminalError(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"legacy", "assigned", "cancelled"} {
 		t.Run(mode, func(t *testing.T) {
 			var old *Collaboration

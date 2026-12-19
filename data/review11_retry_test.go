@@ -11,6 +11,7 @@ import (
 )
 
 func TestRetainedOutcomeRetrySurvivesCompatibleDefinitionRevision(t *testing.T) {
+	t.Parallel()
 	for _, want := range []ProposalStatus{Published, Rejected, ChangesRequested, Conflicted, Failed, Cancelled, Interrupted} {
 		t.Run(string(want), func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

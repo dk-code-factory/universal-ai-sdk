@@ -72,7 +72,8 @@ func checkpointCopyValue(out, v reflect.Value, remaining *uint64, depth int) boo
 		}
 	case reflect.Struct:
 		for i := 0; i < v.NumField(); i++ {
-			if v.Type().Field(i).PkgPath != "" || !checkpointCopyValue(out.Field(i), v.Field(i), remaining, depth+1) {
+			field := out.Field(i)
+			if !field.CanSet() || !checkpointCopyValue(field, v.Field(i), remaining, depth+1) {
 				return false
 			}
 		}

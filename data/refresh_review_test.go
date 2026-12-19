@@ -11,6 +11,7 @@ import (
 )
 
 func TestPartialCaptureRetainsLatestExcludedManifest(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	var values [2]atomic.Value
@@ -165,6 +166,7 @@ func TestPartialCaptureRetainsLatestExcludedManifest(t *testing.T) {
 }
 
 func TestCachedBuildJoinRespectsPipelineBudget(t *testing.T) {
+	t.Parallel()
 	const budget = 32 << 10
 	var calls atomic.Int32
 	catalog, instance := fixture(t, func(spec *PipelineSpec[string, testValue]) {

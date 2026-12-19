@@ -36,6 +36,7 @@ func retentionReviewInput(source Source) Input[string, testValue] {
 }
 
 func TestRetentionReviewCurrentHeadsDoNotConsumeHistory(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []StorageMode{Durable, Cache} {
 		t.Run(string(mode), func(t *testing.T) {
 			catalog, instance := fixture(t, func(spec *PipelineSpec[string, testValue]) {
@@ -81,6 +82,7 @@ func TestRetentionReviewCurrentHeadsDoNotConsumeHistory(t *testing.T) {
 }
 
 func TestRetentionReviewDurableRecordPreservesCapturedEvidence(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []EvidenceMode{CapturedEvidence, ReferenceMetadata} {
 		for _, form := range []string{"id", "digest", "git"} {
 			t.Run(string(mode)+"/"+form, func(t *testing.T) {
@@ -179,6 +181,7 @@ func TestRetentionReviewDurableRecordPreservesCapturedEvidence(t *testing.T) {
 }
 
 func TestRetentionReviewCarriedRecordRetainsDecisionAndApproval(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	catalog, instance := fixture(t, func(spec *PipelineSpec[string, testValue]) {
@@ -236,6 +239,7 @@ func TestRetentionReviewCarriedRecordRetainsDecisionAndApproval(t *testing.T) {
 }
 
 func TestRetentionReviewRankingAndProtectionRecheck(t *testing.T) {
+	t.Parallel()
 	for _, pinCandidate := range []bool{false, true} {
 		t.Run(fmt.Sprint("pin=", pinCandidate), func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -329,6 +333,7 @@ func retentionReviewDisk(t *testing.T, directory string) (*Store, *Catalog, *Ins
 }
 
 func TestRetentionReviewExpiredCrashedOwnerPin(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS != "linux" {
 		t.Skip("local file store requires Linux")
 	}
@@ -397,6 +402,7 @@ func TestRetentionReviewExpiredCrashedOwnerPin(t *testing.T) {
 }
 
 func TestRetentionReviewHostEvidencePinsExactUpstreamSnapshot(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store, err := NewMemoryStore(StoreOptions{})
 	if err != nil {

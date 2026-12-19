@@ -94,6 +94,7 @@ func authoritySnapshot(t *testing.T, r *CheckpointReservation, options collabora
 }
 
 func TestCheckpointAuthorityCurrentImplementationsAndTerminalInterpretation(t *testing.T) {
+	t.Parallel()
 	d := reservationDocument(t, 1, false)
 	policy := CheckpointPolicyRequirement{Kind: "status_policy", HostID: "host-status", Version: "v1"}
 	configuration := checkpointOwnerConfiguration{Version: 1, Requirements: []checkpointSemanticRequirement{{Kind: policy.Kind, Identity: "known", HostID: policy.HostID, Version: policy.Version, NeedsRebind: true}}}
@@ -150,6 +151,7 @@ func TestCheckpointAuthorityCurrentImplementationsAndTerminalInterpretation(t *t
 }
 
 func TestCheckpointAuthorityConsumerRolesAndStaleCandidate(t *testing.T) {
+	t.Parallel()
 	for _, supervisor := range []bool{false, true} {
 		t.Run(map[bool]string{false: "code", true: "supervisor"}[supervisor], func(t *testing.T) {
 			f := newReservationFixture(t, false, supervisor)
@@ -197,6 +199,7 @@ func TestCheckpointAuthorityConsumerRolesAndStaleCandidate(t *testing.T) {
 }
 
 func TestCheckpointAuthorityActualGrantsVisibilityAndContentOff(t *testing.T) {
+	t.Parallel()
 	for _, included := range []bool{false, true} {
 		t.Run(map[bool]string{false: "off", true: "included"}[included], func(t *testing.T) {
 			identity := CheckpointPolicyRequirement{Kind: "grant_validator", HostID: "host-grants", Version: "v1"}
@@ -275,6 +278,7 @@ func TestCheckpointAuthorityActualGrantsVisibilityAndContentOff(t *testing.T) {
 }
 
 func TestCheckpointAuthorityActualExactDeliveryRecipients(t *testing.T) {
+	t.Parallel()
 	for _, claimed := range []bool{false, true} {
 		t.Run(map[bool]string{false: "unclaimed", true: "dispatching"}[claimed], func(t *testing.T) {
 			input := make(chan AssignedWork, 1)
@@ -329,6 +333,7 @@ func TestCheckpointAuthorityActualExactDeliveryRecipients(t *testing.T) {
 }
 
 func TestCheckpointAuthorityActualBuiltinsAndOmittedSchema(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"room", "connection", "review", "pipeline"} {
 		t.Run(kind, func(t *testing.T) {
 			o := collaborationOptions{CollaborationOptions: recipeOptions(), Journal: &CheckpointJournalOptions{}}
@@ -374,6 +379,7 @@ func TestCheckpointAuthorityActualBuiltinsAndOmittedSchema(t *testing.T) {
 }
 
 func TestCheckpointAuthorityPendingCoordinatorAndSupervisorStayData(t *testing.T) {
+	t.Parallel()
 	t.Run("coordinator", func(t *testing.T) {
 		f := newParticipantJournalFixture(t, false, ParticipantOptions{}, nil, nil, &CheckpointJournalOptions{})
 		s := f.start(t, "pending", "a")
@@ -414,6 +420,7 @@ func TestCheckpointAuthorityPendingCoordinatorAndSupervisorStayData(t *testing.T
 }
 
 func TestCheckpointAuthorityOmittedRetryEvidenceAndBounds(t *testing.T) {
+	t.Parallel()
 	d := historyFixture(t, true)
 	d.Features = checkpointRoleFeatures()
 	for i := range d.Journal.Records {
@@ -456,6 +463,7 @@ func TestCheckpointAuthorityOmittedRetryEvidenceAndBounds(t *testing.T) {
 }
 
 func TestCheckpointAuthorityPendingFactoryWithUnknownSemanticsFailsBeforeCommit(t *testing.T) {
+	t.Parallel()
 	identities := []CheckpointPolicyRequirement{{Kind: "ownership_validator", HostID: "ownership", Version: "v1"}, {Kind: "status_policy", HostID: "status", Version: "v1"}}
 	input := make(chan AssignedWork, 8)
 	options := collaborationOptions{Journal: &CheckpointJournalOptions{MaxValidationBytes: 4 << 30, PolicyRequirements: identities}, CollaborationOptions: CollaborationOptions{AssignedWork: &AssignedWorkOptions{Work: input, StatusPolicy: rejectWorkPolicy}, Peers: &PeerOptions{}, Coordinator: &CoordinatorOptions{}, Participants: &ParticipantOptions{}}}

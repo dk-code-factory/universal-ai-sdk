@@ -17,6 +17,7 @@ import (
 )
 
 func TestWatchFailureRecapturesContent(t *testing.T) {
+	t.Parallel()
 	for _, failure := range []error{fsnotify.ErrEventOverflow, errors.New("watch failed")} {
 		t.Run(failure.Error(), func(t *testing.T) {
 			file := filepath.Join(t.TempDir(), "rules")
@@ -51,6 +52,7 @@ func TestWatchFailureRecapturesContent(t *testing.T) {
 }
 
 func TestHTTPAbsentCapture(t *testing.T) {
+	t.Parallel()
 	for _, status := range []int{http.StatusNotFound, http.StatusGone} {
 		t.Run(fmt.Sprint(status), func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) }))
@@ -64,6 +66,7 @@ func TestHTTPAbsentCapture(t *testing.T) {
 }
 
 func TestResolverConfiguredConflictAuthority(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []ResolutionKind{KeepExisting, UseProposed} {
 		t.Run(string(kind), func(t *testing.T) {
 			_, instance := fixture(t, func(spec *PipelineSpec[string, testValue]) {
@@ -96,6 +99,7 @@ func TestResolverConfiguredConflictAuthority(t *testing.T) {
 }
 
 func TestApprovalExpiryAndNewConflicts(t *testing.T) {
+	t.Parallel()
 	_, instance := fixture(t, func(spec *PipelineSpec[string, testValue]) {
 		spec.Guard = GuardFunc[string, testValue](func(_ context.Context, r ReviewRequest[string, testValue]) (ReviewDecision, error) {
 			conflicts := []Conflict{{ID: "original", ChangeIndex: 0}}
@@ -139,6 +143,7 @@ func TestApprovalExpiryAndNewConflicts(t *testing.T) {
 }
 
 func TestSelectedToolsPublishToTheirDataset(t *testing.T) {
+	t.Parallel()
 	c, instance := fixture(t, nil)
 	first := publish(t, instance, "a", put("branch", "a", 0))
 	second := publish(t, instance, "b", put("branch", "b", 1))
@@ -185,6 +190,7 @@ func TestSelectedToolsPublishToTheirDataset(t *testing.T) {
 }
 
 func TestDeniedTriggerDoesNotSupersedeAdmittedBuild(t *testing.T) {
+	t.Parallel()
 	entered, release := make(chan struct{}), make(chan struct{})
 	_, instance := fixture(t, func(spec *PipelineSpec[string, testValue]) {
 		spec.Inputs = []Input[string, testValue]{{ID: "input", Revision: "1", Sources: func(context.Context, string, SourceSelection) ([]SourceBinding, error) { return nil, nil }, Triggers: TriggerPolicy[string]{Condition: func(context.Context, TriggerContext[string]) (bool, error) { return false, nil }}, Ingest: IngestorFunc[string, testValue](func(ctx context.Context, _ IngestRequest[string, testValue]) (Proposal[testValue], error) {
@@ -213,6 +219,7 @@ func TestDeniedTriggerDoesNotSupersedeAdmittedBuild(t *testing.T) {
 }
 
 func TestManagedWorkerRejectsNonJSONSchemaWithoutPanic(t *testing.T) {
+	t.Parallel()
 	cyclic := map[string]any{}
 	cyclic["cycle"] = cyclic
 	for name, schema := range map[string]map[string]any{"generated": nil, "compatible": nil, "unsupported": {"bad": func() {}}, "cyclic": cyclic} {

@@ -48,6 +48,7 @@ func closeAdmissionCatalog(t *testing.T, ctx context.Context, c *Catalog) {
 	}
 }
 func TestProposalAdmissionAfterBlockedCodecAndClose(t *testing.T) {
+	t.Parallel()
 	for _, revision := range []bool{false, true} {
 		name := "submit"
 		if revision {
@@ -135,6 +136,7 @@ func TestProposalAdmissionAfterBlockedCodecAndClose(t *testing.T) {
 	}
 }
 func TestRefreshAdmissionAfterBlockedCaptureAndClose(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	entered, release := make(chan struct{}), make(chan struct{})

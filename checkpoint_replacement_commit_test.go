@@ -22,6 +22,7 @@ func checkpointCommittedReplacement(t *testing.T, h *Collaboration) (*checkpoint
 }
 
 func TestCheckpointReplacementCommitOriginalPhysicalOwners(t *testing.T) {
+	t.Parallel()
 	for _, effect := range []bool{false, true} {
 		t.Run(fmt.Sprint(effect), func(t *testing.T) {
 			entered, release := make(chan struct{}), make(chan struct{})
@@ -151,6 +152,7 @@ func TestCheckpointReplacementCommitOriginalPhysicalOwners(t *testing.T) {
 }
 
 func TestCheckpointReplacementCommitMembershipCASAndExternalDrain(t *testing.T) {
+	t.Parallel()
 	for _, action := range []string{"membership", "assignment", "external_close"} {
 		t.Run(action, func(t *testing.T) {
 			f := checkpointEffectFixture(t, func(context.Context) (string, error) { return "", nil }, CheckpointJournalOptions{})
@@ -216,6 +218,7 @@ func TestCheckpointReplacementCommitMembershipCASAndExternalDrain(t *testing.T) 
 }
 
 func TestCheckpointReplacementCommitBoundedRollback(t *testing.T) {
+	t.Parallel()
 	for _, bound := range []string{"entries", "bytes", "history", "reservations", "validation"} {
 		t.Run(bound, func(t *testing.T) {
 			f := checkpointReplacementFixture(t, false)
@@ -298,6 +301,7 @@ func TestCheckpointReplacementCommitBoundedRollback(t *testing.T) {
 }
 
 func TestCheckpointReplacementCommitAllLiveAtomicRows(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"assigned", "legacy", "mixed", "pipeline"} {
 		t.Run(mode, func(t *testing.T) {
 			legacy := make(chan Work, 4)
@@ -421,6 +425,7 @@ func TestCheckpointReplacementCommitAllLiveAtomicRows(t *testing.T) {
 }
 
 func TestCheckpointReplacementCommitSynchronousRetirement(t *testing.T) {
+	t.Parallel()
 	f := checkpointEffectFixture(t, func(context.Context) (string, error) { return "", nil }, CheckpointJournalOptions{})
 	candidate := replacementCandidate(t, f, "a", true)
 	journalError(t, f.h.EnableReplacements(ReplacementOptions{Factory: func(context.Context, ReplacementPreparation) (*Agent, error) { return candidate, nil }, Validate: func(context.Context, ReplacementCandidate) error { return nil }}), nil)

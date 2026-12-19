@@ -60,6 +60,7 @@ func checkpointFSReject(t *testing.T, path string, want error) {
 	}
 }
 func TestCheckpointFSLocksAndIndependentTargets(t *testing.T) {
+	t.Parallel()
 	f, path := checkpointFSForTest(t)
 	checkpointFSReject(t, path, errCheckpointBusy)
 	other, err := openCheckpointFileOperations(path + "-é")
@@ -84,6 +85,7 @@ func TestCheckpointFSLocksAndIndependentTargets(t *testing.T) {
 	}
 }
 func TestCheckpointFSReservedTargetsPreserveLifetimeLock(t *testing.T) {
+	t.Parallel()
 	f, path := checkpointFSForTest(t)
 	temp := checkpointFSTemp(t, f)
 	dir := filepath.Dir(path)
@@ -104,6 +106,7 @@ func TestCheckpointFSReservedTargetsPreserveLifetimeLock(t *testing.T) {
 	checkpointFSReject(t, path, errCheckpointBusy)
 }
 func TestCheckpointFSUnsafePathsPreserveCallerFiles(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"symlink", "hardlink", "permissions", "directory", "fifo", "ancestor", "lock", "lock_fifo", "writable_directory"} {
 		t.Run(kind, func(t *testing.T) {
 			dir := t.TempDir()
@@ -161,6 +164,7 @@ func TestCheckpointFSUnsafePathsPreserveCallerFiles(t *testing.T) {
 	}
 }
 func TestCheckpointFSOwnedTemporaryLifecycle(t *testing.T) {
+	t.Parallel()
 	f, path := checkpointFSForTest(t)
 	temp := checkpointFSTemp(t, f)
 	info, err := temp.(*checkpointLinuxTemp).Stat()
@@ -242,6 +246,7 @@ func TestCheckpointFSOwnedTemporaryLifecycle(t *testing.T) {
 	}
 }
 func TestCheckpointFSForeignTemporaryAndUnsafePublication(t *testing.T) {
+	t.Parallel()
 	f, path := checkpointFSForTest(t)
 	other, err := openCheckpointFileOperations(path + "-other")
 	if err != nil {
@@ -278,6 +283,7 @@ func TestCheckpointFSForeignTemporaryAndUnsafePublication(t *testing.T) {
 	}
 }
 func TestCheckpointFSTemporaryProvenance(t *testing.T) {
+	t.Parallel()
 	for _, replacement := range []string{"regular", "symlink", "missing"} {
 		t.Run(replacement, func(t *testing.T) {
 			f, path := checkpointFSForTest(t)
@@ -326,6 +332,7 @@ func TestCheckpointFSTemporaryProvenance(t *testing.T) {
 	}
 }
 func TestCheckpointFSIdentityChanges(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"directory", "directory_permissions", "lock", "target"} {
 		t.Run(kind, func(t *testing.T) {
 			f, path := checkpointFSForTest(t)
@@ -367,6 +374,7 @@ func TestCheckpointFSIdentityChanges(t *testing.T) {
 	}
 }
 func TestCheckpointFSUnsupportedFilesystem(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []uint64{0, 0x6969, 0x01021994, 0x65735546} {
 		if checkpointLocalFilesystem(kind) {
 			t.Fatal("unreviewed filesystem accepted", kind)
@@ -396,6 +404,7 @@ func TestCheckpointFSUnsupportedFilesystem(t *testing.T) {
 	}
 }
 func TestCheckpointFSFilesystemMagicWidth(t *testing.T) {
+	t.Parallel()
 	var signed syscall.Statfs_t
 	signed.Type = -1859950530 // Btrfs 0x9123683e represented as signed int32
 	if !checkpointLocalFilesystem(uint64(signed.Type)) || !checkpointLocalFilesystem(0x9123683e) {
@@ -404,6 +413,7 @@ func TestCheckpointFSFilesystemMagicWidth(t *testing.T) {
 }
 
 func TestCheckpointFSConsumesWriterLockAndClosesDescriptors(t *testing.T) {
+	t.Parallel()
 	for _, action := range []string{"retained", "published", "removed"} {
 		t.Run(action, func(t *testing.T) {
 			f, _ := checkpointFSForTest(t)

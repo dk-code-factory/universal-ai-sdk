@@ -31,6 +31,7 @@ func (s review4Source) Capture(ctx context.Context, _ CaptureRequest) (SourceRev
 }
 
 func TestSelectedMultiInputTriggers(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"access", "poll", "interval", "watch", "poll-recovery"} {
 		t.Run(kind, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -135,6 +136,7 @@ func TestSelectedMultiInputTriggers(t *testing.T) {
 }
 
 func TestClosedCatalogApprovalDoesNotAdmitWork(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	catalog, instance := fixture(t, func(spec *PipelineSpec[string, testValue]) {

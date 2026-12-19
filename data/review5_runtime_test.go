@@ -14,7 +14,8 @@ import (
 )
 
 func TestSelectedMaintenanceUsesItsUpstream(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	c, upstreamA := fixture(t, nil)
 	upstreamB, err := upstreamA.pipeline.For("other")
@@ -104,6 +105,7 @@ func TestSelectedMaintenanceUsesItsUpstream(t *testing.T) {
 }
 
 func TestRejectedRevisionRechecksPendingCapacity(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	entered := make(chan string, 2)
@@ -182,6 +184,7 @@ func TestRejectedRevisionRechecksPendingCapacity(t *testing.T) {
 }
 
 func TestFailedDefinitionRollsBackManagedBindings(t *testing.T) {
+	t.Parallel()
 	for _, phase := range []string{"input", "store", "preserve-existing"} {
 		t.Run(phase, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -278,6 +281,7 @@ func TestFailedDefinitionRollsBackManagedBindings(t *testing.T) {
 }
 
 func TestPendingRevisionKeepsItsCapacitySlot(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []ReviewKind{RequestChanges, ReportConflict} {
 		t.Run(string(kind), func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

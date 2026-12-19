@@ -2,10 +2,30 @@ package agents
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
 )
+
+func TestCheckpointJSONStringDecoding(t *testing.T) {
+	t.Parallel()
+	limits, err := (checkpointReadLimits{}).normalized()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, value := range []string{"", "work-001", "café", "日本語", "🌎", "a\nb", "a\"b", `a\b`, "\x00"} {
+		raw, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		scanner := checkpointJSONScanner{b: raw, limits: limits}
+		got, err := scanner.stringValue()
+		if err != nil || got != value || scanner.at != len(raw) {
+			t.Fatalf("string %q decoded as %q at %d: %v", value, got, scanner.at, err)
+		}
+	}
+}
 
 func TestCheckpointJSONLexicalBounds(t *testing.T) {
 	t.Parallel()

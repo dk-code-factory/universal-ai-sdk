@@ -37,6 +37,7 @@ func scalarContentValid(t *testing.T, c checkpointContentConfiguration, v checkp
 }
 
 func TestCheckpointScalarContentOffDoesNotInspectOrRetainPayloads(t *testing.T) {
+	t.Parallel()
 	c := scalarConfiguration(t, checkpointContentConfiguration{})
 	for _, category := range []string{"work_messages", "reports", "handoff"} {
 		secret := category + "_PROMPT_TOOL_ARTIFACT_URI_PREVIEW_SECRET"
@@ -78,6 +79,7 @@ func TestCheckpointScalarContentOffDoesNotInspectOrRetainPayloads(t *testing.T) 
 }
 
 func TestCheckpointScalarOptInApprovalAndIndependentCopies(t *testing.T) {
+	t.Parallel()
 	input := checkpointContentConfiguration{Policy: checkpointContentPolicy{Categories: []string{"metadata", "reports"}, MetadataKeys: []string{"allowed"}}}
 	c := scalarConfiguration(t, input)
 	input.Policy.Categories[1], input.Policy.MetadataKeys[0] = "work_messages", "hidden"
@@ -120,6 +122,7 @@ func TestCheckpointScalarOptInApprovalAndIndependentCopies(t *testing.T) {
 }
 
 func TestCheckpointScalarMetadataUsesExactAllowlist(t *testing.T) {
+	t.Parallel()
 	c := scalarConfiguration(t, checkpointContentConfiguration{Policy: checkpointContentPolicy{Categories: []string{"metadata"}, MetadataKeys: []string{"allowed"}}})
 	values := map[string]string{"allowed": "kept", "allowed.extra": "secret", "Allowed": "secret", `\u0061llowed`: "secret", "hidden": string([]byte{0xff})}
 	v, err := checkpointProjectMetadata(c, values, true)
@@ -153,6 +156,7 @@ func TestCheckpointScalarMetadataUsesExactAllowlist(t *testing.T) {
 }
 
 func TestCheckpointScalarOptedContentBounds(t *testing.T) {
+	t.Parallel()
 	c := scalarConfiguration(t, checkpointContentConfiguration{Policy: checkpointContentPolicy{Categories: []string{"reports"}}, Reports: checkpointContentBounds{MaxBytes: 8, MaxFields: 8, MaxDepth: 2}})
 	for _, tc := range []struct {
 		text, raw string
@@ -189,6 +193,7 @@ func TestCheckpointScalarOptedContentBounds(t *testing.T) {
 }
 
 func TestCheckpointScalarRejectsInvalidConfigurationAndForgedValues(t *testing.T) {
+	t.Parallel()
 	for _, c := range []checkpointContentConfiguration{
 		{Policy: checkpointContentPolicy{Categories: []string{"private"}}},
 		{Policy: checkpointContentPolicy{Categories: []string{"reports", "reports"}}},
@@ -234,6 +239,7 @@ func (scalarHostileError) Is(error) bool { panic("Is inspected") }
 func (scalarHostileError) Unwrap() error { panic("Unwrap inspected") }
 
 func TestCheckpointScalarErrorsAreSafeKnownOrUnknownEvidence(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []ErrorKind{ErrNativeFailure, ErrAuthenticationRequired, ErrUnsupportedFeature, ErrUnavailable, ErrModelUnavailable, ErrProtocolFailure, ErrConversationLost, ErrBackpressure, ErrOwnershipConflict, ErrInterrupted, ErrBudgetExhausted, ErrBudgetUnknownCost} {
 		if out := checkpointClassifyError(kind); !out.valid() || out.Category != string(kind) {
 			t.Fatal(out)
@@ -271,6 +277,7 @@ func TestCheckpointScalarErrorsAreSafeKnownOrUnknownEvidence(t *testing.T) {
 }
 
 func TestCheckpointScalarTimestampsDiscardZoneAndRejectInvalidValues(t *testing.T) {
+	t.Parallel()
 	if v, err := checkpointTime(time.Time{}); err != nil || v.Present || !v.valid() {
 		t.Fatal(v, err)
 	}
@@ -297,6 +304,7 @@ func TestCheckpointScalarTimestampsDiscardZoneAndRejectInvalidValues(t *testing.
 }
 
 func TestCheckpointScalarImportedContentCannotBypassFiniteBounds(t *testing.T) {
+	t.Parallel()
 	c := scalarConfiguration(t, checkpointContentConfiguration{Policy: checkpointContentPolicy{Categories: []string{"metadata", "reports"}, MetadataKeys: []string{"a", "b"}}, Reports: checkpointContentBounds{MaxBytes: 8, MaxFields: 2, MaxDepth: 2}, Metadata: checkpointContentBounds{MaxBytes: 3, MaxFields: 1}})
 	tooLong, invalidUTF8, empty := "123456789", string([]byte{0xff}), ""
 	for _, v := range []checkpointContentValue{

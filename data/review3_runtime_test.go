@@ -14,6 +14,7 @@ import (
 )
 
 func TestMaximumCaptureLimit(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	file := filepath.Join(t.TempDir(), "one-byte")
 	if err := os.WriteFile(file, []byte("x"), 0600); err != nil {
@@ -36,6 +37,7 @@ func TestMaximumCaptureLimit(t *testing.T) {
 }
 
 func TestMaximumStoreBudgetReadsObjects(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS != "linux" {
 		t.Skip("file stores require Linux")
 	}
@@ -68,6 +70,7 @@ func TestMaximumStoreBudgetReadsObjects(t *testing.T) {
 }
 
 func TestFileSourceRejectsDirectoryWithTypedError(t *testing.T) {
+	t.Parallel()
 	_, err := FileSource(FileSourceOptions{Path: t.TempDir()}).Capture(context.Background(), CaptureRequest{})
 	if !errors.Is(err, ErrInvalidConfig) {
 		t.Fatal(err)
@@ -75,6 +78,7 @@ func TestFileSourceRejectsDirectoryWithTypedError(t *testing.T) {
 }
 
 func TestIngestionExplicitRenamePreservesIdentity(t *testing.T) {
+	t.Parallel()
 	renamed := false
 	_, instance := fixture(t, func(spec *PipelineSpec[string, testValue]) {
 		spec.Inputs = []Input[string, testValue]{{ID: "input", Revision: "1", Sources: func(context.Context, string, SourceSelection) ([]SourceBinding, error) { return nil, nil }, Ingest: IngestorFunc[string, testValue](func(ctx context.Context, r IngestRequest[string, testValue]) (Proposal[testValue], error) {
@@ -117,6 +121,7 @@ func TestIngestionExplicitRenamePreservesIdentity(t *testing.T) {
 }
 
 func TestResolverReplacementCorrectsIngestionClaims(t *testing.T) {
+	t.Parallel()
 	file := filepath.Join(t.TempDir(), "source")
 	if err := os.WriteFile(file, []byte("captured"), 0600); err != nil {
 		t.Fatal(err)
@@ -160,6 +165,7 @@ func TestResolverReplacementCorrectsIngestionClaims(t *testing.T) {
 }
 
 func TestCachedOnlyNeverReturnsAnotherExplicitSelector(t *testing.T) {
+	t.Parallel()
 	_, instance := fixture(t, func(spec *PipelineSpec[string, testValue]) {
 		spec.Inputs = []Input[string, testValue]{{ID: "input", Revision: "1", Sources: func(context.Context, string, SourceSelection) ([]SourceBinding, error) {
 			return []SourceBinding{{ID: "source", Source: fixedReviewSource{}}}, nil

@@ -15,6 +15,7 @@ import (
 )
 
 func TestHTTPMediaTypeChangeInvalidatesBuild(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	var media atomic.Value
@@ -67,6 +68,7 @@ func TestHTTPMediaTypeChangeInvalidatesBuild(t *testing.T) {
 }
 
 func TestGitWatchSupportsMetadataIndirection(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS != "linux" {
 		t.Skip("native Linux watcher regression")
 	}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"reflect"
 	"sort"
+	"sync"
 	"time"
 )
 
@@ -62,6 +63,57 @@ type collaborationRoom struct {
 // Install the same catalog for either prebound tools or a generic bridge.
 func RoomOperations() []CollaborationOperation {
 	return []CollaborationOperation{CollaborationPeerOperation(), CollaborationCoordinatorOperation(), CollaborationParticipantOperation(), CollaborationWorkOperation(), CollaborationReplacementOperation()}
+}
+
+// Keep the normalized reference schemas private. Public operation factories
+// still return fresh definitions; installed catalogs are checked on every read.
+var roomCanonicalOperations = sync.OnceValue(func() map[string]CollaborationOperation {
+	canonical := make(map[string]CollaborationOperation)
+	for _, op := range ConnectionOperations() {
+		op.InputSchema = clone(op.InputSchema)
+		canonical[op.Name] = op
+	}
+	return canonical
+})
+
+// Canonical and installed schemas are private JSON round-trip copies. Compare
+// their acyclic JSON values without reflection's cycle-tracking allocations.
+func roomSchemaEqual(a, b any) bool {
+	switch a := a.(type) {
+	case map[string]any:
+		other, ok := b.(map[string]any)
+		if !ok || (a == nil) != (other == nil) || len(a) != len(other) {
+			return false
+		}
+		for key, value := range a {
+			if otherValue, ok := other[key]; !ok || !roomSchemaEqual(value, otherValue) {
+				return false
+			}
+		}
+		return true
+	case []any:
+		other, ok := b.([]any)
+		if !ok || (a == nil) != (other == nil) || len(a) != len(other) {
+			return false
+		}
+		for i, value := range a {
+			if !roomSchemaEqual(value, other[i]) {
+				return false
+			}
+		}
+		return true
+	case string:
+		other, ok := b.(string)
+		return ok && a == other
+	case float64:
+		other, ok := b.(float64)
+		return ok && a == other
+	case bool:
+		other, ok := b.(bool)
+		return ok && a == other
+	default:
+		return reflect.DeepEqual(a, b)
+	}
 }
 
 func normalizeRoomOptions(o *CollaborationOptions) error {
@@ -295,10 +347,7 @@ func (h *Collaboration) roomReadinessLocked(input *AssignedWork) (func(), []Room
 			}
 		}
 	}
-	canonical := map[string]CollaborationOperation{}
-	for _, op := range ConnectionOperations() {
-		canonical[op.Name] = op
-	}
+	canonical := roomCanonicalOperations()
 	aliases := make([]string, 0, len(requirements))
 	for alias := range requirements {
 		aliases = append(aliases, alias)
@@ -324,7 +373,7 @@ func (h *Collaboration) roomReadinessLocked(input *AssignedWork) (func(), []Room
 		for _, name := range ops {
 			op, ok := state.catalog.operations[name]
 			expected := canonical[name]
-			if !ok || !op.definition.protocolOwned() || reflect.ValueOf(op.definition.Execute).Pointer() != reflect.ValueOf(expected.Execute).Pointer() || !reflect.DeepEqual(op.definition.InputSchema, clone(expected.InputSchema)) || !state.grants[name] {
+			if !ok || !op.definition.protocolOwned() || reflect.ValueOf(op.definition.Execute).Pointer() != reflect.ValueOf(expected.Execute).Pointer() || !roomSchemaEqual(op.definition.InputSchema, expected.InputSchema) || !state.grants[name] {
 				add(alias, name, "not_authorized")
 			}
 		}

@@ -37,6 +37,7 @@ func publicCheckpointFixture(t *testing.T, parent *Checkpoint) *Checkpoint {
 }
 
 func TestCheckpointAPIPendingReceiptAndExactIdentity(t *testing.T) {
+	t.Parallel()
 	codec := documentCodec(t, checkpointReadLimits{})
 	files := &checkpointStoreFake{id: checkpointFileIdentity{1, 1}}
 	internal, err := newCheckpointStore(files, codec, checkpointStoreLimits{})
@@ -100,6 +101,7 @@ func TestCheckpointAPIPendingReceiptAndExactIdentity(t *testing.T) {
 }
 
 func TestCheckpointAPIImmutableConcurrentViews(t *testing.T) {
+	t.Parallel()
 	c := publicCheckpointFixture(t, nil)
 	want := c.Bytes()
 	var wg sync.WaitGroup
@@ -131,6 +133,7 @@ type checkpointAPIErrorReader struct{ err error }
 func (r checkpointAPIErrorReader) Read([]byte) (int, error) { return 0, r.err }
 
 func TestCheckpointAPIInputBoundsAndSafeFailures(t *testing.T) {
+	t.Parallel()
 	c := publicCheckpointFixture(t, nil)
 	for _, tt := range []struct {
 		limits CheckpointReadLimits
@@ -189,6 +192,7 @@ func TestCheckpointAPIInputBoundsAndSafeFailures(t *testing.T) {
 }
 
 func TestCheckpointAPIActualJournalContentBoundaries(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"batch", "approved", "depth", "content-off"} {
 		t.Run(kind, func(t *testing.T) {
 			o := checkpointJournalOptions{MaxEntries: 2, MaxBytes: 1 << 20, MaxHistory: 8, MaxPhysical: 1, MaxReservations: 1, MaxRecordBytes: 512 << 10, MaxRecordHistory: 2, MaxValidationBytes: 1 << 24}

@@ -47,6 +47,7 @@ func checkpointPublicDecision(t *testing.T, d checkpointStateDocument, id string
 }
 
 func TestCheckpointConformanceAtomicCoordinator(t *testing.T) {
+	t.Parallel()
 	for _, prebound := range []bool{false, true} {
 		for _, reject := range []bool{false, true} {
 			t.Run(map[bool]string{false: "generic/", true: "prebound/"}[prebound]+map[bool]string{false: "accepted", true: "rejected"}[reject], func(t *testing.T) {
@@ -55,6 +56,9 @@ func TestCheckpointConformanceAtomicCoordinator(t *testing.T) {
 				var calls atomic.Int32
 				var h *Collaboration
 				f := coordinatorJournalFixture(t, prebound, func(o *CoordinatorOptions) {
+					// Capturing and validating both held snapshots is part of this
+					// atomicity check; allow race-instrumented parallel execution.
+					o.Timeout = 10 * time.Second
 					o.ValidateGrants = func(ctx context.Context, _ CoordinatorRequest, d CoordinatorDecision) error {
 						calls.Add(1)
 						c, err := h.CaptureCheckpoint(ctx)
@@ -163,6 +167,7 @@ func TestCheckpointConformanceAtomicCoordinator(t *testing.T) {
 }
 
 func TestCheckpointConformanceMetadataAllowlist(t *testing.T) {
+	t.Parallel()
 	for _, prebound := range []bool{false, true} {
 		for _, mode := range []string{"off", "empty", "allowlist"} {
 			t.Run(map[bool]string{false: "generic/", true: "prebound/"}[prebound]+mode, func(t *testing.T) {
@@ -209,6 +214,7 @@ func TestCheckpointConformanceMetadataAllowlist(t *testing.T) {
 }
 
 func TestCheckpointConformanceGrantAuthority(t *testing.T) {
+	t.Parallel()
 	for _, prebound := range []bool{false, true} {
 		t.Run(map[bool]string{false: "generic", true: "prebound"}[prebound], func(t *testing.T) {
 			var policies, tools, models atomic.Int32
@@ -256,6 +262,7 @@ func TestCheckpointConformanceGrantAuthority(t *testing.T) {
 }
 
 func TestCheckpointConformanceReportContent(t *testing.T) {
+	t.Parallel()
 	for _, category := range []string{"off", "reports", "work_messages"} {
 		t.Run(category, func(t *testing.T) {
 			var calls atomic.Int32
@@ -287,6 +294,7 @@ func TestCheckpointConformanceReportContent(t *testing.T) {
 }
 
 func TestCheckpointConformanceHandoffContent(t *testing.T) {
+	t.Parallel()
 	for _, content := range []bool{false, true} {
 		t.Run(map[bool]string{false: "off", true: "handoff"}[content], func(t *testing.T) {
 			f := checkpointReplacementFixture(t, content)
@@ -316,6 +324,7 @@ func TestCheckpointConformanceHandoffContent(t *testing.T) {
 }
 
 func TestCheckpointConformancePrivateNativeState(t *testing.T) {
+	t.Parallel()
 	for _, content := range []bool{false, true} {
 		t.Run(map[bool]string{false: "off", true: "all"}[content], func(t *testing.T) {
 			var categories []string

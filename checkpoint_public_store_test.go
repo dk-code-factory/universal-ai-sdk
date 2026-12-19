@@ -65,6 +65,7 @@ func checkpointExactReceipt(t *testing.T, r CheckpointDurabilityReceipt, c *Chec
 }
 
 func TestCheckpointPublicStoreActualPrepublicationFaults(t *testing.T) {
+	t.Parallel()
 	for _, phase := range []string{"read", "create", "write", "file-sync", "file-close", "verify", "cancel"} {
 		t.Run(phase, func(t *testing.T) {
 			first, next, inert := checkpointActualStoreCuts(t)
@@ -102,6 +103,7 @@ func TestCheckpointPublicStoreActualPrepublicationFaults(t *testing.T) {
 }
 
 func TestCheckpointPublicStoreActualUncertainPublication(t *testing.T) {
+	t.Parallel()
 	for _, phase := range []string{"rename-before", "rename-after", "directory-sync", "published-cancel", "readback", "final-readback", "published-inode", "published-bytes"} {
 		t.Run(phase, func(t *testing.T) {
 			first, next, inert := checkpointActualStoreCuts(t)
@@ -172,6 +174,7 @@ func TestCheckpointPublicStoreActualUncertainPublication(t *testing.T) {
 }
 
 func TestCheckpointPublicStoreActualReceiptLoss(t *testing.T) {
+	t.Parallel()
 	first, next, inert := checkpointActualStoreCuts(t)
 	files := &checkpointStoreFake{id: checkpointFileIdentity{1, 1}}
 	s := checkpointPublicFaultStore(t, files)
@@ -198,6 +201,7 @@ func TestCheckpointPublicStoreActualReceiptLoss(t *testing.T) {
 }
 
 func TestCheckpointPublicStoreActualConfirmationFaults(t *testing.T) {
+	t.Parallel()
 	for _, phase := range []string{"read", "target-sync", "directory-sync", "readback", "replace-inode"} {
 		t.Run(phase, func(t *testing.T) {
 			first, next, inert := checkpointActualStoreCuts(t)
@@ -245,6 +249,7 @@ func TestCheckpointPublicStoreActualConfirmationFaults(t *testing.T) {
 }
 
 func TestCheckpointPublicStoreActualConcurrentClose(t *testing.T) {
+	t.Parallel()
 	first, _, inert := checkpointActualStoreCuts(t)
 	files := &checkpointStoreFake{id: checkpointFileIdentity{1, 1}}
 	s := checkpointPublicFaultStore(t, files)

@@ -44,6 +44,7 @@ func checkpointLifetimeExact(t *testing.T, h *Collaboration) *checkpointLifetime
 	return actual.Limit.Lifetime
 }
 func TestCheckpointLifetimeClaimsRootsAndRejection(t *testing.T) {
+	t.Parallel()
 	for _, prebound := range []bool{false, true} {
 		t.Run(map[bool]string{false: "generic", true: "prebound"}[prebound], func(t *testing.T) {
 			entered, finish, backend := ownerBlockedBackend(nil)
@@ -94,6 +95,7 @@ func TestCheckpointLifetimeClaimsRootsAndRejection(t *testing.T) {
 	}
 }
 func TestCheckpointLifetimeAbsoluteDeadlineAndPhysicalRetirement(t *testing.T) {
+	t.Parallel()
 	clock := manualClockForTest(t, manualClockTestTime)
 	entered, finish, backend := ownerBlockedBackend(nil)
 	defer finish()
@@ -118,6 +120,7 @@ func TestCheckpointLifetimeAbsoluteDeadlineAndPhysicalRetirement(t *testing.T) {
 	checkpointPipelineDocument(t, f.h)
 }
 func TestCheckpointLifetimeAdmissionFailureKeepsOriginalCounts(t *testing.T) {
+	t.Parallel()
 	entered, finish, backend := ownerBlockedBackend(nil)
 	defer finish()
 	f := newExecutionLimitFixture(t, backend, nil, false, &CheckpointJournalOptions{})
@@ -143,6 +146,7 @@ func TestCheckpointLifetimeAdmissionFailureKeepsOriginalCounts(t *testing.T) {
 	journalError(t, f.h.Err(), ErrCheckpointLimit)
 }
 func TestCheckpointLifetimeFailureAfterNativeTerminalIsInert(t *testing.T) {
+	t.Parallel()
 	entered, finish, backend := ownerBlockedBackend(nil)
 	defer finish()
 	f := newExecutionLimitFixture(t, backend, nil, false, &CheckpointJournalOptions{})
@@ -177,6 +181,7 @@ func TestCheckpointLifetimeFailureAfterNativeTerminalIsInert(t *testing.T) {
 	journalFailIf(t, s.Reserved != (checkpointJournalBudget{}) || s.ValidationReserved != 0, "terminal reservations stranded", s.Reserved, s.ValidationReserved)
 }
 func TestCheckpointLifetimeHistoryRejectsReplenishment(t *testing.T) {
+	t.Parallel()
 	s, target := limitTestState(t, CollaborationLimits{})
 	before, err := s.checkpointRow()
 	journalError(t, err, nil)
@@ -207,6 +212,7 @@ func TestCheckpointLifetimeHistoryRejectsReplenishment(t *testing.T) {
 }
 
 func TestCheckpointLifetimeShardRevisionBindsJournalOrder(t *testing.T) {
+	t.Parallel()
 	s, _ := limitTestState(t, CollaborationLimits{})
 	rows, err := s.checkpointRows(nil, 1, "work")
 	journalError(t, err, nil)
@@ -217,6 +223,7 @@ func TestCheckpointLifetimeShardRevisionBindsJournalOrder(t *testing.T) {
 }
 
 func TestCheckpointLifetimeSameRevisionRequiresMatchingTotals(t *testing.T) {
+	t.Parallel()
 	s, _ := limitTestState(t, CollaborationLimits{})
 	rows, err := s.checkpointRows(nil, 1, "work")
 	journalError(t, err, nil)
@@ -242,6 +249,7 @@ func TestCheckpointLifetimeSameRevisionRequiresMatchingTotals(t *testing.T) {
 	}
 }
 func TestCheckpointOriginalAllowancePartialAndReplacement(t *testing.T) {
+	t.Parallel()
 	for _, policy := range []UnknownCostPolicy{DenyUnknownCost, ReserveUnknownCost} {
 		t.Run(string(policy), func(t *testing.T) {
 			f := newExecutionLimitFixture(t, backendFunc(func(context.Context, Request, func(Event)) (Response, error) {
@@ -294,6 +302,7 @@ func TestCheckpointOriginalAllowancePartialAndReplacement(t *testing.T) {
 
 // Count projection takes detached copies without touching live guard state.
 func TestCheckpointLifetimeCloneDoesNotInvalidateAuthorization(t *testing.T) {
+	t.Parallel()
 	s, target := limitTestState(t, CollaborationLimits{})
 	c, err := s.reserveNativeLocked("work", target, limitTestNow)
 	journalError(t, err, nil)
@@ -302,6 +311,7 @@ func TestCheckpointLifetimeCloneDoesNotInvalidateAuthorization(t *testing.T) {
 	journalFailIf(t, c.row.Invalidated || c.guard.authorization().Load() == 2, "speculation changed live authorization")
 }
 func TestCheckpointAllowanceRequiresCanonicalExactAmounts(t *testing.T) {
+	t.Parallel()
 	s, err := newSpendingScope(partialLimitPolicy(ReserveUnknownCost))
 	journalError(t, err, nil)
 	value, err := checkpointProjectAllowance("run", "", "run", *s.snapshot())

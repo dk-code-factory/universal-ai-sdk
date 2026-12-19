@@ -61,6 +61,7 @@ func checkpointReplacementFacts(t *testing.T, h *Collaboration) (checkpointJourn
 	return s, out
 }
 func TestCheckpointReplacementHandoffAndOriginalIdentity(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"off", "approved", "reject", "reject_escaped", "reject_nul", "factory_error", "validator_error", "content_limit", "factory_locked", "validator_locked"} {
 		t.Run(mode, func(t *testing.T) {
 			bound := uint64(0)
@@ -231,6 +232,7 @@ func TestCheckpointReplacementHandoffAndOriginalIdentity(t *testing.T) {
 	}
 }
 func TestCheckpointReplacementHeldPhysicalReturn(t *testing.T) {
+	t.Parallel()
 	for _, held := range []string{"factory", "validator"} {
 		t.Run(held, func(t *testing.T) {
 			f := checkpointReplacementFixture(t, true)
@@ -321,6 +323,7 @@ func TestCheckpointReplacementHeldPhysicalReturn(t *testing.T) {
 	}
 }
 func TestCheckpointReplacementAdmissionBoundsAndGraph(t *testing.T) {
+	t.Parallel()
 	f := checkpointReplacementFixture(t, false)
 	var calls atomic.Int32
 	journalError(t, f.h.EnableReplacements(ReplacementOptions{Factory: func(context.Context, ReplacementPreparation) (*Agent, error) { calls.Add(1); return nil, nil }, Validate: func(context.Context, ReplacementCandidate) error { return nil }}), nil)

@@ -70,6 +70,7 @@ func resumeCandidates(t *testing.T, source *Checkpoint, options CheckpointCollab
 }
 
 func TestCheckpointResumeSupervisorPreparedOutputAndBounds(t *testing.T) {
+	t.Parallel()
 	for _, generic := range []bool{false, true} {
 		t.Run(map[bool]string{false: "tools", true: "bridge"}[generic], func(t *testing.T) {
 			f := supervisorJournalFixture(t, SupervisorOptions{MaxRequests: 7, MaxTurns: 9, ResultCapacity: 11}, nil)
@@ -107,6 +108,7 @@ func TestCheckpointResumeSupervisorPreparedOutputAndBounds(t *testing.T) {
 }
 
 func TestCheckpointResumeDetachedSupervisorHistory(t *testing.T) {
+	t.Parallel()
 	for _, closed := range []bool{false, true} {
 		f := supervisorJournalFixture(t, SupervisorOptions{MaxRequests: 7, MaxTurns: 9, ResultCapacity: 11}, nil)
 		session := f.start(t, "detached")
@@ -144,6 +146,7 @@ func TestCheckpointResumeDetachedSupervisorHistory(t *testing.T) {
 }
 
 func TestCheckpointResumeOldCutAfterRealPostCutEffect(t *testing.T) {
+	t.Parallel()
 	for _, generic := range []bool{false, true} {
 		t.Run(map[bool]string{false: "tools", true: "bridge"}[generic], func(t *testing.T) {
 			entered, release := make(chan struct{}), make(chan struct{})
@@ -220,6 +223,7 @@ func TestCheckpointResumeOldCutAfterRealPostCutEffect(t *testing.T) {
 }
 
 func TestCheckpointResumeActualCompletedAndExactRetry(t *testing.T) {
+	t.Parallel()
 	for _, generic := range []bool{false, true} {
 		t.Run(map[bool]string{false: "tools", true: "bridge"}[generic], func(t *testing.T) {
 			var original atomic.Int32
@@ -297,6 +301,7 @@ func TestCheckpointResumeActualCompletedAndExactRetry(t *testing.T) {
 }
 
 func TestCheckpointResumeAuthorizationFailureReleasesOnlyOwnedReservations(t *testing.T) {
+	t.Parallel()
 	_, agent := collaborationFixture(t, backendFunc(func(context.Context, Request, func(Event)) (Response, error) {
 		return Response{}, errors.New("unexpected source native work")
 	}))

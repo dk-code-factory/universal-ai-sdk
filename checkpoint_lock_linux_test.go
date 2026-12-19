@@ -51,6 +51,7 @@ func checkpointLockTestError(t *testing.T, dir *os.File, name string, kind error
 	}
 }
 func TestCheckpointLockLifetime(t *testing.T) {
+	t.Parallel()
 	dir, path := checkpointLockTestDirectory(t)
 	first := checkpointLockTestOpen(t, dir, "state")
 	if _, err := os.Lstat(filepath.Join(path, "state")); !errors.Is(err, os.ErrNotExist) {
@@ -92,6 +93,7 @@ func TestCheckpointLockLifetime(t *testing.T) {
 	}
 }
 func TestCheckpointLockEquivalentLookup(t *testing.T) {
+	t.Parallel()
 	for _, pair := range [][2]string{{"state", "STATE"}, {"é", "e\u0301"}, {"Straße", "STRASSE"}} {
 		t.Run(pair[1], func(t *testing.T) {
 			dir, path := checkpointLockTestDirectory(t)
@@ -133,6 +135,7 @@ func TestCheckpointLockEquivalentLookup(t *testing.T) {
 	}
 }
 func TestCheckpointLockConcurrentConstructors(t *testing.T) {
+	t.Parallel()
 	for _, same := range []bool{true, false} {
 		t.Run(fmt.Sprint(same), func(t *testing.T) {
 			dir, _ := checkpointLockTestDirectory(t)
@@ -195,6 +198,7 @@ func TestCheckpointLockConcurrentConstructors(t *testing.T) {
 	}
 }
 func TestCheckpointLockRejectsUnsafeEntries(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"target_symlink", "target_fifo", "target_permissions", "namespace_symlink", "namespace_permissions", "lock_symlink", "lock_fifo", "lock_hardlink", "lock_permissions", "lock_caller_data", "lock_directory"} {
 		t.Run(kind, func(t *testing.T) {
 			dir, path := checkpointLockTestDirectory(t)
@@ -252,6 +256,7 @@ func TestCheckpointLockRejectsUnsafeEntries(t *testing.T) {
 	}
 }
 func TestCheckpointLockFreshNamespaceCannotBeData(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{checkpointLockDirectory, ".UNIVERSAL-CHECKPOINT-LOCKS"} {
 		t.Run(name, func(t *testing.T) {
 			dir, path := checkpointLockTestDirectory(t)
@@ -281,6 +286,7 @@ func TestCheckpointLockFreshNamespaceCannotBeData(t *testing.T) {
 	}
 }
 func TestCheckpointLockNamespaceCannotBeData(t *testing.T) {
+	t.Parallel()
 	dir, path := checkpointLockTestDirectory(t)
 	l := checkpointLockTestOpen(t, dir, "state")
 	checkpointLockTestError(t, dir, checkpointLockDirectory, errCheckpointConflict)
@@ -311,6 +317,7 @@ func TestCheckpointLockNamespaceCannotBeData(t *testing.T) {
 	}
 }
 func TestCheckpointLockReplacementAndPermissions(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"file", "namespace", "file_permissions", "namespace_permissions", "parent_permissions", "header"} {
 		t.Run(kind, func(t *testing.T) {
 			dir, path := checkpointLockTestDirectory(t)
@@ -357,6 +364,7 @@ func TestCheckpointLockReplacementAndPermissions(t *testing.T) {
 	}
 }
 func TestCheckpointLockLookupPolicy(t *testing.T) {
+	t.Parallel()
 	dir, _ := checkpointLockTestDirectory(t)
 	other, err := os.Open(dir.Name())
 	if err != nil {
@@ -384,6 +392,7 @@ func TestCheckpointLockLookupPolicy(t *testing.T) {
 	}
 }
 func TestCheckpointLockRealCasefold(t *testing.T) {
+	t.Parallel()
 	dir, path := checkpointLockTestDirectory(t)
 	// Only this empty disposable directory is changed. No mount, loop device,
 	// privileges or host filesystem settings are required or modified.
@@ -404,6 +413,7 @@ func TestCheckpointLockRealCasefold(t *testing.T) {
 	}
 }
 func TestCheckpointLockInvalidAndCallerDescriptor(t *testing.T) {
+	t.Parallel()
 	dir, _ := checkpointLockTestDirectory(t)
 	for _, name := range []string{"", ".", "..", "a/b", "a\x00b", strings.Repeat("a", 256)} {
 		checkpointLockTestError(t, dir, name, errCheckpointInvalid)
@@ -421,6 +431,7 @@ func TestCheckpointLockInvalidAndCallerDescriptor(t *testing.T) {
 }
 
 func TestCheckpointLockConstructorIdentityAndCleanup(t *testing.T) {
+	t.Parallel()
 	for _, namespace := range []bool{true, false} {
 		t.Run(fmt.Sprint(namespace), func(t *testing.T) {
 			dir, path := checkpointLockTestDirectory(t)
@@ -486,6 +497,7 @@ func TestCheckpointLockConstructorIdentityAndCleanup(t *testing.T) {
 	}
 }
 func TestCheckpointLockRejectsUnownedParent(t *testing.T) {
+	t.Parallel()
 	if os.Geteuid() == 0 {
 		t.Skip("unowned root fixture requires non-root user")
 	}
@@ -497,6 +509,7 @@ func TestCheckpointLockRejectsUnownedParent(t *testing.T) {
 	checkpointLockTestError(t, root, "state", errCheckpointConflict)
 }
 func TestCheckpointLockRejectsUnsupportedFilesystem(t *testing.T) {
+	t.Parallel()
 	path, err := os.MkdirTemp("/dev/shm", "checkpoint-lock-")
 	if err != nil {
 		t.Skip(err)

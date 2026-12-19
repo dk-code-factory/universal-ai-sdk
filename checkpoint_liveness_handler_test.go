@@ -26,6 +26,7 @@ func checkpointHandlers(t *testing.T, h *Collaboration) []checkpointStateRecord 
 }
 
 func TestCheckpointLivenessRetiredHandlerReassignment(t *testing.T) {
+	t.Parallel()
 	for _, prebound := range []bool{false, true} {
 		t.Run(map[bool]string{false: "generic", true: "prebound"}[prebound], func(t *testing.T) {
 			entered, cancelled := make(chan struct{}), make(chan struct{})
@@ -72,6 +73,7 @@ func TestCheckpointLivenessRetiredHandlerReassignment(t *testing.T) {
 	}
 }
 func TestCheckpointLivenessRetiredPhysicalReassignment(t *testing.T) {
+	t.Parallel()
 	for _, prebound := range []bool{false, true} {
 		t.Run(map[bool]string{false: "generic", true: "prebound"}[prebound], func(t *testing.T) {
 			entered := make(chan struct{}, 1)
@@ -124,11 +126,23 @@ func TestCheckpointLivenessRetiredPhysicalReassignment(t *testing.T) {
 				}
 				return false
 			})
+			// Timer settlement wakes the collaboration loop, which then publishes
+			// the ownership fence. Wait for that journal cut before capturing it.
+			collabEventually(t, func() bool {
+				_, rows, _ := runtimeJournalState(t, f.h)
+				for _, row := range rows {
+					if fence := row.Fence; fence != nil && fence.AssignmentID == retired.AssignmentID && fence.Epoch == retired.Epoch {
+						return fence.PhysicalSettled
+					}
+				}
+				return false
+			})
 			capturedCheckpoint(t, f.h)
 		})
 	}
 }
 func TestCheckpointLivenessHandlerPhysicalLifecycle(t *testing.T) {
+	t.Parallel()
 	for _, prebound := range []bool{false, true} {
 		for _, mode := range []string{"handled", "error", "timeout", "updated", "cancelled", "close"} {
 			t.Run(map[bool]string{false: "generic/", true: "prebound/"}[prebound]+mode, func(t *testing.T) {
@@ -245,6 +259,7 @@ func TestCheckpointLivenessHandlerPhysicalLifecycle(t *testing.T) {
 }
 
 func TestCheckpointLivenessHandlerProtectedReturn(t *testing.T) {
+	t.Parallel()
 	entered, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
 	f, clock := checkpointHandlerFixture(t, true, func(context.Context, WorkEscalation) error { close(entered); <-release; return nil })
@@ -280,6 +295,7 @@ func TestCheckpointLivenessHandlerProtectedReturn(t *testing.T) {
 }
 
 func TestCheckpointLivenessHandlerStrictHistory(t *testing.T) {
+	t.Parallel()
 	entered, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
 	f, clock := checkpointHandlerFixture(t, true, func(context.Context, WorkEscalation) error { close(entered); <-release; return nil })
@@ -326,6 +342,7 @@ func TestCheckpointLivenessHandlerStrictHistory(t *testing.T) {
 }
 
 func TestCheckpointLivenessHandlerReservationFailureBeforeInvocation(t *testing.T) {
+	t.Parallel()
 	invoked := make(chan struct{}, 1)
 	f, clock := checkpointHandlerFixture(t, true, func(context.Context, WorkEscalation) error { invoked <- struct{}{}; return nil })
 	initial := checkpointTimerStart(t, f, "bounded-handler")
@@ -358,14 +375,17 @@ func TestCheckpointLivenessHandlerReservationFailureBeforeInvocation(t *testing.
 }
 
 func TestCheckpointLivenessHandlerRetiredBeforeClaim(t *testing.T) {
+	t.Parallel()
 	invoked := make(chan struct{}, 1)
 	f, clock := checkpointHandlerFixture(t, true, func(context.Context, WorkEscalation) error { invoked <- struct{}{}; return nil })
 	initial := checkpointTimerStart(t, f, "retired-handler")
 	checkpointTimerInitialDone(t, f, initial)
 	livenessTick(f.h, clock, 100*time.Millisecond)
 	ping := collabReceive(t, f.sessions)
-	clock.Advance(50 * time.Millisecond)
 	f.h.mu.Lock()
+	// Keep the automatic timer loop from claiming the handler between the
+	// deadline advance and this test's deliberate retirement.
+	clock.Advance(50 * time.Millisecond)
 	f.h.advanceLivenessLocked()
 	f.h.liveness.retireLocked(f.h.liveness.rows[0], "cancelled")
 	f.h.mu.Unlock()
@@ -382,6 +402,7 @@ func TestCheckpointLivenessHandlerRetiredBeforeClaim(t *testing.T) {
 }
 
 func TestCheckpointLivenessHandlerFailedObservationStillReturns(t *testing.T) {
+	t.Parallel()
 	entered, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
 	f, clock := checkpointHandlerFixture(t, true, func(context.Context, WorkEscalation) error { close(entered); <-release; return nil })
@@ -422,6 +443,7 @@ func TestCheckpointLivenessHandlerFailedObservationStillReturns(t *testing.T) {
 }
 
 func TestCheckpointLivenessHandlerDeadlineOrderings(t *testing.T) {
+	t.Parallel()
 	for _, pending := range []bool{false, true} {
 		t.Run(map[bool]string{false: "return_first", true: "pending_timeout"}[pending], func(t *testing.T) {
 			entered, release, exited := make(chan struct{}), make(chan struct{}), make(chan struct{})
@@ -470,6 +492,7 @@ func TestCheckpointLivenessHandlerDeadlineOrderings(t *testing.T) {
 }
 
 func TestCheckpointLivenessHandlerExclusiveReservation(t *testing.T) {
+	t.Parallel()
 	entered, release := make(chan struct{}, 2), make(chan struct{})
 	var once sync.Once
 	f, clock := checkpointHandlerFixture(t, true, func(context.Context, WorkEscalation) error { entered <- struct{}{}; <-release; return nil })
@@ -505,6 +528,7 @@ func TestCheckpointLivenessHandlerExclusiveReservation(t *testing.T) {
 }
 
 func TestCheckpointLivenessHandlerLegacyWork(t *testing.T) {
+	t.Parallel()
 	input := make(chan Work, 1)
 	clock := newCoordinatorClock()
 	entered, finish, backend := ownerBlockedBackend(nil)
