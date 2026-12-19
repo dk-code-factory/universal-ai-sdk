@@ -75,6 +75,7 @@ func (w *managedWorker) run(ctx context.Context, prompt any) (json.RawMessage, e
 		return nil, e
 	}
 	result, e := handle.Wait(ctx)
+	recordRebuildAccounting(ctx, result.Cost)
 	return result.Structured, e
 }
 

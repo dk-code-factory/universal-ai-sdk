@@ -6,7 +6,7 @@ produces ordinary `[]agents.Tool`, exact tool names, and prompt instructions.
 Neither `agents.AgentConfig` nor `agents.Tool` needs additional fields.
 
 See the [offline example index](../examples/data/README.md),
-[public types](../data/types.go), and [package implementation](../data/).
+[public types](../data/types.go), [cost types](../data/rebuild_cost.go), and [package implementation](../data/).
 
 ## Lifecycle and identity
 
@@ -91,7 +91,7 @@ view.Close()
 
 A `ReadView` always represents one immutable snapshot. `SnapshotInfo` exposes
 ID, address, revision, creation time, exact source manifest, build key, and
-refresh status. `List` returns `Page[RecordSummary]`; summaries contain ID,
+refresh status, and optional measured rebuild cost. `List` returns `Page[RecordSummary]`; summaries contain ID,
 revision, key, title, and scope. `Search` matches key, title, and context,
 case-insensitively. Host `Export` streams complete matching records; tool export
 is additionally byte-bounded.
@@ -353,12 +353,100 @@ A nil retention policy selects these defaults:
 An explicit `RetentionPolicy` replaces defaults. Zero age/idle/history/source
 TTLs disable their corresponding expiry. Pin lease and renewal must be positive,
 with renewal shorter than lease. `SnapshotRetention` has `KeepLast`, `MaxAge`,
-`IdleTTL`, `Eviction` (`LeastRecentlyUsed` or `OldestFirst`), and optional `Rank`
+`IdleTTL`, `Eviction` (`LeastRecentlyUsed`, `OldestFirst`, or
+`CheapestToRebuild`), `CostUnit`, and optional `Rank`
 callback. Ranking runs outside locks and protection is rechecked before deletion.
 `SourceRetention` selects `CapturedEvidence` or `ReferenceMetadata`; the latter
 can omit source bytes while preserving provenance and marks `ContentOmitted`.
 `HistoryRetention`, `PinPolicy`, and `RetentionBudget` control history, leases,
 and `MaxBytes`/`OnFull`. Protected data is never silently evicted.
+
+Cost-aware eviction is opt-in and applies to the same eligible history and
+budget candidates as the other policies. For example, with all the other
+retention settings supplied as usual:
+
+```go
+policy.Snapshots.Eviction = data.CheapestToRebuild
+policy.Snapshots.CostUnit = data.SDKReportedUSD // or CallbackNanoseconds / SDKEstimatedUSD
+// After a successful Refresh, inspect a ReadView's immutable snapshot:
+info := view.Snapshot()
+score, err := data.ScoreRebuildCost(info.RebuildCost, policy.Snapshots.CostUnit)
+```
+
+The SDK automatically persists `SnapshotInfo.RebuildCost` at publication. Version
+`rebuild/v1` records actual elapsed nanoseconds for source selection, capture,
+ingestion, trigger conditions, guard review, and resolver callbacks, captured content byte counts,
+and numeric SDK accounting from managed ingestors and guards. Repairs and review
+revalidation attempts accumulate their executed work once. The observation
+identifies the pipeline revision, input revision digest, exact source manifest
+digest, build key, build base, and observation time. A cache hit keeps the
+original observation; it does not publish a complete zero-cost replacement.
+Host-only publications, selected-input refreshes, exact captured-revision reuse,
+and legacy snapshots have partial or unknown rebuild coverage.
+
+This measures the callbacks of the recorded build, including waiting inside
+those callbacks. It is a historical observation, not a clean-room forecast:
+base reconstruction, independently executed upstream builds, orchestration,
+storage I/O, and host work outside these callbacks are not separately measured.
+`FullBuild` means all configured inputs were selected and their sources captured;
+it does not assert that a snapshot can be rebuilt without its base or evidence.
+Duration measurements vary between executions; the same persisted observation
+always produces the same score, including after reopening in another process.
+
+| Unit | Version 1 score input |
+|---|---|
+| `CallbackNanoseconds` (also the empty default) | Integer sum of measured callback durations |
+| `SDKReportedUSD` | Sum of available `Spending.ReportedUSD`, the SDK/provider harness's estimate, **not an invoice** |
+| `SDKEstimatedUSD` | Sum of complete `Spending.EstimatedUSD` values and partial `KnownEstimatedUSD` lower bounds, at the recorded SDK tariffs |
+
+Time and money are never converted or combined. Byte counts are diagnostic
+inputs and do not imply a monetary price. SDK observations keep reported,
+tariff-estimated, and partial tariff values separate, with available token/tool
+counters and applied numeric rates. Model identifiers are hashed. Prompts,
+source payloads/URLs, credentials, free-form accounting notes, and tariff labels
+are not copied into cost diagnostics. Ordinary source evidence storage is
+unchanged.
+
+`ScoreRebuildCost` returns the scoring version, selected unit, a copied set of
+all inputs, an exact rational numeric string (for example `"3/4"`), and coverage.
+Invalid units return `ErrInvalidConfig`; inputs that cannot be represented as
+JSON (including non-finite numbers) return `ErrInvalidRecord`.
+Known work with missing components is `CostPartial`; no known value, absent
+records, or an unrecognized measurement version is `CostUnknown`. Nil monetary
+amounts never mean zero. Uninstrumented callbacks have unknown monetary cost,
+even when a managed worker reports a complete SDK turn. A partial SDK estimate
+retains its known lower bound without presenting that amount as a full price.
+
+The built-in order evicts `CostComplete` before `CostPartial` before
+`CostUnknown`, then lower numeric values first within each class, then the
+lexically smaller snapshot ID. Thus unknown work is conservatively retained
+ahead of measured work. An available explicit `Rank` plan remains the primary rank; cost breaks equal
+callback ranks. Ordinary admission/publication and collection evaluate callbacks
+outside transactions. Review completion, cancellation, and shutdown never invoke
+a rank callback: they consume the most recent completed budget plan from that
+catalog's pipeline. Plans are scoped to the exact registered definition/revision,
+ranking policy, unit, and snapshot IDs. Redefinition, a different registration,
+or an eligible snapshot absent from the plan invalidates its primary order.
+Without an applicable plan, terminal bookkeeping uses built-in cost ordering.
+Changing host state inside a rank callback does not retroactively update a
+completed plan; ordinary admission/publication creates the next plan. A rank
+panic cannot escape review recovery or prevent cancellation. The cost policy does not change `KeepLast`,
+age/idle eligibility, storage-mode rules, or budget eligibility. Collection
+rechecks those rules and current protections inside the deletion transaction;
+budget eviction also rechecks protections. Pins and leases, pending work,
+durable heads, exact upstream evidence, retained decisions and approvals remain
+protected. Protected-budget exhaustion still rejects growth with `ErrLimit`.
+
+Version 1 never transfers measurements between source/build revisions, reprices
+old SDK estimates, or changes a score solely because an estimate has aged. The
+stored revision digests and `ObservedAt` identify stale historical estimates;
+choose the duration or reported dimension if historical tariff valuation is
+unsuitable. A new build records its own observations. All records and accounting
+metadata count toward existing storage and pipeline budgets. If optional review
+measurements cannot fit while preserving an admitted failure receipt, the
+existing compact-outcome path can discard the optional observation with the
+proposal body. The terminal receipt and request-key behavior survive; an absent
+cost observation remains unknown.
 
 The pipeline budget counts serialized retained data and its durable indexes,
 including instance heads, selector generations, build and request receipts, source
@@ -426,6 +514,5 @@ and concurrency-safe; do not synchronously close the catalog from its callback.
 
 V1 excludes distributed storage, automatic schema migration, workflow-local data
 copies, semantic/vector search, and automatic context/output adapters.
-Follow-up work: [cost-aware eviction](https://github.com/dk-code-factory/universal-ai-sdk/issues/153),
-[checkpoint history thinning](https://github.com/dk-code-factory/universal-ai-sdk/issues/154),
+Follow-up work: [checkpoint history thinning](https://github.com/dk-code-factory/universal-ai-sdk/issues/154),
 and [lifecycle archival](https://github.com/dk-code-factory/universal-ai-sdk/issues/155).

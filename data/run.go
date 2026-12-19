@@ -182,11 +182,14 @@ func (i *Instance[K, T]) refresh(ctx context.Context, o RefreshOptions, readPin 
 	if e != nil {
 		return nil, e
 	}
+	cost := &RebuildCost{Version: RebuildCostVersion, DefinitionRevision: i.pipeline.spec.Revision, Base: base, ObservedAt: time.Now().UTC(), FullBuild: len(inputs) == len(i.pipeline.spec.Inputs)}
 	manifest := SourceManifest{}
 	captured := []capturedInput[K, T]{}
 	seen := map[string]bool{}
 	for _, input := range inputs {
-		bindings, e := input.Sources(ctx, key, copyJSON(o.Sources))
+		bindings, e := measureRebuildWork(ctx, cost, "select_sources", func(workCtx context.Context) ([]SourceBinding, error) {
+			return input.Sources(workCtx, key, copyJSON(o.Sources))
+		})
 		if e != nil {
 			return nil, e
 		}
@@ -220,6 +223,7 @@ func (i *Instance[K, T]) refresh(ctx context.Context, o RefreshOptions, readPin 
 						return ErrLimit
 					}
 					revision = copyJSON(source)
+					cost.FullBuild = false
 				}
 				return nil
 			})
@@ -227,7 +231,10 @@ func (i *Instance[K, T]) refresh(ctx context.Context, o RefreshOptions, readPin 
 				return nil, e
 			}
 			if selector.Revision == "" {
-				revision, e = binding.Source.Capture(ctx, CaptureRequest{selector, previousRevision, i.pipeline.limits.MaxSourceBytes})
+				revision, e = measureRebuildWork(ctx, cost, "capture", func(workCtx context.Context) (SourceRevision, error) {
+					return binding.Source.Capture(workCtx, CaptureRequest{selector, previousRevision, i.pipeline.limits.MaxSourceBytes})
+				})
+				cost.Work[len(cost.Work)-1].CapturedBytes = int64(len(revision.Content))
 				if e != nil {
 					return nil, e
 				}
@@ -258,7 +265,9 @@ func (i *Instance[K, T]) refresh(ctx context.Context, o RefreshOptions, readPin 
 			if selectedForCapture[input.ID] {
 				continue
 			}
-			bindings, err := input.Sources(ctx, key, copyJSON(o.Sources))
+			bindings, err := measureRebuildWork(ctx, cost, "select_sources", func(workCtx context.Context) ([]SourceBinding, error) {
+				return input.Sources(workCtx, key, copyJSON(o.Sources))
+			})
 			if err != nil {
 				return nil, err
 			}
@@ -282,7 +291,9 @@ func (i *Instance[K, T]) refresh(ctx context.Context, o RefreshOptions, readPin 
 			allowed := true
 			if condition := ci.input.Triggers.Condition; condition != nil {
 				current := copyJSON(manifest)
-				allowed, e = condition(ctx, TriggerContext[K]{key, copyJSON(*o.event), copyJSON(previous), &current, lastSuccessful})
+				allowed, e = measureRebuildWork(ctx, cost, "condition", func(workCtx context.Context) (bool, error) {
+					return condition(workCtx, TriggerContext[K]{key, copyJSON(*o.event), copyJSON(previous), &current, lastSuccessful})
+				})
 				if e != nil {
 					return nil, e
 				}
@@ -445,7 +456,10 @@ func (i *Instance[K, T]) refresh(ctx context.Context, o RefreshOptions, readPin 
 		}
 		now := time.Now().UTC()
 		id = RunID(newID())
-		st.Runs[id] = &storedRun{Base: base, DefinitionRevision: i.pipeline.spec.Revision, Targets: map[string]uint64{selectionKey(o.Sources): generation}, Outcome: RunOutcome{ID: id, Status: RunQueued}, Address: i.address, Owner: c.owner, Fence: 1, Lease: now.Add(60 * time.Second), CreatedAt: now, UpdatedAt: now, BuildKey: buildKey, Selector: selectionKey(o.Sources), Generation: generation, Manifest: manifest, Inputs: inputIDs}
+		cost.FullBuild = cost.FullBuild && len(inputs) == len(i.pipeline.spec.Inputs)
+		cost.Base = base
+		cost.BuildKey, cost.ManifestDigest, cost.InputRevisionsDigest = buildKey, digest(manifest), digest(inputVersions)
+		st.Runs[id] = &storedRun{RebuildCost: copyJSON(cost), Base: base, DefinitionRevision: i.pipeline.spec.Revision, Targets: map[string]uint64{selectionKey(o.Sources): generation}, Outcome: RunOutcome{ID: id, Status: RunQueued}, Address: i.address, Owner: c.owner, Fence: 1, Lease: now.Add(60 * time.Second), CreatedAt: now, UpdatedAt: now, BuildKey: buildKey, Selector: selectionKey(o.Sources), Generation: generation, Manifest: manifest, Inputs: inputIDs}
 		st.Builds[buildKey] = id
 		for _, ci := range captured {
 			for _, source := range ci.sources {
@@ -529,6 +543,10 @@ func (i *Instance[K, T]) ingest(id RunID, inputs []capturedInput[K, T], previous
 	if e != nil {
 		return
 	}
+	cost := copyJSON(run.RebuildCost)
+	if cost == nil {
+		cost = &RebuildCost{Version: RebuildCostVersion, DefinitionRevision: run.DefinitionRevision, BuildKey: run.BuildKey, ManifestDigest: digest(run.Manifest), Base: run.Base, ObservedAt: run.CreatedAt}
+	}
 	var repair *ReviewDecision
 	var prior Submission
 	for attempt := 0; attempt <= i.pipeline.limits.MaxRepairs; attempt++ {
@@ -539,7 +557,9 @@ func (i *Instance[K, T]) ingest(id RunID, inputs []capturedInput[K, T], previous
 		defer current.Close()
 		proposals := []Proposal[T]{}
 		for _, input := range inputs {
-			p, e := input.input.Ingest.Ingest(ctx, IngestRequest[K, T]{key, copyJSON(input.sources), current, copyJSON(previous), repair})
+			p, e := measureRebuildWork(ctx, cost, "ingest", func(workCtx context.Context) (Proposal[T], error) {
+				return input.input.Ingest.Ingest(workCtx, IngestRequest[K, T]{key, copyJSON(input.sources), current, copyJSON(previous), repair})
+			})
 			if e != nil {
 				_ = current.Close()
 				return
@@ -554,7 +574,7 @@ func (i *Instance[K, T]) ingest(id RunID, inputs []capturedInput[K, T], previous
 		}
 		proposal.RequestKey = fmt.Sprintf("run:%s:%d", id, attempt)
 		proposal.Base = base
-		build := &buildPublication{Contributions: supports, Manifest: run.Manifest, BuildKey: run.BuildKey, Selector: run.Selector, Generation: run.Generation, Run: id, Fence: run.Fence, Owner: run.Owner}
+		build := &buildPublication{RebuildCost: copyJSON(cost), Contributions: supports, Manifest: run.Manifest, BuildKey: run.BuildKey, Selector: run.Selector, Generation: run.Generation, Run: id, Fence: run.Fence, Owner: run.Owner}
 		origin := Origin{RunID: id}
 		if len(inputs) == 1 {
 			origin.InputID = inputs[0].input.ID
@@ -594,6 +614,15 @@ func (i *Instance[K, T]) ingest(id RunID, inputs []capturedInput[K, T], previous
 		}
 		if state.Status != ChangesRequested {
 			code = "proposal_" + string(state.Status)
+			return
+		}
+		// Include prior review work in the next repair attempt.
+		if err := c.options.Store.read(ctx, func(st *storeState) error {
+			if p := st.Proposals[receipt.ID]; p != nil && p.RebuildCost != nil {
+				cost = copyJSON(p.RebuildCost)
+			}
+			return nil
+		}); err != nil {
 			return
 		}
 		decision := state.Decision

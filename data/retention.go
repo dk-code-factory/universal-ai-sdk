@@ -19,7 +19,10 @@ func validateRetention(p RetentionPolicy) error {
 	if p.Snapshots.KeepLast < 0 || p.Snapshots.MaxAge < 0 || p.Snapshots.IdleTTL < 0 || p.Sources.UnreferencedTTL < 0 || p.History.RejectedProposalTTL < 0 || p.History.RunDetailsTTL < 0 || p.History.DecisionTTL < 0 || p.Pins.LeaseDuration <= 0 || p.Pins.RenewEvery <= 0 || p.Pins.RenewEvery >= p.Pins.LeaseDuration || p.Budget.MaxBytes < 0 {
 		return ErrInvalidConfig
 	}
-	if p.Snapshots.Eviction != "" && p.Snapshots.Eviction != LeastRecentlyUsed && p.Snapshots.Eviction != OldestFirst {
+	if p.Snapshots.Eviction != "" && p.Snapshots.Eviction != LeastRecentlyUsed && p.Snapshots.Eviction != OldestFirst && p.Snapshots.Eviction != CheapestToRebuild {
+		return ErrInvalidConfig
+	}
+	if p.Snapshots.CostUnit != "" && p.Snapshots.CostUnit != CallbackNanoseconds && p.Snapshots.CostUnit != SDKReportedUSD && p.Snapshots.CostUnit != SDKEstimatedUSD {
 		return ErrInvalidConfig
 	}
 	if p.Sources.EvidenceMode != "" && p.Sources.EvidenceMode != CapturedEvidence && p.Sources.EvidenceMode != ReferenceMetadata {
@@ -370,6 +373,8 @@ func pipelineBudget(st *storeState, a Address, max int64, orders ...[]SnapshotID
 	}
 	now := time.Now()
 	protected := protectedSnapshots(st, now)
+	definition := st.Definitions[definitionKey(a.Namespace, a.PipelineID)]
+	policy := definition.Retention.Snapshots
 	candidates := []*storedSnapshot{}
 	for id, snapshot := range st.Snapshots {
 		if snapshot.Info.Address.Namespace == a.Namespace && snapshot.Info.Address.PipelineID == a.PipelineID && !protected[id] {
@@ -382,7 +387,20 @@ func pipelineBudget(st *storeState, a Address, max int64, orders ...[]SnapshotID
 			rank[id] = index + 1
 		}
 	}
+	rankComplete := len(rank) > 0
+	for _, candidate := range candidates {
+		if rank[candidate.Info.ID] == 0 {
+			rankComplete = false
+			break
+		}
+	}
 	sort.Slice(candidates, func(i, j int) bool {
+		if policy.Eviction == CheapestToRebuild && (!definition.HasCustomRank || !rankComplete) {
+			if cmp := compareRebuildCost(candidates[i].Info.RebuildCost, candidates[j].Info.RebuildCost, policy.CostUnit); cmp != 0 {
+				return cmp < 0
+			}
+			return candidates[i].Info.ID < candidates[j].Info.ID
+		}
 		a, aok := rank[candidates[i].Info.ID]
 		b, bok := rank[candidates[j].Info.ID]
 		if aok != bok {
@@ -391,9 +409,15 @@ func pipelineBudget(st *storeState, a Address, max int64, orders ...[]SnapshotID
 		if aok && bok && a != b {
 			return a < b
 		}
-		return candidates[i].LastAccess.Before(candidates[j].LastAccess)
+		if !candidates[i].LastAccess.Equal(candidates[j].LastAccess) {
+			return candidates[i].LastAccess.Before(candidates[j].LastAccess)
+		}
+		return candidates[i].Info.ID < candidates[j].Info.ID
 	})
 	for _, candidate := range candidates {
+		if protectedSnapshots(st, time.Now())[candidate.Info.ID] {
+			continue
+		}
 		removeSnapshot(st, candidate.Info.ID)
 		for id, p := range st.Proposals {
 			if p.Address.Namespace == a.Namespace && p.Address.PipelineID == a.PipelineID && !pendingProposal(p.State.Status) && st.Snapshots[p.State.PublishedSnapshot] == nil {
@@ -517,12 +541,25 @@ func (c *Catalog) Collect(ctx context.Context) (RetentionReport, error) {
 			return a.rank < b.rank
 		}
 		policy := policies[a.snapshot.Info.Address.PipelineID]
-		if policy.Snapshots.Eviction == OldestFirst {
-			return a.snapshot.Info.CreatedAt.Before(b.snapshot.Info.CreatedAt)
+		if policy.Snapshots.Eviction == CheapestToRebuild {
+			if cmp := compareRebuildCost(a.snapshot.Info.RebuildCost, b.snapshot.Info.RebuildCost, policy.Snapshots.CostUnit); cmp != 0 {
+				return cmp < 0
+			}
+			return a.snapshot.Info.ID < b.snapshot.Info.ID
 		}
-		return a.snapshot.LastAccess.Before(b.snapshot.LastAccess)
+		if policy.Snapshots.Eviction == OldestFirst {
+			if !a.snapshot.Info.CreatedAt.Equal(b.snapshot.Info.CreatedAt) {
+				return a.snapshot.Info.CreatedAt.Before(b.snapshot.Info.CreatedAt)
+			}
+			return a.snapshot.Info.ID < b.snapshot.Info.ID
+		}
+		if !a.snapshot.LastAccess.Equal(b.snapshot.LastAccess) {
+			return a.snapshot.LastAccess.Before(b.snapshot.LastAccess)
+		}
+		return a.snapshot.Info.ID < b.snapshot.Info.ID
 	})
 	e = c.options.Store.update(ctx, func(st *storeState) error {
+		now = time.Now()
 		before, _ := json.Marshal(st)
 		for id, pin := range st.Pins {
 			if !pin.Expires.After(now) {
@@ -742,14 +779,57 @@ func (p *Pipeline[K, T]) budgetOrder(ctx context.Context) ([]SnapshotID, error) 
 		if a.rank != b.rank {
 			return a.rank < b.rank
 		}
-		if p.policy.Snapshots.Eviction == OldestFirst {
-			return a.info.CreatedAt.Before(b.info.CreatedAt)
+		if p.policy.Snapshots.Eviction == CheapestToRebuild {
+			if cmp := compareRebuildCost(a.info.RebuildCost, b.info.RebuildCost, p.policy.Snapshots.CostUnit); cmp != 0 {
+				return cmp < 0
+			}
+			return a.info.ID < b.info.ID
 		}
-		return a.last.Before(b.last)
+		if p.policy.Snapshots.Eviction == OldestFirst {
+			if !a.info.CreatedAt.Equal(b.info.CreatedAt) {
+				return a.info.CreatedAt.Before(b.info.CreatedAt)
+			}
+			return a.info.ID < b.info.ID
+		}
+		if !a.last.Equal(b.last) {
+			return a.last.Before(b.last)
+		}
+		return a.info.ID < b.info.ID
 	})
 	order := make([]SnapshotID, 0, len(items))
 	for _, item := range items {
 		order = append(order, item.info.ID)
 	}
+	// Publish only a completed plan. User callbacks never run under orderMu.
+	p.orderMu.Lock()
+	p.orderPlan = snapshotOrderPlan{Namespace: p.catalog.options.Namespace, Pipeline: p.spec.ID, Revision: p.spec.Revision, Registration: p.rankingPolicyID, Eviction: p.policy.Snapshots.Eviction, Unit: p.policy.Snapshots.CostUnit, IDs: append([]SnapshotID(nil), order...)}
+	p.orderMu.Unlock()
 	return order, nil
+}
+
+// Completed plans are private to one registered definition and ranking policy.
+// They name exact snapshots; incomplete candidate coverage falls back to cost.
+type snapshotOrderPlan struct {
+	Namespace    string
+	Pipeline     string
+	Revision     string
+	Registration string
+	Eviction     Eviction
+	Unit         CostUnit
+	IDs          []SnapshotID
+}
+
+func (p *Pipeline[K, T]) lastBudgetOrder() snapshotOrderPlan {
+	p.orderMu.Lock()
+	defer p.orderMu.Unlock()
+	plan := p.orderPlan
+	plan.IDs = append([]SnapshotID(nil), plan.IDs...)
+	return plan
+}
+func (plan snapshotOrderPlan) order(st *storeState, address Address) []SnapshotID {
+	definition := st.Definitions[definitionKey(address.Namespace, address.PipelineID)]
+	if plan.Namespace != address.Namespace || plan.Pipeline != address.PipelineID || plan.Revision != definition.Revision || plan.Registration == "" || plan.Registration != definition.RankingPolicyID || plan.Eviction != CheapestToRebuild || plan.Eviction != definition.Retention.Snapshots.Eviction || plan.Unit != definition.Retention.Snapshots.CostUnit {
+		return nil
+	}
+	return plan.IDs
 }

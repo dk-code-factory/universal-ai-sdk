@@ -14,6 +14,7 @@ func (i *Instance[K, T]) Submit(ctx context.Context, proposal Proposal[T]) (Subm
 }
 
 type buildPublication struct {
+	RebuildCost   *RebuildCost
 	Contributions contributions
 	Fence         uint64
 	Owner         string
@@ -107,6 +108,8 @@ func (i *Instance[K, T]) submit(ctx context.Context, proposal Proposal[T], origi
 			if e := validateRunFence(st, build); e != nil {
 				return e
 			}
+			p.RebuildCost = copyJSON(build.RebuildCost)
+			st.Runs[build.Run].RebuildCost = nil // Measurement ownership moves to the pending proposal.
 			p.Contributions = copyJSON(build.Contributions)
 			p.RunFence = build.Fence
 			p.RunOwner = build.Owner
@@ -348,12 +351,14 @@ func (i *Instance[K, T]) revise(ctx context.Context, id ProposalID, expectedRevi
 			return ErrConflict
 		}
 		if len(builds) > 0 {
+			p.RebuildCost = copyJSON(builds[0].RebuildCost)
 			if e := validateRunFence(st, builds[0]); e != nil {
 				return e
 			}
 		} else {
 			p.RunFence = 0
 			p.RunOwner = ""
+			p.RebuildCost = nil
 		}
 		p.Contributions = copyJSON(validation.Contributions)
 		p.State.Submission.Revision++
@@ -378,6 +383,8 @@ func (i *Instance[K, T]) revise(ctx context.Context, id ProposalID, expectedRevi
 	return receipt, nil
 }
 func (i *Instance[K, T]) CancelProposal(ctx context.Context, id ProposalID) error {
+	// Cancellation never invokes user ranking callbacks.
+	plan := i.pipeline.lastBudgetOrder()
 	apply := func(compact bool) error {
 		return i.pipeline.catalog.options.Store.update(ctx, func(st *storeState) error {
 			p := st.Proposals[id]
@@ -388,7 +395,7 @@ func (i *Instance[K, T]) CancelProposal(ctx context.Context, id ProposalID) erro
 				return ErrConflict
 			}
 			p.Fence++
-			return retainProposalOutcome(st, id, Cancelled, p.State.Decision, p.State.FailureCode, i.pipeline.policy.Budget.MaxBytes, compact)
+			return retainProposalOutcome(st, id, Cancelled, p.State.Decision, p.State.FailureCode, i.pipeline.policy.Budget.MaxBytes, compact, plan.order(st, p.Address))
 		})
 	}
 	err := apply(false)
@@ -545,14 +552,17 @@ func (i *Instance[K, T]) review(id ProposalID) {
 	}
 	defer func() {
 		if recover() != nil {
-			i.finishProposal(id, p.Fence, Failed, ReviewDecision{}, "callback_panic")
+			i.finishProposal(id, p.Fence, Failed, ReviewDecision{}, "callback_panic", p.RebuildCost)
 		}
 	}()
+	if p.RebuildCost == nil {
+		p.RebuildCost = &RebuildCost{Version: RebuildCostVersion, DefinitionRevision: p.DefinitionRevision, Base: p.State.Proposal.Base, ObservedAt: p.State.CreatedAt}
+	}
 	base := p.State.Proposal.Base
 	for attempt := 0; attempt <= i.pipeline.limits.MaxRevalidations; attempt++ {
 		view, e := i.OpenSnapshot(ctx, base)
 		if e != nil {
-			i.finishProposal(id, p.Fence, Failed, ReviewDecision{}, "base_unavailable")
+			i.finishProposal(id, p.Fence, Failed, ReviewDecision{}, "base_unavailable", p.RebuildCost)
 			return
 		}
 		defer view.Close()
@@ -568,24 +578,26 @@ func (i *Instance[K, T]) review(id ProposalID) {
 		})
 		if e != nil {
 			_ = view.Close()
-			i.finishProposal(id, p.Fence, Failed, ReviewDecision{}, "base_unavailable")
+			i.finishProposal(id, p.Fence, Failed, ReviewDecision{}, "base_unavailable", p.RebuildCost)
 			return
 		}
 		proposal, e := decodeProposal(i.pipeline.spec.Contract, p.State.Proposal)
 		if e != nil {
 			_ = view.Close()
-			i.finishProposal(id, p.Fence, Failed, ReviewDecision{}, "contract_invalid")
+			i.finishProposal(id, p.Fence, Failed, ReviewDecision{}, "contract_invalid", p.RebuildCost)
 			return
 		}
 		proposal.Base = base
 		key, e := i.typedKey()
 		if e != nil {
 			_ = view.Close()
-			i.finishProposal(id, p.Fence, Failed, ReviewDecision{}, "key_invalid")
+			i.finishProposal(id, p.Fence, Failed, ReviewDecision{}, "key_invalid", p.RebuildCost)
 			return
 		}
 		request := ReviewRequest[K, T]{Key: key, Proposal: proposal, Current: view, Origin: p.Origin, Grants: copyJSON(p.Grants)}
-		decision, e := i.pipeline.spec.Guard.Review(ctx, request)
+		decision, e := measureRebuildWork(ctx, p.RebuildCost, "review", func(workCtx context.Context) (ReviewDecision, error) {
+			return i.pipeline.spec.Guard.Review(workCtx, request)
+		})
 		if e == nil {
 			e = validateDecision(decision, len(proposal.Changes))
 			if encoded, err := json.Marshal(decision); err != nil || len(encoded) > i.pipeline.limits.MaxProposalBytes {
@@ -600,15 +612,17 @@ func (i *Instance[K, T]) review(id ProposalID) {
 				status = Interrupted
 				code = "review_interrupted"
 			}
-			i.finishProposal(id, p.Fence, status, ReviewDecision{}, code)
+			i.finishProposal(id, p.Fence, status, ReviewDecision{}, code, p.RebuildCost)
 			return
 		}
 		decision = copyJSON(decision)
 		if decision.Kind == ReportConflict && !conflictsGranted(decision.Conflicts, p.Grants) && i.pipeline.spec.Resolver != nil {
-			resolution, err := i.pipeline.spec.Resolver.Resolve(ctx, request, copyJSON(decision.Conflicts))
+			resolution, err := measureRebuildWork(ctx, p.RebuildCost, "resolve", func(workCtx context.Context) (Resolution[T], error) {
+				return i.pipeline.spec.Resolver.Resolve(workCtx, request, copyJSON(decision.Conflicts))
+			})
 			if err != nil {
 				_ = view.Close()
-				i.finishProposal(id, p.Fence, Failed, decision, "resolver_failed")
+				i.finishProposal(id, p.Fence, Failed, decision, "resolver_failed", p.RebuildCost)
 				return
 			}
 			switch resolution.Kind {
@@ -619,13 +633,13 @@ func (i *Instance[K, T]) review(id ProposalID) {
 			case ReplaceProposal:
 				if resolution.Proposal == nil {
 					_ = view.Close()
-					i.finishProposal(id, p.Fence, Failed, decision, "resolver_invalid")
+					i.finishProposal(id, p.Fence, Failed, decision, "resolver_invalid", p.RebuildCost)
 					return
 				}
 				raw, err := i.rawProposal(*resolution.Proposal)
 				if err != nil {
 					_ = view.Close()
-					i.finishProposal(id, p.Fence, Failed, decision, "replacement_invalid")
+					i.finishProposal(id, p.Fence, Failed, decision, "replacement_invalid", p.RebuildCost)
 					return
 				}
 				p.State.Proposal = raw
@@ -635,7 +649,7 @@ func (i *Instance[K, T]) review(id ProposalID) {
 				order, err := i.pipeline.budgetOrder(ctx)
 				if err != nil {
 					_ = view.Close()
-					i.finishProposal(id, p.Fence, Failed, decision, "replacement_invalid")
+					i.finishProposal(id, p.Fence, Failed, decision, "replacement_invalid", p.RebuildCost)
 					return
 				}
 				e = c.options.Store.update(ctx, func(st *storeState) error {
@@ -661,7 +675,7 @@ func (i *Instance[K, T]) review(id ProposalID) {
 					if errors.Is(e, ErrLimit) {
 						code = "retention_budget"
 					}
-					i.finishProposal(id, p.Fence, Failed, decision, code)
+					i.finishProposal(id, p.Fence, Failed, decision, code, p.RebuildCost)
 					return
 				}
 				_ = view.Close()
@@ -669,7 +683,7 @@ func (i *Instance[K, T]) review(id ProposalID) {
 			case Unresolved:
 			default:
 				_ = view.Close()
-				i.finishProposal(id, p.Fence, Failed, decision, "resolver_invalid")
+				i.finishProposal(id, p.Fence, Failed, decision, "resolver_invalid", p.RebuildCost)
 				return
 			}
 		}
@@ -685,14 +699,14 @@ func (i *Instance[K, T]) review(id ProposalID) {
 			case ReportConflict:
 				status = Conflicted
 			}
-			i.finishProposal(id, p.Fence, status, decision, "")
+			i.finishProposal(id, p.Fence, status, decision, "", p.RebuildCost)
 			return
 		}
 		var next SnapshotID
 		var published SnapshotID
 		order, err := i.pipeline.budgetOrder(ctx)
 		if err != nil {
-			i.finishProposal(id, p.Fence, Failed, decision, "budget_read_failed")
+			i.finishProposal(id, p.Fence, Failed, decision, "budget_read_failed", p.RebuildCost)
 			return
 		}
 		e = c.options.Store.update(ctx, func(st *storeState) error {
@@ -764,7 +778,7 @@ func (i *Instance[K, T]) review(id ProposalID) {
 				manifest = *live.Manifest
 			}
 			instance.Revision++
-			info := SnapshotInfo{ID: published, Address: i.address, Revision: instance.Revision, CreatedAt: now, Manifest: copyJSON(manifest), BuildKey: live.BuildKey}
+			info := SnapshotInfo{RebuildCost: copyJSON(p.RebuildCost), ID: published, Address: i.address, Revision: instance.Revision, CreatedAt: now, Manifest: copyJSON(manifest), BuildKey: live.BuildKey}
 			for _, record := range records {
 				encoded, err := json.Marshal(record)
 				if err != nil || len(encoded) > i.pipeline.limits.MaxRecordBytes {
@@ -820,6 +834,7 @@ func (i *Instance[K, T]) review(id ProposalID) {
 					}
 				}
 			}
+			live.RebuildCost = nil // The accepted snapshot now owns the immutable observation.
 			live.State.Proposal = p.State.Proposal
 			live.State.Status = Published
 			live.State.Decision = decision
@@ -830,7 +845,7 @@ func (i *Instance[K, T]) review(id ProposalID) {
 		})
 		if errors.Is(e, ErrStale) {
 			if i.pipeline.spec.Concurrency == RejectStale {
-				i.finishProposal(id, p.Fence, Conflicted, ReviewDecision{Kind: ReportConflict, Reason: "accepted head changed"}, "stale_base")
+				i.finishProposal(id, p.Fence, Conflicted, ReviewDecision{Kind: ReportConflict, Reason: "accepted head changed"}, "stale_base", p.RebuildCost)
 				return
 			}
 			base = next
@@ -850,13 +865,13 @@ func (i *Instance[K, T]) review(id ProposalID) {
 			if errors.Is(e, ErrCommitUncertain) {
 				return
 			}
-			i.finishProposal(id, p.Fence, status, decision, code)
+			i.finishProposal(id, p.Fence, status, decision, code, p.RebuildCost)
 			return
 		}
 		c.emit(Event{Kind: "proposal.published", Address: i.address, ProposalID: id, RunID: p.Origin.RunID, SnapshotID: published})
 		return
 	}
-	i.finishProposal(id, p.Fence, Conflicted, ReviewDecision{Kind: ReportConflict, Reason: "revalidation limit exceeded"}, "revalidation_limit")
+	i.finishProposal(id, p.Fence, Conflicted, ReviewDecision{Kind: ReportConflict, Reason: "revalidation limit exceeded"}, "revalidation_limit", p.RebuildCost)
 }
 func validateDecision(d ReviewDecision, changes int) error {
 	switch d.Kind {
@@ -886,7 +901,12 @@ func validateDecision(d ReviewDecision, changes int) error {
 	}
 	return nil
 }
-func (i *Instance[K, T]) finishProposal(id ProposalID, fence uint64, status ProposalStatus, d ReviewDecision, code string) {
+func (i *Instance[K, T]) finishProposal(id ProposalID, fence uint64, status ProposalStatus, d ReviewDecision, code string, costs ...*RebuildCost) {
+	// Terminal bookkeeping consumes a completed plan without calling user code.
+	plan := i.pipeline.lastBudgetOrder()
+	if code == "callback_panic" {
+		costs = nil
+	}
 	applied := false
 	actualStatus, actualCode := status, code
 	apply := func(compact bool) error {
@@ -896,7 +916,14 @@ func (i *Instance[K, T]) finishProposal(id ProposalID, fence uint64, status Prop
 			if p == nil || p.Owner != i.pipeline.catalog.owner || p.Fence != fence || p.State.Status != Reviewing {
 				return nil
 			}
-			if err := retainProposalOutcome(st, id, status, d, code, i.pipeline.policy.Budget.MaxBytes, compact); err != nil {
+			order := plan.order(st, p.Address)
+			if len(costs) > 0 && !compact {
+				p.RebuildCost = copyJSON(costs[0])
+				if err := pipelineBudget(st, p.Address, i.pipeline.policy.Budget.MaxBytes, order); err != nil {
+					return err
+				}
+			}
+			if err := retainProposalOutcome(st, id, status, d, code, i.pipeline.policy.Budget.MaxBytes, compact, order); err != nil {
 				return err
 			}
 			decision := st.Decisions[id]
