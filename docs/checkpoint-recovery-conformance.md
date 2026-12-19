@@ -6,8 +6,8 @@ The original private R01–R29 definitions referenced by #123 were unavailable a
 searching repository and published issue/PR evidence. C01–C29 below are new local
 labels, **not verified equivalents of that unavailable numbering**. This records
 the known contract and the provenance gap without asserting private requirements
-were checked. The parent acceptance audit below covers the published #44 obligations;
-#20 retains its separate epic audit.
+were checked. The child acceptance audit below covers the published #44 obligations;
+the epic audit covers #20 and its shared integration scenarios.
 
 ## Delivered child pins
 
@@ -76,6 +76,59 @@ fixtures use their installed public descriptors. The [boundary validation map](c
 covers inherited limits, shutdown joins and durability separation. Deterministic
 fixtures establish SDK behavior; authenticated live-provider recovery was not run
 and native conversation resume remains unsupported.
+
+## Epic #20 acceptance audit
+
+This audit starts from integrated commit
+`0b4aaf8b80aaee2b90986ef97ab7e3c9ea9a09b4`, after the D1 and D2 acceptance
+records were merged. It checks the published [#20 contract](https://github.com/dk-code-factory/universal-ai-sdk/issues/20).
+The child records cover their full acceptance criteria; the scenario table below
+checks their integration with the collaboration owners. Closed issue state alone
+is not evidence of behavior.
+
+| Child or epic dependency | Delivered implementation and acceptance evidence |
+| --- | --- |
+| D1 #43 | [PR185](https://github.com/dk-code-factory/universal-ai-sdk/pull/185), merge `f716b804907b0d408caf0a13f7ec9a0a3feed97c`; [D1 matrix](checkpoint-acceptance.md) covers all 36 children, atomic readback/terminal history, separate durability receipts, content off, faults and causal round trips. |
+| D2 #44 | [PR206](https://github.com/dk-code-factory/universal-ai-sdk/pull/206), merge `0b4aaf8b80aaee2b90986ef97ab7e3c9ea9a09b4`; the three-criterion audit above and twelve child pins cover exact caller rebinding, blocked uncertainty, host dispositions and separate fresh continuation. |
+| P1 #7 | [PR45](https://github.com/dk-code-factory/universal-ai-sdk/pull/45), merge `a30a79efa023c5788d44fad4351689c2561ff9a6`; typed failures, pure capability queries and optional backend interfaces, with strict recovery capability rejection in C03. |
+| E1 #14 | `collaboration_test.go` and `correlation_test.go` cover exclusive leases, channel lifecycle, synchronized snapshots and same-name instance attribution; C01 and C28–C29 retain those owners during recovery. |
+| E2 #15 | `collaboration_tools_test.go`, `collaboration_peers_test.go`, `collaboration_coordinator_test.go`, `collaboration_supervisor_test.go` and `collaboration_participants_test.go` cover prepared catalogs, infrastructure sender identity, routing, approvals and metadata; C16–C20 restore descriptive history under current host authority. |
+| E3 #16 | `collaboration_work_state_test.go`, `collaboration_delivery_test.go`, `collaboration_ownership_test.go`, `collaboration_liveness_integration_test.go` and `collaboration_limits_integration_test.go` cover work/report/status, delivery, physical ownership, liveness and lifetime limits; C09–C15 and C25–C27 integrate recovery. |
+| H1 #40 | [PR75](https://github.com/dk-code-factory/universal-ai-sdk/pull/75), merge `c77321afe2cec6b22f2097eab5951f045eb5c57d`; replacement suites and C09/C11 retain aliases, exact epochs, original outcomes and independent physical owners. |
+
+All five epic dependencies and both children are closed with merged implementation.
+The following rows correspond to #20's five completion criteria. Test selectors
+refer to assertions in the integrated tree; they do not claim a new execution.
+The delivery PR must record results on its final reviewed head before closure.
+
+| #20 completion criterion | Integration evidence |
+| --- | --- |
+| Every child implemented and reflected in its checklist | D1's 36 child deliveries are linked in its matrix; D2's twelve deliveries are pinned above. Both child issues have checked acceptance and delivery lists. Their native capability exclusions remain explicit. |
+| Every child meets public ownership, stable-tool, status-policy and failure contracts | D1 matrix plus the #44 acceptance/shared-contract audit above. `TestCollaborationToolsConstructionOrdersAndImmutableCatalog` compares actual advertised catalogs before/after binding and grants; `TestCollaborationExclusiveLeaseAndDetach` rejects unrelated string/content submissions and releases the lease without closing the Agent. C05–C07, C17, C20 and C28–C29 carry those rules into recovery. |
+| Required concurrent and failure scenarios pass | The scenario table below identifies the ordinary owners and checkpoint/recovery bridges. Full normal/race validation, including their original suites, is required. |
+| Host-only finalization; correct cancellation, partial results, unknown spending and terminal accounting | `TestAssignedWorkReportsRemainSeparateFromHostStatus`, `TestSupervisorStatusSuggestionsRemainHostPolicy`, `TestCheckpointResumeActualMultiAssigneeReportsTimersAndCounts` and `TestCheckpointAuthorityPendingCoordinatorAndSupervisorStayData` distinguish reports/native answers from host status. C08–C15 and C23–C26 preserve original terminal/physical/accounting facts; the financial subfamilies below retain the existing sole ledger/admission owners. |
+| Accurate examples/support and successful compatibility checks | The public recovery recipe runs both construction orders with content off/on; installed Room/Connection/Pipeline fixtures exercise the common public owners. The final verification commands below cover normal/race, vet, downstream compilation and offline examples; exact results belong to the delivery PR. Native live checks require separate opt-in. |
+
+| Required scenario | Ordinary assertions and checkpoint/recovery integration |
+| --- | --- |
+| Simultaneous peers | `TestRoomConcurrentPeerGroupsAndExactWork` submits both proposals while two distinct native tasks run, approves them in reverse order, checks exact recipients/work IDs and four ledger rows, and leaves completion to host policy. C18 retains exact routes without redelivering imported work. |
+| Duplicate configuration names | `TestCollaborationDrainCorrelationAndSnapshot` starts two instances of the same name and checks distinct task/instance correlation and accounting. `TestCheckpointPublicInstalledProfiles` starts same-name caller candidates; C05–C06 require exact handles/aliases rather than name substitution. |
+| Overlapping work | `TestWorkDeliveryExplicitOverlapReportsKeepExactWork` rejects another work's assignment identity and retains one separate report per work. `TestCheckpointResumeActualMultiAssigneeReportsTimersAndCounts` imports active and pending work, original reports, replaced slots, timers and counts in both tool modes. |
+| Stale decisions | `TestRoomDelayedDecisionUsesCurrentCommonRevisions` changes groups, grants, policy or membership and rejects old authority without a recipient turn. C16–C18 and C21–C25 recheck current policies, exact candidates, complete disposition targets and continuation read sets. |
+| Backpressure | `TestCollaborationOutputOverflowRecovery` checks admission/outcome/event overflow, typed failure, retained terminal snapshots and caller-owned inputs. C27–C29 cover recovered outputs, protected accepted-return capacity and physical shutdown joins. |
+| External closure | `TestWorkOwnershipExternalOldClosePreservesNewSlotAndBorrowedAgent` keeps original history and the successor slot after closing the old Agent, then verifies independent successor use after collaboration close. C21 and C29 reject final closure/read-set races and join actual recovered native/ledger owners. |
+| Replacement and stable aliases | `TestReplacementRepeatedAliasAllLiveStagesAndAtomicContinuation` checks both tool modes, exact new epochs and explicit continuation of repeated-alias pipeline stages. C09/C11 and the replaced variants of the multi-assignee Resume test preserve old and replacement attribution without recreating a factory call. |
+| Concurrency one | `TestPeerConcurrencyOneImmediateAndDuplicateReceipts` receives receipts while the source holds the only slot and creates one recipient delivery after release. `TestAssignedWorkConcurrencyOneImmediateReportsAndLateRouting` keeps aggregate status pending; `TestReplacementOutsideLocksAndNativePermitsAtConcurrencyOne` runs unrelated work while the factory waits. C07 and `TestCheckpointContinuationPolicyRaceHasNoNativePermit` retain policy waits outside native capacity. |
+
+These checks establish the published SDK contracts with trusted custom backends
+and cooperative offline fixtures. Bundled native HTTP collaboration calls still
+lack verified work provenance and are rejected; ordinary native Go tools remain
+separate. Native conversation resume is unsupported even when requested, and no
+authenticated live-provider recovery is claimed. Explicit old-runtime exclusion
+remains the caller's obligation. Original unknown spending, uncertain external
+effects and omitted content stay descriptive; a host disposition cannot rewrite
+them or resume a native conversation. The private R numbering provenance gap and
+the superseded compiler criterion remain recorded below.
 
 ## Published contract families
 
@@ -173,5 +226,6 @@ CI repeats root race, supporting race and actual-500 on separate runners. The
 new recovery main adds four executions to the offline collaboration checker.
 No authenticated live provider validation is authorized or implied. Record the
 independent review cycles, exact CI head/run and merge result before parent closure.
-The #44 delivery PR records its final review, CI and closure evidence. #20
-retains its separate epic audit. Fake tests do not establish native support.
+The #44 delivery PR records its final review, CI and closure evidence. The #20
+delivery PR records the final epic verification on its reviewed head. Fake tests
+do not establish native support.
