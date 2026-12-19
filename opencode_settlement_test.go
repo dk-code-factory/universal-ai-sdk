@@ -93,12 +93,17 @@ func TestOpenCodePreflightPreservesPendingInteractions(t *testing.T) {
 			decision := make(chan string, 1)
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if strings.HasSuffix(r.URL.Path, "/prompt") {
+					// An unread HTTP/1 request body can delay disconnect observation.
+					// Keep this failure path bounded independently of the client.
+					waitCtx, stop := context.WithTimeout(r.Context(), 2*time.Second)
+					defer stop()
 					select {
 					case answer := <-decision:
 						if answer != "once" && answer != "Go" {
 							t.Error("wrong preflight decision", answer)
 						}
-					case <-r.Context().Done():
+					case <-waitCtx.Done():
+						w.WriteHeader(http.StatusRequestTimeout)
 						return
 					}
 				}
@@ -384,5 +389,36 @@ func TestOpenCodeSettlementFailureKeepsChildCostUnknown(t *testing.T) {
 	response, err := r.Run(ctx, Request{AgentID: "a", TaskID: "one", Prompt: "hello"}, nil)
 	if err == nil || !strings.Contains(response.Text, ":hello") || response.Accounting == nil || response.Accounting.ReportedUSD != nil {
 		t.Fatal("incomplete asynchronous child snapshot reported parent-only cost", response, err)
+	}
+}
+
+func TestOpenCodeQueuedPromptIgnoresPrecedingExecution(t *testing.T) {
+	t.Parallel()
+	f := newOpenCodeFixture("private")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/prompt") {
+			parts := strings.Split(r.URL.Path, "/")
+			id := parts[len(parts)-2]
+			// Native background work can run before this queued prompt is promoted.
+			f.event("session.execution.started", id, map[string]any{})
+			f.event("session.text.delta", id, map[string]any{"assistantMessageID": "msg_old", "ordinal": 0, "delta": "secret-old-root"})
+			f.event("session.step.ended", id, map[string]any{"assistantMessageID": "msg_old", "tokens": map[string]int{"input": 999999}})
+			f.event("session.execution.failed", id, map[string]any{"error": map[string]string{"type": "provider.auth", "message": "secret-preceding-error"}})
+		}
+		f.ServeHTTP(w, r)
+	}))
+	t.Cleanup(server.Close)
+	r := &SDKRuntime{OpenCodeServer: OpenCodeServer{Endpoint: server.URL, Password: "private"}}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	t.Cleanup(func() { _ = r.CloseAgent(context.Background(), "a") })
+	if err := r.Start(ctx, Request{AgentID: "a", Agent: AgentConfig{Provider: OpenCode}}); err != nil {
+		t.Fatal(err)
+	}
+	response, err := r.Run(ctx, Request{AgentID: "a", TaskID: "one", Prompt: "hello"}, nil)
+	var usage map[string]float64
+	_ = json.Unmarshal(response.Usage, &usage)
+	if err != nil || !strings.Contains(response.Text, ":hello") || strings.Contains(response.Text, "secret-") || usage["inputTokens"] != 100 {
+		t.Fatal("preceding native execution replaced queued prompt outcome", response, err)
 	}
 }

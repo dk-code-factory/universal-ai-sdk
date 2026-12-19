@@ -105,6 +105,7 @@ func (n *nativeAgent) runOpenCode(ctx context.Context, input []map[string]any, e
 		callbacks.Unlock()
 	}
 	accepted, delivered, started := false, false, false
+	liveExecution := false
 	terminal := ""
 	terminalError := ""
 	consume := func(frame wireFrame) error {
@@ -165,19 +166,30 @@ func (n *nativeAgent) runOpenCode(ctx context.Context, input []map[string]any, e
 		case "session.inbox.delivered":
 			if e.InboxID == promptID {
 				delivered = true
+				started = liveExecution
 			}
 		case "session.execution.started":
-			started = true
+			liveExecution = true
+			if delivered {
+				started = true
+			}
 		case "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted":
-			if terminal == "" {
+			liveExecution = false
+			if delivered && terminal == "" {
 				terminal = frame.Method
 				terminalError = e.Error.Type
 			}
 		case "session.text.delta", "session.text.ended":
+			if !delivered {
+				return nil
+			}
 			if err = text.consume(frame.Method, e); err != nil {
 				return err
 			}
 		case "session.step.ended", "session.step.failed":
+			if !delivered {
+				return nil
+			}
 			if e.Tokens != nil && e.AssistantMessageID != "" {
 				usage[e.AssistantMessageID] = e.Tokens
 			}
@@ -187,6 +199,9 @@ func (n *nativeAgent) runOpenCode(ctx context.Context, input []map[string]any, e
 				cost = e.Cost
 			}
 		case "session.tool.input.started", "session.tool.called", "session.tool.progress", "session.tool.success", "session.tool.failed":
+			if !delivered {
+				return nil
+			}
 			if n.config.StreamOutput && e.ID != "" {
 				status := "running"
 				switch frame.Method {
