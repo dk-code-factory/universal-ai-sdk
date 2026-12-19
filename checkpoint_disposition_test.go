@@ -1,6 +1,7 @@
 package agents
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"reflect"
@@ -223,4 +224,22 @@ func TestCheckpointDispositionBoundsBeforeValidation(t *testing.T) {
 	_, err := h.ApplyWorkTransaction(context.Background(), tx)
 	journalError(t, err, ErrWorkLimit)
 	journalFailIf(t, validators.Load() != 0 || len(h.Snapshot().WorkOwnership.Transactions) != 0, "oversized evidence invoked validator or consumed history")
+}
+
+func TestCheckpointDispositionOriginNegotiatesBeforeFirstObservation(t *testing.T) {
+	h, _, _ := dispositionFixture(t, false, nil)
+	cut := capturedCheckpoint(t, h)
+	journalFailIf(t, !reflect.DeepEqual(cut.Header().RequiredFeatures, checkpointDispositionFeatures()), "new origin omitted reader boundary")
+	codec, err := newCheckpointDocumentCodec(checkpointReadLimits{})
+	journalError(t, err, nil)
+	// Model the preceding reader's supported feature inventory. Decode must fail
+	// during header negotiation, before interpreting the new recovery origin.
+	codec.schema.features = checkpointRecoveryFeatures()
+	_, err = codec.decode(bytes.NewReader(cut.Bytes()))
+	journalError(t, err, ErrCheckpointUnsupported)
+	d, err := checkpointDecodeDocument(cut.Payload(), checkpointReadLimits{})
+	journalError(t, err, nil)
+	d.Features = checkpointRecoveryFeatures()
+	err = checkpointValidateDocument(d, checkpointReadLimits{})
+	journalError(t, err, ErrCheckpointUnsupported)
 }

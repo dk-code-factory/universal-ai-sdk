@@ -247,7 +247,7 @@ func checkpointValidateDocument(d checkpointStateDocument, l checkpointReadLimit
 	}
 	foundRecovery := false
 	for recordIndex, r := range d.Journal.Records {
-		if r.HistoricalDisposition != nil && !dispositions {
+		if (r.HistoricalDisposition != nil || r.Recovery != nil && r.Recovery.SourceCheckpointID != "") && !dispositions {
 			return checkpointFailure(errCheckpointUnsupported, "disposition_feature", nil)
 		}
 		foundRecovery = foundRecovery || r.Recovery != nil

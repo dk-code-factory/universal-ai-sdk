@@ -229,6 +229,6 @@ payloads conflict. A later decision needs a new ID and the latest target's
 `ObservationRevision`. Successful observations enter D1 atomically before their
 in-memory effects. Only a separate explicit checkpoint/store operation establishes
 durability. Recapture and another recovery retain observations with their original
-provenance; a new incarnation requires new exact targets. Captures containing
+provenance; a new incarnation requires new exact targets. Captures containing the extended recovery origin or
 these observations require `historical_dispositions_v1`; older readers reject it.
 Native resume remains unsupported, and fresh continuation remains tracked in #121.
