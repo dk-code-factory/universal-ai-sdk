@@ -15,6 +15,10 @@ import time
 
 repo = Path(sys.argv[1])
 expected = {
+    'recovery': [r'recovery old=1 fresh=1 old-ledger=1 fresh-ledger=1 borrowed-open=true content=false durability=false'],
+    'recovery-bridge': [r'recovery old=1 fresh=1 old-ledger=1 fresh-ledger=1 borrowed-open=true content=false durability=false'],
+    'recovery-content': [r'recovery old=1 fresh=1 old-ledger=1 fresh-ledger=1 borrowed-open=true content=true durability=false'],
+    'recovery-bridge-content': [r'recovery old=1 fresh=1 old-ledger=1 fresh-ledger=1 borrowed-open=true content=true durability=false'],
     'checkpoint': [r'checkpoint admission=memory durability=confirmed generation=2 reopened=pending confirm=explicit read=inert content=off native=1 ledger=1'],
     'checkpoint-content': [r'checkpoint admission=memory durability=confirmed generation=2 reopened=pending confirm=explicit read=inert content=work_messages native=1 ledger=1'],
     'prebound': [r'prebound admission=accepted model_claim=refused native=evidence host=completed settled=true events=[1-9][0-9]*', r'ledger tasks=1 reported_usd=unknown'],
@@ -64,8 +68,10 @@ for name, patterns in expected.items():
     argv = ['go', 'run']
     if os.environ.get('COLLAB_EXAMPLE_RACE') == '1':
         argv.append('-race')
-    argv.append('./examples/collaboration/' + ('checkpoint' if name == 'checkpoint-content' else name))
-    if name == 'checkpoint-content':
+    argv.append('./examples/collaboration/' + ('recovery' if name.startswith('recovery') else 'checkpoint' if name == 'checkpoint-content' else name))
+    if name.startswith('recovery') and 'bridge' in name:
+        argv.append('-bridge')
+    if name == 'checkpoint-content' or name.startswith('recovery') and 'content' in name:
         argv.append('-content')
     start = datetime.datetime.now(datetime.timezone.utc).isoformat()
     child = subprocess.Popen(argv, cwd=repo, stdout=subprocess.PIPE,

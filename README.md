@@ -256,7 +256,7 @@ Top-level tests run in parallel, with Go's default limits for concurrent tests
 and packages. Tests that measure process-wide allocation or goroutine counts
 run in isolated subprocesses. Subtests that share a fixture retain their ordering.
 CI runs the root package, supporting packages and the 500-work checkpoint
-capacity test on separate runners, on both supported Go versions.
+capacity test on separate runners, using the latest stable Go release.
 
 The [collaboration guide](docs/collaboration.md) explains channel ownership,
 host work completion and borrowed-agent lifetime. The [offline collaboration
