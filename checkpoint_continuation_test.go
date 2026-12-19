@@ -273,46 +273,62 @@ func TestCheckpointContinuationPolicyRaceHasNoNativePermit(t *testing.T) {
 }
 
 func TestCheckpointContinuationOriginalFIFOAndFailure(t *testing.T) {
-	input := make(chan Work, 1)
-	requests := make(chan Request, 2)
-	release := make(chan struct{})
-	var once sync.Once
-	finish := func() { once.Do(func() { close(release) }) }
-	h, _, _, _ := continuationFixture(t, false, false, func(context.Context, WorkTransaction, WorkOwnershipSnapshot) error { return nil }, backendFunc(func(ctx context.Context, r Request, _ func(Event)) (Response, error) {
-		requests <- r
-		if r.WorkID == "original" {
-			select {
-			case <-release:
-			case <-ctx.Done():
-				return Response{}, ctx.Err()
+	for _, mode := range []WorkDeliveryMode{WorkDeliveryFIFO, WorkDeliveryOverlap} {
+		t.Run(string(mode), func(t *testing.T) {
+			input := make(chan Work, 1)
+			requests := make(chan Request, 2)
+			release := make(chan struct{})
+			var once sync.Once
+			finish := func() { once.Do(func() { close(release) }) }
+			h, _, _, _ := continuationFixture(t, false, false, func(context.Context, WorkTransaction, WorkOwnershipSnapshot) error { return nil }, backendFunc(func(ctx context.Context, r Request, _ func(Event)) (Response, error) {
+				requests <- r
+				if r.WorkID == "original" {
+					select {
+					case <-release:
+					case <-ctx.Done():
+						return Response{}, ctx.Err()
+					}
+					return Response{Accounting: partialLimitAccounting()}, errors.New("original fresh failure")
+				}
+				return Response{Text: "new work"}, nil
+			}), func(o *CollaborationOptions) {
+				o.Work = input
+				o.Delivery = &WorkDeliveryOptions{Mode: mode, MaxActive: 2}
+				if mode == WorkDeliveryFIFO {
+					o.Delivery.MaxActive = 1
+				}
+			})
+			t.Cleanup(finish)
+			enqueue := func() {
+				input <- Work{ID: "newer", Assignee: "a", Goal: "independent new work"}
+				journalFailIf(t, !collabReceive(t, h.Admissions()).Admitted, "newer work rejected")
 			}
-			return Response{Accounting: partialLimitAccounting()}, errors.New("original fresh failure")
-		}
-		return Response{Text: "new work"}, nil
-	}), func(o *CollaborationOptions) {
-		o.Work = input
-		o.Delivery = &WorkDeliveryOptions{Mode: WorkDeliveryFIFO, MaxActive: 1}
-	})
-	t.Cleanup(finish)
-	input <- Work{ID: "newer", Assignee: "a", Goal: "independent new work"}
-	journalFailIf(t, !collabReceive(t, h.Admissions()).Admitted, "newer work rejected")
-	_, err := h.ApplyWorkTransaction(context.Background(), dispositionTransaction(t, h, "resolved"))
-	journalError(t, err, nil)
-	_, err = h.ApplyWorkTransaction(context.Background(), continuationTransaction(t, h, "fresh"))
-	journalError(t, err, nil)
-	first := collabReceive(t, requests)
-	journalFailIf(t, first.WorkID != "original", "did not use original oldest eligible order", first.WorkID)
-	select {
-	case unexpected := <-requests:
-		t.Fatal("FIFO overlapped unsettled original", unexpected)
-	default:
+			if mode == WorkDeliveryFIFO {
+				enqueue()
+			}
+			_, err := h.ApplyWorkTransaction(context.Background(), dispositionTransaction(t, h, "resolved"))
+			journalError(t, err, nil)
+			_, err = h.ApplyWorkTransaction(context.Background(), continuationTransaction(t, h, "fresh"))
+			journalError(t, err, nil)
+			first := collabReceive(t, requests)
+			journalFailIf(t, first.WorkID != "original", "did not use original oldest eligible order", first.WorkID)
+			if mode == WorkDeliveryOverlap {
+				enqueue()
+				collabEventually(t, func() bool { return h.Snapshot().Delivery.Active == 2 })
+			}
+			select {
+			case unexpected := <-requests:
+				t.Fatal("instance overlapped unsettled original", unexpected)
+			default:
+			}
+			finish()
+			journalFailIf(t, collabReceive(t, h.Outcomes()).WorkID != "original", "fresh failure lost outcome")
+			second := collabReceive(t, requests)
+			journalFailIf(t, second.WorkID != "newer" || second.AgentID != first.AgentID || second.TaskID == first.TaskID, "successor changed identity", second)
+			journalFailIf(t, collabReceive(t, h.Outcomes()).WorkID != "newer", "dispatcher failed to advance after failure")
+			capturedCheckpoint(t, h)
+		})
 	}
-	finish()
-	journalFailIf(t, collabReceive(t, h.Outcomes()).WorkID != "original", "fresh failure lost outcome")
-	second := collabReceive(t, requests)
-	journalFailIf(t, second.WorkID != "newer" || second.AgentID != first.AgentID || second.TaskID == first.TaskID, "FIFO successor changed identity", second)
-	journalFailIf(t, collabReceive(t, h.Outcomes()).WorkID != "newer", "FIFO failed to advance after failure")
-	capturedCheckpoint(t, h)
 }
 
 func TestCheckpointContinuationPipelineFreshInputsAndEpochs(t *testing.T) {
