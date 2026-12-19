@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -764,5 +765,177 @@ func TestClaudeBridgeCancellationDuringNativeInitialize(t *testing.T) {
 			t.Fatal("cancelled startup process stayed live")
 		case <-tick.C:
 		}
+	}
+}
+
+// Signal the actual service-side pipe write, rather than just client delivery.
+type claudeBridgeObservedInput struct {
+	io.WriteCloser
+	entered, returned chan struct{}
+}
+
+func (w *claudeBridgeObservedInput) Write(data []byte) (int, error) {
+	if len(data) <= 1<<20 {
+		return w.WriteCloser.Write(data)
+	}
+	close(w.entered)
+	defer close(w.returned)
+	return w.WriteCloser.Write(data)
+}
+
+func TestClaudeBridgeCancellationUnblocksNativeInput(t *testing.T) {
+	for _, overflow := range []bool{false, true} {
+		t.Run(map[bool]string{false: "cancellation", true: "backlog-overflow"}[overflow], func(t *testing.T) {
+			marker := filepath.Join(t.TempDir(), "stdin-stopped")
+			provider := fixtureRuntime(t, Claude, "FIXTURE_CLAUDE_BLOCK_STDIN="+marker)
+			token := strings.Repeat("t", 32)
+			service, err := NewClaudeService(provider, token, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			entered, writeReturned := make(chan struct{}), make(chan struct{})
+			launched := make(chan *connection, 1)
+			service.launch = func(ctx context.Context, start claudeBridgeStart) (*connection, error) {
+				process, err := service.launchNative(ctx, start)
+				if err == nil {
+					process.stdin = &claudeBridgeObservedInput{WriteCloser: process.stdin, entered: entered, returned: writeReturned}
+					launched <- process
+				}
+				return process, err
+			}
+			host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == "DELETE" {
+					// Never let DELETE reach session.stop: socket observation must own cleanup.
+					http.Error(w, "unavailable", http.StatusServiceUnavailable)
+					return
+				}
+				service.ServeHTTP(w, r)
+			}))
+			runtime := &SDKRuntime{ClaudeServer: ClaudeServer{Endpoint: "ws" + strings.TrimPrefix(host.URL, "http") + "/v1/conversations", BearerToken: token}}
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			work, stop := context.WithCancel(ctx)
+			finished, returned := make(chan error, 1), make(chan struct{})
+			var client *connection
+			running := false
+			t.Cleanup(func() {
+				stop()
+				cleanup, done := context.WithTimeout(context.Background(), 5*time.Second)
+				defer done()
+				// Explicit service stop also bounds cleanup when the regression fails.
+				if err := service.Close(cleanup); err != nil {
+					t.Error(err)
+				}
+				_ = runtime.CloseAgent(cleanup, "blocked-input")
+				host.Close()
+				if running {
+					select {
+					case <-returned:
+					case <-cleanup.Done():
+						t.Error("blocked input run cleanup did not drain")
+					}
+				}
+				if client != nil {
+					select {
+					case <-client.closeDone:
+					case <-cleanup.Done():
+						t.Error("blocked input connection cleanup did not drain")
+					}
+				}
+			})
+			request := Request{AgentID: "blocked-input", Agent: AgentConfig{Provider: Claude}, Prompt: strings.Repeat("x", 3<<20)}
+			if err := runtime.Start(ctx, request); err != nil {
+				t.Fatal(err)
+			}
+			runtime.mu.Lock()
+			client = runtime.agents[request.AgentID].conn
+			runtime.mu.Unlock()
+			var process *connection
+			select {
+			case process = <-launched:
+			case <-ctx.Done():
+				t.Fatal("service did not launch native process")
+			}
+			tick := time.NewTicker(time.Millisecond)
+			defer tick.Stop()
+			for {
+				if _, err := os.Stat(marker); err == nil {
+					break
+				}
+				select {
+				case <-tick.C:
+				case <-ctx.Done():
+					t.Fatal("native fixture did not stop consuming stdin")
+				}
+			}
+			running = true
+			go func() { defer close(returned); _, err := runtime.Run(work, request, nil); finished <- err }()
+			select {
+			case <-entered:
+			case <-ctx.Done():
+				t.Fatal("large message did not reach native stdin write")
+			}
+			select {
+			case <-writeReturned:
+				t.Fatal("pipe-filling write unexpectedly completed before cancellation")
+			default:
+			}
+			service.mu.Lock()
+			var sessionDone <-chan struct{}
+			for _, session := range service.sessions {
+				sessionDone = session.done
+			}
+			service.mu.Unlock()
+			if sessionDone == nil {
+				t.Fatal("native conversation vanished before cancellation")
+			}
+			if overflow {
+				// With the native writer blocked, the 257th queued frame must fail the
+				// bounded backlog rather than blocking the independent socket reader.
+				for i := 0; i < 257; i++ {
+					if err := client.send(map[string]any{"type": "control_response", "response": map[string]any{"request_id": i}}); err != nil {
+						break
+					}
+				}
+			} else {
+				stop()
+			}
+			select {
+			case err := <-finished:
+				want := error(context.Canceled)
+				if overflow {
+					want = ErrConversationLost
+				}
+				if !errors.Is(err, want) {
+					t.Fatal("blocked input failure lost expected category", err, want)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("blocked input failure did not return")
+			}
+			select {
+			case <-sessionDone:
+			case <-time.After(2 * time.Second):
+				t.Fatal("socket disconnect did not join blocked native input without DELETE")
+			}
+			select {
+			case <-process.exited:
+			default:
+				t.Fatal("service released admission before native process exit")
+			}
+			select {
+			case <-writeReturned:
+			default:
+				t.Fatal("service released admission before native writer joined")
+			}
+			service.mu.Lock()
+			remaining := len(service.sessions)
+			service.mu.Unlock()
+			if remaining != 0 {
+				t.Fatal("cancelled blocked input retained admission", remaining)
+			}
+			if _, err := runtime.Run(ctx, request, nil); !errors.Is(err, ErrConversationLost) {
+				t.Fatal("cancelled conversation allowed replay", err)
+			}
+		})
 	}
 }

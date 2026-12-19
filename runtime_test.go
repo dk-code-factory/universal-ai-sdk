@@ -182,6 +182,14 @@ func TestNativeFixture(t *testing.T) {
 				}
 				fixtureCheckOutputSchema(outputSchema)
 				send(map[string]any{"type": "control_response", "response": map[string]any{"subtype": "success", "request_id": str("request_id"), "response": map[string]any{}}})
+				if marker := os.Getenv("FIXTURE_CLAUDE_BLOCK_STDIN"); marker != "" {
+					if os.WriteFile(marker, nil, 0600) != nil {
+						os.Exit(38)
+					}
+					// Keep stdout open while never decoding another stdin message.
+					time.Sleep(time.Hour)
+					return
+				}
 				continue
 			}
 			if str("type") != "user" {

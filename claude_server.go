@@ -256,10 +256,35 @@ func (s *ClaudeService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			_ = ws.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseProtocolError, "native read failed or frame exceeded limit"), time.Now().Add(time.Second))
 		}
 	}()
-	defer process.close()
 	if readyErr != nil || closed {
+		process.close()
 		return
 	}
+	// Keep the sole socket reader independent of native stdin backpressure.
+	// A full bounded backlog fails the conversation instead of preventing that
+	// reader from observing disconnect. The writer preserves frame order.
+	inputs := make(chan []byte, 256)
+	inputDone := make(chan struct{})
+	go func() {
+		defer close(inputDone)
+		defer ws.Close()
+		for {
+			select {
+			case frame := <-inputs:
+				if _, err := process.stdin.Write(frame); err != nil {
+					return
+				}
+			case <-process.ctx.Done():
+				return
+			}
+		}
+	}()
+	defer func() {
+		// Closing stdin and killing the group unblocks an in-flight pipe write.
+		// Join both forwarding directions before releasing the admission slot.
+		process.close()
+		<-inputDone
+	}()
 	_ = ws.SetReadDeadline(time.Time{})
 	for {
 		kind, frame, err := ws.ReadMessage()
@@ -272,10 +297,14 @@ func (s *ClaudeService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return
 		}
-		if _, err = process.stdin.Write(append(compact, '\n')); err != nil {
+		select {
+		case inputs <- append(compact, '\n'):
+		default:
+			_ = ws.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "native input backlog exceeded"), time.Now().Add(time.Second))
 			return
 		}
 	}
+
 }
 
 func claudeBridgeStartFailure(ws *websocket.Conn, err error) {

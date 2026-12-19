@@ -191,8 +191,8 @@ func (r *SDKRuntime) openClaudeConnection(ctx context.Context, n *nativeAgent, e
 	}
 	base.Path = "/v1/conversations/" + ready.ID
 	c.httpClose = func() {
-		// Disconnect first so a stalled DELETE cannot keep the native process
-		// running. The service owns cleanup on disconnect independently of HTTP.
+		// Disconnect first. The service socket reader remains independent of
+		// native stdin writes and joins both forwarding directions on disconnect.
 		_ = ws.Close()
 		defer cancelShutdown()
 		// DELETE acknowledges physical process cleanup. Failure still poisons the

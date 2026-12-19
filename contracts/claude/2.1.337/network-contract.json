@@ -31,7 +31,7 @@
     "documentation": "sdks/claude-server.md",
     "reconnect": "unsupported; no prompt replay, durable event cursor or settlement inference",
     "inputBound": "MaxEventBytes bounds native output only. Authenticated input preserves native stdin size behavior by default; optional explicit service MaxInputBytes / CLI --max-input-bytes policy is independent and can reject otherwise admitted content. Shared8MiB pre-encoding content can exceed16MiB after JSON escaping.",
-    "shutdown": "Close WebSocket before DELETE; server disconnect independently kills/joins native process. Caller context bounds acknowledgement wait, with lost partial recovery and explicit error on uncertainty; no successful settlement inference."
+    "shutdown": "Close WebSocket before DELETE; independent socket reads observe disconnect even during blocked native stdin writes, kill/join the native process and join the FIFO input writer before releasing admission. Input backlog is bounded at256 frames and overflow terminates the conversation without replay. Caller context bounds acknowledgement wait, with lost partial recovery and explicit error on uncertainty; no successful settlement inference."
   },
   "validationLimits": "Deterministic fixture subprocesses establish bridge and shared adapter conformance. Opt-in TestLiveSmokeClaude exercises installed pinned runtime, tools and follow-ups; live validation is not part of ordinary tests and was not run for this migration. Model behavior, credentials, entitlements and production network deployment are not certified by fixtures. Existing provider limits remain documented in sdks/claude.md."
 }
