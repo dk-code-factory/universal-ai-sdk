@@ -6,7 +6,8 @@ The original private R01–R29 definitions referenced by #123 were unavailable a
 searching repository and published issue/PR evidence. C01–C29 below are new local
 labels, **not verified equivalents of that unavailable numbering**. This records
 the known contract and the provenance gap without asserting private requirements
-were checked. Parent closure needs its own audit of these published obligations.
+were checked. The parent acceptance audit below covers the published #44 obligations;
+#20 retains its separate epic audit.
 
 ## Delivered child pins
 
@@ -26,7 +27,55 @@ not an assertion that every later regression test existed at the initial pin.
 | #120 exact dispositions | [PR202](https://github.com/dk-code-factory/universal-ai-sdk/pull/202) | `c477a5fff0af160030079f6480af1ba58a2fbd03` |
 | #121 fresh continuation | [PR203](https://github.com/dk-code-factory/universal-ai-sdk/pull/203) | `5fa8a1c76dc2937f8f415a17aff20adc5da1c3ed` |
 | #122 boundaries/durability | [PR204](https://github.com/dk-code-factory/universal-ai-sdk/pull/204) | `55587bca66c1de95404dbae48513d3ad8130c85a` |
-| #123 public recipes/map | This delivery | Record reviewed head, CI and merge pin in its PR. |
+| #123 public recipes/map | [PR205](https://github.com/dk-code-factory/universal-ai-sdk/pull/205) | `f1bd14fb6adb0565511df7967e9d3cf8eb0e8e1e` |
+
+## Parent #44 acceptance audit
+
+The audit starts from integrated commit
+`f1bd14fb6adb0565511df7967e9d3cf8eb0e8e1e`, after all twelve deliveries above.
+It checks the published behavior against the actual owners and assertions, rather
+than inferring completion from closed child issues. Each dependency is also merged:
+
+| Dependency | Delivery | Merge commit | Recovery integration evidence |
+| --- | --- | --- | --- |
+| #7 typed errors/capabilities | [PR45](https://github.com/dk-code-factory/universal-ai-sdk/pull/45) | `a30a79efa023c5788d44fad4351689c2561ff9a6` | Public preparation errors and explicit unsupported native opt-ins; C03. |
+| #43 journal/checkpoints | [PR185](https://github.com/dk-code-factory/universal-ai-sdk/pull/185) | `f716b804907b0d408caf0a13f7ec9a0a3feed97c` | Immutable source/readback, coherent recapture, explicit later durability; C04, C29 and [D1 acceptance](checkpoint-acceptance.md). |
+| #40 caller-created replacement | [PR75](https://github.com/dk-code-factory/universal-ai-sdk/pull/75) | `c77321afe2cec6b22f2097eab5951f045eb5c57d` | Canonical assignment/epoch and physical owners preserve replaced lineage; C09, C11. |
+
+The following rows correspond exactly to #44's three acceptance criteria. Test
+names identify assertions in the integrated tree; validation commands and their
+results belong to the final reviewed PR head.
+
+| #44 criterion | Owner and observable evidence |
+| --- | --- |
+| Completed checkpoint work cannot run again through resume. | `checkpoint_resume_import.go` imports historical work into the common core; `checkpoint_continuation.go` rejects terminal work. `TestCheckpointResumeActualCompletedAndExactRetry` checks retained terminal result/original AgentID, one original backend call, no republished historical outcome, rejected duplicate work ID, exact Resume retry and recapture into another incarnation. `TestCheckpointContinuationTerminalAndOriginalLimits` also rejects an explicit terminal continuation. |
+| Unresolved work remains blocked until an explicit revision-checked host disposition. | `checkpoint_physical_stage.go` reconstructs canonical historical fences. `checkpoint_disposition.go` compares the complete source/incarnation/work/fence/ownership/operation target before host validation and final commit. `TestCheckpointDispositionRejectsStaleAndIncomplete`, `TestCheckpointDispositionIndependentOutcomesAndRecheck` and `TestCheckpointContinuationPreacceptRejections` distinguish stale or partial dispositions, independent blockers, policy invalidation and rejected continuation with zero new model calls. A disposition records an observation; fresh continuation is a separate host transaction with new content. |
+| Incompatible versions, stale bindings, and missing policies fail before model execution. | `checkpoint_preparation.go` reuses the strict reader and known source policy requirements; `checkpoint_reservation.go` reserves the complete prepared caller cohort; `checkpoint_authority_stage.go` requires current implementations before Resume commits. `TestCheckpointPreparationStrictPublicSourceReads` rejects major/minor/profile/features/revisions, `TestCheckpointReservationRejectsCompleteSetAtomically` checks stale/duplicate/busy/leased/unprepared candidates without partial reservation or host validation, and `TestCheckpointAuthorityCurrentImplementationsAndTerminalInterpretation` rejects absent/mismatched policy identities or implementations while the core stays inert. `TestCheckpointPublicInstalledProfiles` exercises public profile and semantic-version rejection. |
+
+## Shared contracts and required scenarios
+
+These are the shared obligations in #44 and the two tool construction orders in
+#20. C01–C29 and the financial table below retain more detailed selectors.
+
+| Published obligation/scenario | Integrated evidence and scope |
+| --- | --- |
+| Existing Message/Wait/Results/OnEvent/Backend API, structured content and admission | C01 and C10; `checkpoint_api_external_test.go` preserves positional Task, comparable AgentStatus and custom Backend fixtures; both downstream scripts compile external consumers. The ordinary task, streaming and content suites remain required. |
+| Stable collaboration/work/participant/instance identity; host status authority | C09, C20; `TestCheckpointPhysicalActualH1Lineage`, `TestCheckpointResumeActualMultiAssigneeReportsTimersAndCounts`, `TestCheckpointAuthorityPendingCoordinatorAndSupervisorStayData` and public profile tests retain original identity, individual outcomes and host-pending work after native completion. |
+| Both construction orders; no attachment-time tool installation; exclusive borrowed ownership | C05–C07; reservation, Resume, disposition, continuation and public consumers exercise prebound tools and a bridge installed before Start. `TestCheckpointReservationRejectsCompleteSetAtomically` rejects wrong catalogs, handles, aliases and existing leases. Caller-started agents remain caller-owned through close. |
+| Coordination outside native slots; finite lifetime; partial/unknown spending; once-only terminal accounting | C07, C10, C13–C15, C27, C29; held-policy and shutdown tests inspect actual native/ledger owners; all 16 original spending tests and recovery bridges below remain required. Imported spending is descriptive and never restores an active financial reservation or adds a charge. |
+| Caller input ownership, SDK output closure, submission versus admission, backpressure snapshots | C28–C29; `TestCheckpointRecoveryAbandonedOutputsAndInputOwnership` checks nil/closed/overflow inputs, Err/Done, drained closed outputs, retained blockers, open caller channels and borrowed agents. The ordinary collaboration suite retains admission/outcome semantics. |
+| Exact host routing and infrastructure sender identity; peer receipts do not wait for a model | C17–C18; `TestCheckpointAuthorityActualExactDeliveryRecipients` and `TestCheckpointResumePeerDeliveryAndLostEvidence` preserve approved routes and do not replay pending delivery. Original peer/coordinator tests retain sender stamping and receipt behavior. |
+| Stable schemas and explicit fresh grants; native turns serialized; replacement aliases preserved | C09, C17, C26; reservation validates prepared catalogs, authority stages current grants and approvals, and continuation uses ordinary FIFO/native admission owners. `TestCheckpointContinuationOriginalFIFOAndFailure` and `TestCheckpointContinuationPipelineFreshInputsAndEpochs` exercise fresh task ordering and exact epochs. |
+| Completed/pending/in-flight/replaced round trips and caller-rebound fake agents | C08–C12, C19, C21; actual completed and post-cut-effect Resume tests, `TestCheckpointPhysicalActualH1Lineage`, `TestCheckpointResumePublicReplacementConfiguration` and the public recovery recipe retain historical slots and blocked uncertainty across recapture. |
+| Ownership conflicts, retry and crash-after-effect safety | C06, C12, C21–C25; reservation conflict tests, concurrent exact Resume retry, exact disposition retry and `TestCheckpointResumeOldCutAfterRealPostCutEffect` prove that a real post-cut side effect is neither rediscovered nor replayed from the older cut. Callback/wrapped-effect/liveness evidence-loss tests retain independent unresolved fences. |
+| Native opt-ins and no implicit restore/replay | C02–C03, C12, C22; preparation and Resume reject `NativeResume: true` with unsupported-feature errors, even if capabilities advertise support. The host must actually exclude all old-runtime activity until recovery closes. Summary handoff stays separate; no cross-provider or native-context restoration is promised. |
+
+The public recipe covers both construction orders and content disabled/enabled
+using actual fake-backed tasks and ledger entries. Room, Connection and Pipeline
+fixtures use their installed public descriptors. The [boundary validation map](checkpoint-recovery-validation.md)
+covers inherited limits, shutdown joins and durability separation. Deterministic
+fixtures establish SDK behavior; authenticated live-provider recovery was not run
+and native conversation resume remains unsupported.
 
 ## Published contract families
 
@@ -95,8 +144,9 @@ The module currently requires Go 1.27.5. [PR201](https://github.com/dk-code-fact
 superseded #123's older Go1.22 compile criterion with latest-stable-only CI and
 `GOTOOLCHAIN=local`. This delivery preserves that later policy and source-level
 compatibility fixtures. **Go1.22 compilation is not claimed or passed.** The
-unavailable original R numbering and older compiler criterion remain explicit
-source limitations for the parent audit; neither is hidden by green tests.
+unavailable original R numbering remains an explicit provenance limitation.
+The older compiler criterion is superseded by the later published policy;
+neither Go1.22 support nor equivalence to private requirements is claimed.
 
 Use the installed Go 1.27.5 binary on PATH with `GOTOOLCHAIN=local`. On the final
 reviewed head, record each command's result separately in the delivery PR:
@@ -123,4 +173,5 @@ CI repeats root race, supporting race and actual-500 on separate runners. The
 new recovery main adds four executions to the offline collaboration checker.
 No authenticated live provider validation is authorized or implied. Record the
 independent review cycles, exact CI head/run and merge result before parent closure.
-This delivery does not close #44 or #20 or equate native support with fake tests.
+The #44 delivery PR records its final review, CI and closure evidence. #20
+retains its separate epic audit. Fake tests do not establish native support.
