@@ -244,6 +244,8 @@ func TestAntigravityBridgeUnconfirmedShutdownIsFailure(t *testing.T) {
 }
 
 func TestAntigravityBridgeAdmittedContentSurvivesJSONExpansion(t *testing.T) {
+	t.Parallel()
+
 	for _, borrowed := range []bool{false, true} {
 		t.Run(map[bool]string{false: "owned", true: "borrowed"}[borrowed], func(t *testing.T) {
 			var runtime *SDKRuntime
@@ -515,6 +517,8 @@ func TestAntigravityBridgeTaskCancellationWithStalledDeletion(t *testing.T) {
 }
 
 func TestAntigravityBridgeCancelledStartup(t *testing.T) {
+	t.Parallel()
+
 	for _, phase := range []string{"upgrade", "readiness"} {
 		t.Run(phase, func(t *testing.T) {
 			entered, release, returned := make(chan struct{}), make(chan struct{}), make(chan struct{})
@@ -584,6 +588,8 @@ func TestAntigravityBridgeCancelledStartup(t *testing.T) {
 }
 
 func TestAntigravityBridgeCancellationDuringNativeInitialize(t *testing.T) {
+	t.Parallel()
+
 	marker := filepath.Join(t.TempDir(), "initialize-ready")
 	runtime, service, _ := fixtureAntigravityService(t, 1, "FIXTURE_ACP_INIT_HANG="+marker)
 	release, returned := make(chan struct{}), make(chan struct{})
@@ -674,6 +680,8 @@ func (w *antigravityBridgeObservedInput) Write(data []byte) (int, error) {
 }
 
 func TestAntigravityBridgeCancellationUnblocksNativeInput(t *testing.T) {
+	t.Parallel()
+
 	for _, overflow := range []bool{false, true} {
 		t.Run(map[bool]string{false: "cancellation", true: "backlog-overflow"}[overflow], func(t *testing.T) {
 			marker := filepath.Join(t.TempDir(), "stdin-stopped")

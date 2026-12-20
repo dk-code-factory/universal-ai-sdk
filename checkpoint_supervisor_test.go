@@ -324,10 +324,12 @@ func testCheckpointSupervisorAdmissionRejected(t *testing.T, options SupervisorO
 }
 
 func TestCheckpointSupervisorDuplicateStatus(t *testing.T) {
+	t.Parallel()
 	testSupervisorDuplicateStatusSuggestion(t, &CheckpointJournalOptions{MaxValidationBytes: 4 << 30})
 }
 
 func TestCheckpointSupervisorEveryDecision(t *testing.T) {
+	t.Parallel()
 	testSupervisorEveryDecision(t, &CheckpointJournalOptions{MaxValidationBytes: 4 << 30})
 }
 

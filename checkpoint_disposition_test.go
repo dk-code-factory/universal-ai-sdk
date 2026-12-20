@@ -66,6 +66,8 @@ func dispositionTransaction(t *testing.T, h *Collaboration, id string) WorkTrans
 	return tx
 }
 func TestCheckpointDispositionExactAtomicAndRetry(t *testing.T) {
+	t.Parallel()
+
 	for _, generic := range []bool{false, true} {
 		t.Run(map[bool]string{false: "tools", true: "bridge"}[generic], func(t *testing.T) {
 			h, validators, calls := dispositionFixture(t, generic, nil)
@@ -115,6 +117,8 @@ func TestCheckpointDispositionExactAtomicAndRetry(t *testing.T) {
 	}
 }
 func TestCheckpointDispositionRejectsStaleAndIncomplete(t *testing.T) {
+	t.Parallel()
+
 	mutations := map[string]func(*WorkTransaction){
 		"source":      func(tx *WorkTransaction) { tx.Dispositions[0].Target.CheckpointID = "wrong" },
 		"digest":      func(tx *WorkTransaction) { tx.Dispositions[0].Target.ArtifactDigest = "wrong" },
@@ -148,6 +152,8 @@ func TestCheckpointDispositionRejectsStaleAndIncomplete(t *testing.T) {
 	}
 }
 func TestCheckpointDispositionIndependentOutcomesAndRecheck(t *testing.T) {
+	t.Parallel()
+
 	for _, outcome := range []string{"keep_unresolved", "not_started", "settled", "failed", "abandon"} {
 		t.Run(outcome, func(t *testing.T) {
 			h, _, _ := dispositionFixture(t, false, nil)
@@ -188,6 +194,8 @@ func TestCheckpointDispositionIndependentOutcomesAndRecheck(t *testing.T) {
 	journalFailIf(t, !reflect.DeepEqual(before, h.Snapshot().WorkOwnership.Fences), "stale callback applied disposition")
 }
 func TestCheckpointDispositionJournalFailureRetainsRetry(t *testing.T) {
+	t.Parallel()
+
 	h, validators, _ := dispositionFixture(t, false, nil)
 	tx := dispositionTransaction(t, h, "full")
 	before := h.Snapshot().WorkOwnership.Fences
@@ -201,6 +209,8 @@ func TestCheckpointDispositionJournalFailureRetainsRetry(t *testing.T) {
 }
 
 func TestCheckpointDispositionPreservesTerminalAndLiveOwners(t *testing.T) {
+	t.Parallel()
+
 	h, _, calls := dispositionFixture(t, false, nil, true)
 	before := h.Snapshot().Work
 	tx := dispositionTransaction(t, h, "terminal")
@@ -220,6 +230,8 @@ func TestCheckpointDispositionPreservesTerminalAndLiveOwners(t *testing.T) {
 	journalFailIf(t, !reflect.DeepEqual(snap.Fences, f.h.Snapshot().WorkOwnership.Fences) || snap.Fences[0].PhysicalSettled, "host assertion erased active local worker")
 }
 func TestCheckpointDispositionBoundsBeforeValidation(t *testing.T) {
+	t.Parallel()
+
 	h, validators, _ := dispositionFixture(t, false, nil)
 	tx := dispositionTransaction(t, h, "oversized")
 	tx.Dispositions[0].Target.Operations = make([]CheckpointRecoveryReference, h.ownership.options.MaxEffects+1)
@@ -229,6 +241,8 @@ func TestCheckpointDispositionBoundsBeforeValidation(t *testing.T) {
 }
 
 func TestCheckpointDispositionOriginNegotiatesBeforeFirstObservation(t *testing.T) {
+	t.Parallel()
+
 	h, _, _ := dispositionFixture(t, false, nil)
 	cut := capturedCheckpoint(t, h)
 	journalFailIf(t, !reflect.DeepEqual(cut.Header().RequiredFeatures, checkpointDispositionFeatures()), "new origin omitted reader boundary")

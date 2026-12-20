@@ -172,12 +172,11 @@ func supervisorSend(call supervisorTestCall, r SupervisorResponse) {
 	call.reply <- supervisorTestReply{response: Response{Structured: data, Accounting: testAccounting()}}
 }
 func TestSupervisorEveryDecisionUsesC3(t *testing.T) {
+	t.Parallel()
 	testSupervisorEveryDecision(t, nil)
 }
 
 func testSupervisorEveryDecision(t *testing.T, journal *CheckpointJournalOptions) {
-	t.Parallel()
-
 	for _, kind := range []string{"accept", "reject", "redirect", "revise", "update", "stop"} {
 		t.Run(kind, func(t *testing.T) {
 			t.Parallel()

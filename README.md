@@ -260,6 +260,13 @@ go run ./cmd/bindings -report compatibility-report.json
 Top-level tests run in parallel, with Go's default limits for concurrent tests
 and packages. Tests that measure process-wide allocation or goroutine counts
 run in isolated subprocesses. Subtests that share a fixture retain their ordering.
+`go test -run '^TestTopLevelTestsUseParallel$' .` checks all repository test files,
+including tests behind platform build tags. Add `t.Parallel()` near the start of
+each top-level test. If a test changes process-wide state or measures process-wide
+resources, isolate those assertions in a subprocess and keep its parent parallel;
+`isolatedTestProcess(t)` in `parallel_process_test.go` provides this pattern.
+CI runs this check before the full suite and reports the offending file and test
+with instructions to fix it.
 CI runs the root package, supporting packages and the 500-work checkpoint
 capacity test on separate runners, using the latest stable Go release.
 

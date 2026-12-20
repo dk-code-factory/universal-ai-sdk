@@ -21,10 +21,16 @@ import (
 // Run Login with a real controlling terminal. Its native child has a separate
 // process group, so inheriting the terminal as stdin would stop it with SIGTTIN.
 func TestLoginReadsForegroundTerminal(t *testing.T) {
+	if os.Getenv("UNIVERSAL_LOGIN_TERMINAL_RUNTIME") == "" {
+		t.Parallel()
+	}
 	testLoginTerminal(t, false)
 }
 
 func TestLoginCancellationRestoresTerminal(t *testing.T) {
+	if os.Getenv("UNIVERSAL_LOGIN_TERMINAL_RUNTIME") == "" {
+		t.Parallel()
+	}
 	testLoginTerminal(t, true)
 }
 
@@ -48,8 +54,6 @@ func testLoginTerminal(t *testing.T, cancelLogin bool) {
 		}
 		return
 	}
-	t.Parallel()
-
 	master, err := os.OpenFile("/dev/ptmx", os.O_RDWR|syscall.O_NOCTTY, 0)
 	if err != nil {
 		t.Fatal(err)
