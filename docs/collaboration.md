@@ -6,9 +6,8 @@ fixed tool definitions, attaches the exact instances, sends work and decides
 aggregate status in Go. The pattern owns one common collaboration engine and
 borrows the Agents exclusively until their leases are released.
 
-The [offline recipe catalog](../examples/collaboration/README.md) contains eleven
-runnable mains. Run `./scripts/check-collaboration-examples.sh` from the repository
-root to execute twelve cases, including both checkpoint content choices.
+The [offline recipe catalog](../examples/collaboration/README.md) contains runnable mains. Run `./scripts/check-collaboration-examples.sh` from the repository
+root to execute all cases, including checkpoint and recovery content choices.
 They use cooperative scripted Backends with
 real SDK admissions, native tasks, prepared tool invocations, routing, status
 policy and ledger recording. No credentials or native runtime are involved.
@@ -294,3 +293,6 @@ supports it. After destructive cancellation, inspect typed interruption/loss
 and partial accounting instead of assuming a reusable conversation or silently
 creating a replacement. Arbitrary Go callbacks cannot be forcibly stopped by a
 context; production callbacks must cooperate just as the offline scripts do.
+
+For common delivery defaults, liveness, limits, grants and ownership APIs, see the
+[collaboration engine reference](collaboration-reference.md).
