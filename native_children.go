@@ -559,10 +559,8 @@ func (e *toolEndpoint) externalCurrent(parent context.Context, name string, meta
 			cancel()
 		}
 		if err != nil {
-			for _, tool := range e.tools() {
-				if tool.Name == name && tool.CollaborationBinding != nil {
-					return nil, nil, nil, ErrCollaborationOrigin
-				}
+			if tool, ok := e.registry.byName[name]; ok && tool.definition.CollaborationBinding != nil {
+				return nil, nil, nil, ErrCollaborationOrigin
 			}
 		}
 		if parent.Err() != nil {

@@ -212,7 +212,11 @@ func TestSharedQuestionToolAndReservations(t *testing.T) {
 		got = r
 		return QuestionResponse{Answers: []QuestionAnswer{{QuestionID: "q", OptionIDs: []string{"a", "b"}}}}, nil
 	}}
-	e := &toolEndpoint{config: config}
+	e, err := openTools(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.close()
 	if err := checkToolSchema(questionTool()); err != nil {
 		t.Fatal(err)
 	}

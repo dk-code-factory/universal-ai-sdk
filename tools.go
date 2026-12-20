@@ -99,6 +99,10 @@ func validateToolInput(tool Tool, input json.RawMessage) error {
 	if err != nil {
 		return err
 	}
+	return validatePreparedToolInput(schema, input)
+}
+
+func validatePreparedToolInput(schema *jsonschema.Schema, input json.RawMessage) error {
 	value, err := jsonschema.UnmarshalJSON(bytes.NewReader(input))
 	if err != nil {
 		return &toolInputError{"tool arguments must be one JSON value"}
@@ -109,7 +113,42 @@ func validateToolInput(tool Tool, input json.RawMessage) error {
 	return nil
 }
 
+// preparedToolRegistry belongs to one endpoint. Definitions and validators are
+// captured together before serving requests and remain read-only thereafter.
+type preparedToolRegistry struct {
+	ordered []Tool
+	byName  map[string]preparedTool
+}
+
+type preparedTool struct {
+	definition Tool
+	validator  *jsonschema.Schema
+}
+
+func prepareToolRegistry(config AgentConfig) (*preparedToolRegistry, error) {
+	registry := &preparedToolRegistry{byName: make(map[string]preparedTool)}
+	for _, tool := range toolDefinitions(config) {
+		data, err := json.Marshal(tool.InputSchema)
+		if err != nil {
+			return nil, err
+		}
+		validator, document, err := schema.Compile(data, "urn:tool", errors.New("tool schemas must use local references"))
+		if err != nil {
+			return nil, fmt.Errorf("tool %s: %w", tool.Name, err)
+		}
+		tool.InputSchema = document.(map[string]any)
+		registry.ordered = append(registry.ordered, tool)
+		// Retain first-match behavior for direct endpoint callers. Public agent
+		// configuration rejects duplicate and reserved names before startup.
+		if _, exists := registry.byName[tool.Name]; !exists {
+			registry.byName[tool.Name] = preparedTool{tool, validator}
+		}
+	}
+	return registry, nil
+}
+
 type toolEndpoint struct {
+	registry   *preparedToolRegistry
 	server     *http.Server
 	listener   net.Listener
 	token, url string
@@ -122,11 +161,15 @@ type toolEndpoint struct {
 }
 
 func openTools(config AgentConfig) (*toolEndpoint, error) {
+	registry, err := prepareToolRegistry(config)
+	if err != nil {
+		return nil, err
+	}
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		return nil, err
 	}
-	e := &toolEndpoint{listener: listener, config: config, token: newID() + newID()}
+	e := &toolEndpoint{listener: listener, config: config, registry: registry, token: newID() + newID()}
 	e.url = "http://" + listener.Addr().String() + "/mcp"
 	e.server = &http.Server{Handler: e, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second}
 	go func() { _ = e.server.Serve(listener) }()
@@ -162,11 +205,19 @@ func (e *toolEndpoint) current(parent context.Context) (context.Context, context
 	return ctx, func() { stop(); cancel() }, e.emit, nil
 }
 func (e *toolEndpoint) tools() []Tool {
-	tools := append([]Tool(nil), e.config.Tools...)
-	if e.config.OnInput != nil {
+	if e.registry != nil {
+		return e.registry.ordered
+	}
+	// Bridge placeholders do not serve or invoke tools.
+	return toolDefinitions(e.config)
+}
+
+func toolDefinitions(config AgentConfig) []Tool {
+	tools := append([]Tool(nil), config.Tools...)
+	if config.OnInput != nil {
 		tools = append(tools, Tool{Name: "request_input", Description: "Ask the user a question and wait for an answer.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{"question": map[string]any{"type": "string", "minLength": 1}}, "required": []string{"question"}, "additionalProperties": false}})
 	}
-	if e.config.OnQuestion != nil {
+	if config.OnQuestion != nil {
 		tools = append(tools, questionTool())
 	}
 	return tools
@@ -178,11 +229,10 @@ func (e *toolEndpoint) invoke(ctx context.Context, name string, input json.RawMe
 			err = errors.New("Go tool handler panicked")
 		}
 	}()
-	for _, tool := range e.tools() {
-		if tool.Name != name {
-			continue
-		}
-		if err = validateToolInput(tool, input); err != nil {
+	prepared, ok := e.registry.byName[name]
+	if ok {
+		tool := prepared.definition
+		if err = validatePreparedToolInput(prepared.validator, input); err != nil {
 			return nil, err
 		}
 		if ctx.Err() != nil {
@@ -281,15 +331,12 @@ func (e *toolEndpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			ctx = externalToolContext(ctx)
 		}
 		callID, toolName := newID(), "unknown"
-		for _, tool := range e.tools() {
-			if tool.Name == call.Name {
-				toolName = tool.Name
-				// Provenance remains unsupported between turns too; do not
-				// turn an unknown collaboration origin into a generic failure.
-				if err != nil && tool.CollaborationBinding != nil {
-					err = ErrCollaborationOrigin
-				}
-				break
+		if tool, ok := e.registry.byName[call.Name]; ok {
+			toolName = tool.definition.Name
+			// Provenance remains unsupported between turns too; do not
+			// turn an unknown collaboration origin into a generic failure.
+			if err != nil && tool.definition.CollaborationBinding != nil {
+				err = ErrCollaborationOrigin
 			}
 		}
 		// Correlation IDs are generated here; client IDs and arguments may contain
