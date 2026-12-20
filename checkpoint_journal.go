@@ -300,6 +300,9 @@ func checkpointTerminalCompatible(before, after checkpointStateRecord, recovery 
 func checkpointJournalApply(rows []checkpointStateRecord, changes []checkpointJournalChange, maxHistory uint64, recovery ...bool) ([]checkpointStateRecord, error) {
 	result := make([]checkpointStateRecord, len(rows))
 	copy(result, rows)
+	if len(changes) == 0 {
+		return result, nil
+	}
 	current, changed := make(map[[2]string]int, len(rows)), map[[2]string]bool{}
 	for i, row := range rows {
 		current[[2]string{row.Kind, row.ID}] = i
