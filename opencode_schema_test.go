@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"strings"
@@ -12,6 +13,12 @@ import (
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
 )
+
+type noSchemaNetwork struct{}
+
+func (noSchemaNetwork) Load(string) (any, error) {
+	return nil, errors.New("tool schemas must use local references")
+}
 
 func TestOpenCodePinnedNativeSchemas(t *testing.T) {
 	t.Parallel()

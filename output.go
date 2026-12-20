@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/dkropachev/universal-ai-sdk/internal/schema"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 )
 
@@ -34,13 +35,7 @@ type structuredValidationFailure struct{ cause error }
 func (e *structuredValidationFailure) Error() string { return e.cause.Error() }
 func (e *structuredValidationFailure) Unwrap() error { return e.cause }
 
-type outputSchemaLoader struct{}
-
-func (outputSchemaLoader) Load(string) (any, error) {
-	return nil, errors.New("output schemas cannot retrieve external resources")
-}
-
-func compileOutputSchema(schema map[string]any) (output *outputValidator, err error) {
+func compileOutputSchema(document map[string]any) (output *outputValidator, err error) {
 	// The schema library also validates schemas against its meta-schemas.
 	// Unsupported numeric values can panic there; callers must receive the
 	// same redacted configuration error as for other invalid schema inputs.
@@ -49,23 +44,14 @@ func compileOutputSchema(schema map[string]any) (output *outputValidator, err er
 			output, err = nil, ErrInvalidOutputSchema
 		}
 	}()
-	if schema == nil {
+	if document == nil {
 		return nil, nil
 	}
-	data, err := json.Marshal(schema)
+	data, err := json.Marshal(document)
 	if err != nil {
 		return nil, ErrInvalidOutputSchema
 	}
-	value, err := jsonschema.UnmarshalJSON(bytes.NewReader(data))
-	if err != nil {
-		return nil, ErrInvalidOutputSchema
-	}
-	compiler := jsonschema.NewCompiler()
-	compiler.UseLoader(outputSchemaLoader{})
-	if err := compiler.AddResource("urn:output", value); err != nil {
-		return nil, ErrInvalidOutputSchema
-	}
-	compiled, err := compiler.Compile("urn:output")
+	compiled, value, err := schema.Compile(data, "urn:output", ErrInvalidOutputSchema)
 	if err != nil {
 		return nil, ErrInvalidOutputSchema
 	}

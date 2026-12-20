@@ -7,11 +7,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"github.com/santhosh-tekuri/jsonschema/v6"
 	"path"
 	"sort"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/dkropachev/universal-ai-sdk/internal/schema"
+	"github.com/santhosh-tekuri/jsonschema/v6"
 )
 
 type KeyCodec[K any] interface {
@@ -84,9 +86,7 @@ type jsonContract[T any] struct {
 	schema   *jsonschema.Schema
 	validate func(T) error
 }
-type noNetwork struct{}
 
-func (noNetwork) Load(string) (any, error) { return nil, ErrInvalidConfig }
 func compileSchema(document map[string]any) (compiled *jsonschema.Schema, err error) {
 	defer func() {
 		if recover() != nil {
@@ -98,16 +98,7 @@ func compileSchema(document map[string]any) (compiled *jsonschema.Schema, err er
 	if e != nil || document == nil {
 		return nil, ErrInvalidConfig
 	}
-	v, e := jsonschema.UnmarshalJSON(bytes.NewReader(b))
-	if e != nil {
-		return nil, ErrInvalidConfig
-	}
-	c := jsonschema.NewCompiler()
-	c.UseLoader(noNetwork{})
-	if c.AddResource("urn:data", v) != nil {
-		return nil, ErrInvalidConfig
-	}
-	compiled, e = c.Compile("urn:data")
+	compiled, _, e = schema.Compile(b, "urn:data", ErrInvalidConfig)
 	if e != nil {
 		return nil, ErrInvalidConfig
 	}

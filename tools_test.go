@@ -13,6 +13,37 @@ import (
 	"time"
 )
 
+func TestToolSchemaCompilationBoundaries(t *testing.T) {
+	t.Parallel()
+	tool := Tool{InputSchema: map[string]any{
+		"$defs": map[string]any{"count": map[string]any{"type": "integer", "minimum": json.Number("9007199254740993")}},
+		"$ref":  "#/$defs/count",
+	}}
+	if err := validateToolInput(tool, json.RawMessage(`9007199254740993`)); err != nil {
+		t.Fatal(err)
+	}
+	for _, input := range []string{`9007199254740992`, `"private-value"`, `{} {}`} {
+		err := validateToolInput(tool, json.RawMessage(input))
+		var inputError *toolInputError
+		if !errors.As(err, &inputError) || strings.Contains(err.Error(), "private-value") {
+			t.Fatal("tool input failure lost its redacted category", err)
+		}
+	}
+	if _, err := compileTool(Tool{InputSchema: map[string]any{"$ref": "http://json-schema.org/draft-07/schema#/definitions/nonNegativeInteger"}}); err != nil {
+		t.Fatal("bundled meta-schema rejected", err)
+	}
+	if _, err := compileTool(Tool{InputSchema: map[string]any{"$ref": "https://example.invalid/private-schema"}}); err == nil || !strings.Contains(err.Error(), "tool schemas must use local references") {
+		t.Fatal("tool reference error changed", err)
+	}
+	// Tool compilation deliberately leaves panic recovery to its callers.
+	defer func() {
+		if recover() == nil {
+			t.Fatal("tool compiler swallowed a caller marshaler panic")
+		}
+	}()
+	_, _ = compileTool(Tool{InputSchema: map[string]any{"const": panickingSchemaMarshaler{}}})
+}
+
 func TestMCPRejectedAttemptsHaveSafeFeedbackAndCorrelatedEvents(t *testing.T) {
 	t.Parallel()
 
