@@ -46,7 +46,9 @@ func resumeCandidatesPrepared(t *testing.T, source *Checkpoint, options Checkpoi
 	calls := new(atomic.Int32)
 	approve := func(context.Context, CheckpointReservationView) error { calls.Add(1); return nil }
 	req := CheckpointReservationRequest{ID: "resume-candidates", Timeout: 5 * time.Minute, Preparation: receipt, ValidateRecovery: approve, ValidateGrants: approve, ValidateProfile: approve}
-	d, err := checkpointDecodeDocument(source.Payload(), checkpointReadLimits{})
+	// Read participant declarations from the already validated immutable source;
+	// PrepareRecovery above retains the public whole-history validation.
+	d, err := checkpointDecodeDocumentData(source.Payload(), checkpointReadLimits{})
 	journalError(t, err, nil)
 	for _, row := range d.Records {
 		v := row.Participant

@@ -13,7 +13,9 @@ import (
 
 func authorityIdentities(t *testing.T, source *Checkpoint) []CheckpointPolicyRequirement {
 	t.Helper()
-	d, err := checkpointDecodeDocument(source.candidate.envelope.Payload, checkpointReadLimits{})
+	// Checkpoint construction already validates this immutable history. Setup
+	// only needs its policy identities; the public recovery path validates again.
+	d, err := checkpointDecodeDocumentData(source.candidate.envelope.Payload, checkpointReadLimits{})
 	journalError(t, err, nil)
 	var identities []CheckpointPolicyRequirement
 	for _, row := range d.Records {
