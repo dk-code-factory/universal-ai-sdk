@@ -230,7 +230,7 @@ func TestCheckpointLifetimeSameRevisionRequiresMatchingTotals(t *testing.T) {
 	other, err := checkpointCopyData(rows[0], 1<<20)
 	journalError(t, err, nil)
 	other.ID, other.Limit.WorkID, other.Limit.Lifetime.Work[0].WorkID = checkpointLifetimeID("other"), "other", "other"
-	x := &checkpointIdentityIndex{works: map[string]checkpointWorkRecord{"work": {}, "other": {}}, records: map[[2]string]checkpointStateRecord{{"limit", rows[0].ID}: rows[0], {"limit", other.ID}: other}}
+	x := &checkpointIdentityIndex{works: map[string]checkpointWorkIdentity{"work": {}, "other": {}}, records: map[[2]string]checkpointStateRecord{{"limit", rows[0].ID}: rows[0], {"limit", other.ID}: other}}
 	journalError(t, checkpointLifetimeCut(x), nil)
 	v := other.Limit.Lifetime
 	for _, field := range []*uint64{&v.Accepted, &v.Reserved, &v.InFlight, &v.Claims} {
