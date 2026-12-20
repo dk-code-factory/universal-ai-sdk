@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -33,6 +34,24 @@ func journalFixture(t *testing.T, edit func(*checkpointJournalOptions)) *checkpo
 	j, err := newCheckpointJournal("origin-a", o)
 	journalError(t, err, nil)
 	return j
+}
+
+func TestCheckpointJournalAuditKeepsRowSliceIndependent(t *testing.T) {
+	t.Parallel()
+	for _, rows := range [][]checkpointStateRecord{nil, {}, {checkpointFixture("participant")}} {
+		for _, changes := range [][]checkpointJournalChange{nil, {}} {
+			for _, recovery := range []bool{false, true} {
+				want := append([]checkpointStateRecord{}, rows...)
+				got, err := checkpointJournalApply(rows, changes, 0, recovery)
+				journalError(t, err, nil)
+				journalFailIf(t, got == nil || !reflect.DeepEqual(got, want), "audit changed the row slice", got)
+				if len(got) != 0 {
+					got[0].ID = "caller-edited"
+					journalFailIf(t, !reflect.DeepEqual(rows, want), "audit row slice aliases its input")
+				}
+			}
+		}
+	}
 }
 
 func TestCheckpointJournalKeepsActiveStageHistoryImmutable(t *testing.T) {
