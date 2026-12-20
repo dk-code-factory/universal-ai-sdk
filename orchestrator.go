@@ -156,7 +156,10 @@ func New(options Options) (*Orchestrator, error) {
 	if o.workspaces == nil {
 		o.workspaces = &LocalWorkspaceManager{}
 	}
+	// Concrete native identity controls only the existing SDK-owned diagnostics;
+	// configuration forwarding does not extend native error-producer trust.
 	_, nativeBackend := options.Backend.(*SDKRuntime)
+	configuration, configurable := options.Backend.(BackendConfigurator)
 	for name, config := range options.Agents {
 		if strings.TrimSpace(name) == "" {
 			return nil, errors.New("agent name cannot be empty")
@@ -190,15 +193,11 @@ func New(options Options) (*Orchestrator, error) {
 				}
 				return nil, fmt.Errorf("agent %s: OutputSchema conflicts with Native.turn.outputSchema", name)
 			}
-			if nativeBackend && (config.Provider == Antigravity || config.Provider == OpenCode) {
-				return nil, nativeFailure(config.Provider, "configure", ErrUnsupportedOutputSchema)
-			}
 		}
 		if config.Billing == "" {
-			if nativeBackend && config.Provider != OpenCode {
-				config.Billing = Subscription
-			} else {
-				config.Billing = UnknownBilling
+			config.Billing = UnknownBilling
+			if configurable {
+				config.Billing = configuration.DefaultBilling(config.Provider)
 			}
 		}
 		if config.Billing != API && config.Billing != Subscription && config.Billing != UnknownBilling {
@@ -207,8 +206,8 @@ func New(options Options) (*Orchestrator, error) {
 			}
 			return nil, fmt.Errorf("agent %s: invalid billing mode", name)
 		}
-		if nativeBackend && config.Provider == OpenCode {
-			if err := validateNativeOptions(config); err != nil {
+		if configurable {
+			if err := configuration.ValidateAgentConfig(copyConfig(config)); err != nil {
 				return nil, err
 			}
 		}
