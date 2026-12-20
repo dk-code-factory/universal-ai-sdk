@@ -18,6 +18,7 @@ const (
 	ErrProtocolFailure        ErrorKind = "protocol_failure"
 	ErrConversationLost       ErrorKind = "conversation_lost"
 	ErrBackpressure           ErrorKind = "backpressure"
+	ErrTaskQuotaExceeded      ErrorKind = "task_quota_exceeded"
 	ErrOwnershipConflict      ErrorKind = "ownership_conflict"
 	ErrInterrupted            ErrorKind = "interrupted"
 	ErrBudgetExhausted        ErrorKind = "budget_exhausted"
@@ -38,6 +39,8 @@ func (k ErrorKind) Error() string {
 		return "native protocol failure"
 	case ErrConversationLost:
 		return "native conversation is lost or uncertain; start a new agent explicitly"
+	case ErrTaskQuotaExceeded:
+		return "accepted-task lifetime quota exhausted"
 	case ErrBackpressure:
 		return "backpressure"
 	case ErrOwnershipConflict:

@@ -58,9 +58,10 @@ type WorkloadDetails struct {
 }
 
 type agentWork struct {
-	lineage ForkLineage
-	status  AgentStatus
-	tasks   map[string]TaskStatus
+	lineage                 ForkLineage
+	status                  AgentStatus
+	accepted, acceptedLimit int
+	tasks                   map[string]TaskStatus
 }
 
 // TaskStatus identifies one accepted, unfinished message. State is queued,
@@ -101,6 +102,8 @@ type admissionWaiter struct {
 // user code. Controller locks may precede it; native observer/journal locks may follow.
 type workload struct {
 	mu             sync.Mutex
+	accepted       int
+	acceptedLimit  int
 	queueCapacity  int
 	concurrency    int
 	providerLimits map[Provider]int
@@ -111,19 +114,19 @@ type workload struct {
 	spending       *spendingPolicy
 }
 
-func newWorkload(capacity, concurrency int, providers map[Provider]int) *workload {
+func newWorkload(capacity, concurrency, acceptedLimit int, providers map[Provider]int) *workload {
 	limits := make(map[Provider]int, len(providers))
 	for provider, limit := range providers {
 		limits[provider] = limit
 	}
-	return &workload{queueCapacity: capacity, concurrency: concurrency,
+	return &workload{queueCapacity: capacity, concurrency: concurrency, acceptedLimit: acceptedLimit,
 		providerLimits: limits, byProvider: make(map[Provider]int), agents: make(map[string]*agentWork)}
 }
 
-func (w *workload) register(id, name string, provider Provider, lineage ...ForkLineage) *agentWork {
+func (w *workload) register(id, name string, provider Provider, acceptedLimit int, lineage ...ForkLineage) *agentWork {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	a := &agentWork{status: AgentStatus{AgentID: id, Agent: name, Provider: provider}, tasks: make(map[string]TaskStatus)}
+	a := &agentWork{acceptedLimit: acceptedLimit, status: AgentStatus{AgentID: id, Agent: name, Provider: provider}, tasks: make(map[string]TaskStatus)}
 	if len(lineage) > 0 {
 		a.lineage = lineage[0]
 	}
@@ -146,6 +149,10 @@ func (w *workload) closeAgent(a *agentWork) {
 func (w *workload) accept(a *agentWork, id string, correlation Correlation, observers ...*checkpointNativeObserver) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if (w.acceptedLimit > 0 && w.accepted >= w.acceptedLimit) ||
+		(a.acceptedLimit > 0 && a.accepted >= a.acceptedLimit) {
+		return ErrTaskQuotaExceeded
+	}
 	if w.queueCapacity > 0 && a.status.Queued >= w.queueCapacity {
 		return ErrQueueFull
 	}
@@ -156,6 +163,15 @@ func (w *workload) accept(a *agentWork, id string, correlation Correlation, obse
 	update, err := w.checkpointPrepare(observer, a.status.Agent, "accepted", id, false, nil, Spending{}, checkpointSafeError{Category: "none"})
 	if err != nil {
 		return err
+	}
+	// Only bounded counters are needed. Each stops at its positive limit, so
+	// unlimited admission cannot overflow a lifetime counter. Commit together
+	// after checkpoint preparation succeeds; rejection spends neither quota.
+	if w.acceptedLimit > 0 {
+		w.accepted++
+	}
+	if a.acceptedLimit > 0 {
+		a.accepted++
 	}
 	a.status.Queued++
 	a.tasks[id] = TaskStatus{Correlation: correlation, TaskID: id, State: "queued"}

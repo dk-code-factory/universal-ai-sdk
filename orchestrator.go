@@ -120,6 +120,9 @@ func New(options Options) (*Orchestrator, error) {
 	if options.QueueCapacity < 0 {
 		return nil, errors.New("queue capacity cannot be negative")
 	}
+	if options.MaxAcceptedTasks < 0 {
+		return nil, errors.New("accepted-task lifetime quota cannot be negative")
+	}
 	for provider, limit := range options.ProviderConcurrency {
 		if provider != Codex && provider != Claude && provider != Antigravity && provider != OpenCode {
 			return nil, fmt.Errorf("unknown concurrency provider %q", provider)
@@ -145,7 +148,7 @@ func New(options Options) (*Orchestrator, error) {
 		options.Ledger = NewLedger()
 	}
 	o := &Orchestrator{configs: make(map[string]AgentConfig), outputs: make(map[string]*outputValidator), backend: options.Backend,
-		work: newWorkload(options.QueueCapacity, options.Concurrency, options.ProviderConcurrency), prices: clone(options.Prices), ledger: options.Ledger,
+		work: newWorkload(options.QueueCapacity, options.Concurrency, options.MaxAcceptedTasks, options.ProviderConcurrency), prices: clone(options.Prices), ledger: options.Ledger,
 		onEvent: options.OnEvent, runID: newID(), controllers: make(map[string]*controller), wrappers: make(map[string]*controller), wrapperStarts: make(map[string]*wrapperStartup), closeDone: make(chan struct{})}
 	o.logs = options.SessionLogManager
 	if o.logs == nil {
@@ -163,6 +166,9 @@ func New(options Options) (*Orchestrator, error) {
 	for name, config := range options.Agents {
 		if strings.TrimSpace(name) == "" {
 			return nil, errors.New("agent name cannot be empty")
+		}
+		if config.MaxAcceptedTasks < 0 {
+			return nil, fmt.Errorf("agent %s: accepted-task lifetime quota cannot be negative", name)
 		}
 		output, err := compileOutputSchema(config.OutputSchema)
 		if err != nil {
@@ -283,7 +289,7 @@ func (o *Orchestrator) startInstance(ctx context.Context, name, id string, linea
 	o.starting.Add(1)
 	life, cancel := context.WithCancel(context.Background())
 	c := &controller{team: o, config: copyConfig(config), name: name, id: id, lineage: lineage, ran: lineage.Depth > 0, ctx: life, cancel: cancel, wake: make(chan struct{}, 1), done: make(chan struct{})}
-	c.work = o.work.register(c.id, name, config.Provider, lineage)
+	c.work = o.work.register(c.id, name, config.Provider, config.MaxAcceptedTasks, lineage)
 	o.controllers[c.id] = c
 	o.mu.Unlock()
 	defer o.starting.Done()
