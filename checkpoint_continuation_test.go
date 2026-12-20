@@ -98,6 +98,8 @@ func continuationTransaction(t *testing.T, h *Collaboration, id string) WorkTran
 }
 
 func TestCheckpointContinuationExplicitFreshOnce(t *testing.T) {
+	t.Parallel()
+
 	for _, generic := range []bool{false, true} {
 		for _, assigned := range []bool{false, true} {
 			t.Run(strings.Join([]string{map[bool]string{false: "tools", true: "bridge"}[generic], map[bool]string{false: "legacy", true: "assigned"}[assigned]}, "/"), func(t *testing.T) {
@@ -161,6 +163,8 @@ func TestCheckpointContinuationExplicitFreshOnce(t *testing.T) {
 }
 
 func TestCheckpointContinuationPreacceptRejections(t *testing.T) {
+	t.Parallel()
+
 	for _, name := range []string{"unresolved", "partial", "keep_unresolved", "abandon", "incarnation", "epoch", "revision", "empty", "changed_retry", "policy"} {
 		t.Run(name, func(t *testing.T) {
 			var calls, validations atomic.Int32
@@ -206,6 +210,8 @@ func TestCheckpointContinuationPreacceptRejections(t *testing.T) {
 }
 
 func TestCheckpointContinuationTerminalAndOriginalLimits(t *testing.T) {
+	t.Parallel()
+
 	h, _, calls := dispositionFixture(t, false, nil, true)
 	tx := continuationTransaction(t, h, "terminal")
 	_, err := h.ApplyWorkTransaction(context.Background(), tx)
@@ -242,6 +248,8 @@ func TestCheckpointContinuationTerminalAndOriginalLimits(t *testing.T) {
 }
 
 func TestCheckpointContinuationPolicyRaceHasNoNativePermit(t *testing.T) {
+	t.Parallel()
+
 	entered, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
 	finish := func() { once.Do(func() { close(release) }) }
@@ -273,6 +281,8 @@ func TestCheckpointContinuationPolicyRaceHasNoNativePermit(t *testing.T) {
 }
 
 func TestCheckpointContinuationOriginalFIFOAndFailure(t *testing.T) {
+	t.Parallel()
+
 	for _, mode := range []WorkDeliveryMode{WorkDeliveryFIFO, WorkDeliveryOverlap} {
 		t.Run(string(mode), func(t *testing.T) {
 			input := make(chan Work, 1)
@@ -332,6 +342,8 @@ func TestCheckpointContinuationOriginalFIFOAndFailure(t *testing.T) {
 }
 
 func TestCheckpointContinuationPipelineFreshInputsAndEpochs(t *testing.T) {
+	t.Parallel()
+
 	for _, generic := range []bool{false, true} {
 		t.Run(map[bool]string{false: "tools", true: "bridge"}[generic], func(t *testing.T) {
 			policy := func(ctx context.Context, r PipelineWorkReport, s PipelineWorkSnapshot) (PipelineStatusDecision, error) {
@@ -419,6 +431,8 @@ func TestCheckpointContinuationPipelineFreshInputsAndEpochs(t *testing.T) {
 }
 
 func TestCheckpointContinuationActualParentChildFinancialDomain(t *testing.T) {
+	t.Parallel()
+
 	for _, denyFresh := range []bool{false, true} {
 		for _, withLimits := range []bool{false, true} {
 			t.Run(fmt.Sprintf("limits=%t/denied=%t", withLimits, denyFresh), func(t *testing.T) {
@@ -539,6 +553,8 @@ func TestCheckpointContinuationActualParentChildFinancialDomain(t *testing.T) {
 }
 
 func TestCheckpointContinuationLivenessHistory(t *testing.T) {
+	t.Parallel()
+
 	clock, entered, running := newCoordinatorClock(), make(chan struct{}), make(chan struct{}, 1)
 	source := true
 	h, _, _, _ := continuationFixtureCut(t, false, true, func(context.Context, WorkTransaction, WorkOwnershipSnapshot) error { return nil }, backendFunc(func(ctx context.Context, _ Request, _ func(Event)) (Response, error) {

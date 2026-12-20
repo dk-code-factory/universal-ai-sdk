@@ -373,6 +373,8 @@ func TestClaudeBridgeUnconfirmedShutdownIsFailure(t *testing.T) {
 }
 
 func TestClaudeBridgeAdmittedContentSurvivesJSONExpansion(t *testing.T) {
+	t.Parallel()
+
 	for _, borrowed := range []bool{false, true} {
 		t.Run(map[bool]string{false: "owned", true: "borrowed"}[borrowed], func(t *testing.T) {
 			var runtime *SDKRuntime
@@ -649,6 +651,8 @@ func TestClaudeBridgeTaskCancellationWithStalledDeletion(t *testing.T) {
 }
 
 func TestClaudeBridgeCancelledStartup(t *testing.T) {
+	t.Parallel()
+
 	for _, phase := range []string{"upgrade", "readiness"} {
 		t.Run(phase, func(t *testing.T) {
 			entered, release, returned := make(chan struct{}), make(chan struct{}), make(chan struct{})
@@ -718,6 +722,8 @@ func TestClaudeBridgeCancelledStartup(t *testing.T) {
 }
 
 func TestClaudeBridgeCancellationDuringNativeInitialize(t *testing.T) {
+	t.Parallel()
+
 	marker := filepath.Join(t.TempDir(), "initialize-ready")
 	runtime, service, _ := fixtureClaudeService(t, 1, "FIXTURE_FORK=1", "FIXTURE_FORK_START_HANG=1", "FIXTURE_FORK_READY="+marker)
 	release, returned := make(chan struct{}), make(chan struct{})
@@ -808,6 +814,8 @@ func (w *claudeBridgeObservedInput) Write(data []byte) (int, error) {
 }
 
 func TestClaudeBridgeCancellationUnblocksNativeInput(t *testing.T) {
+	t.Parallel()
+
 	for _, overflow := range []bool{false, true} {
 		t.Run(map[bool]string{false: "cancellation", true: "backlog-overflow"}[overflow], func(t *testing.T) {
 			marker := filepath.Join(t.TempDir(), "stdin-stopped")

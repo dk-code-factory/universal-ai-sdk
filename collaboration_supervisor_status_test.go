@@ -9,12 +9,11 @@ import (
 )
 
 func TestSupervisorDuplicateStatusSuggestionRetainsEveryRequestResult(t *testing.T) {
+	t.Parallel()
 	testSupervisorDuplicateStatusSuggestion(t, nil)
 }
 
 func testSupervisorDuplicateStatusSuggestion(t *testing.T, journal *CheckpointJournalOptions) {
-	t.Parallel()
-
 	for _, arrival := range []string{"pending", "completed"} {
 		t.Run(arrival, func(t *testing.T) {
 			t.Parallel()

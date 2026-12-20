@@ -405,6 +405,9 @@ func lifecycleFileFixture(t *testing.T, store *Store, modifiers ...func(*Retenti
 	return c, i
 }
 func TestLifecycleDurablePinAndCrashedLeaseAcrossStoreReopen(t *testing.T) {
+	if os.Getenv("DATA_LIFECYCLE_CRASH_STORE") == "" {
+		t.Parallel()
+	}
 	if runtime.GOOS != "linux" {
 		t.Skip("file store requires Linux")
 	}
