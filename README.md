@@ -160,6 +160,14 @@ Callbacks must return promptly and remain concurrency-safe. Lifecycle callbacks 
 
 Run `go run ./examples/streaming` for an offline append/replacement demonstration, or add `-live -runtime .runtime -provider codex` for a prepared native agent. Live mode consumes quota.
 
+## Diagnostic telemetry
+
+For optional bounded export, explicitly install the [telemetry adapter](telemetry/README.md).
+It projects metadata by default, isolates exporter latency, and leaves required
+callback, channel, audit and accounting delivery unchanged. See the
+[offline wiring example](examples/telemetry/main.go), including host-owned
+collaboration output drains.
+
 ## Session logs
 
 Set `Options.SessionLogManager` to store conversation content. Nil uses
