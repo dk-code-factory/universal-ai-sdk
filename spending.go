@@ -298,6 +298,7 @@ type Ledger struct {
 	mu             sync.Mutex
 	file           *os.File
 	entries        []Spending
+	taskIDs        map[string]struct{}
 	closed         bool
 	persistenceErr error
 }
@@ -312,9 +313,8 @@ func OpenLedger(path string) (*Ledger, error) {
 	if err != nil {
 		return nil, err
 	}
-	ledger := &Ledger{file: file}
+	ledger := &Ledger{file: file, taskIDs: make(map[string]struct{})}
 	decoder := json.NewDecoder(file)
-	seen := make(map[string]bool)
 	for {
 		var record Spending
 		if err := decoder.Decode(&record); err != nil {
@@ -328,11 +328,11 @@ func OpenLedger(path string) (*Ledger, error) {
 			file.Close()
 			return nil, err
 		}
-		if seen[record.TaskID] {
+		if _, exists := ledger.taskIDs[record.TaskID]; exists {
 			file.Close()
 			return nil, fmt.Errorf("duplicate spending task %s in ledger", record.TaskID)
 		}
-		seen[record.TaskID] = true
+		ledger.taskIDs[record.TaskID] = struct{}{}
 		ledger.entries = append(ledger.entries, record)
 	}
 	// A valid hand-written final row may omit its newline. Keep future appends
@@ -390,12 +390,15 @@ func (l *Ledger) record(record Spending) (bool, error) {
 	if l.closed {
 		return false, errors.New("ledger is closed")
 	}
-	for _, previous := range l.entries {
-		if previous.TaskID == record.TaskID {
-			return false, fmt.Errorf("duplicate spending task %s", record.TaskID)
-		}
+	if _, exists := l.taskIDs[record.TaskID]; exists {
+		return false, fmt.Errorf("duplicate spending task %s", record.TaskID)
 	}
-	l.entries = append(l.entries, clone(record)) // Preserve in-memory evidence even if disk persistence fails.
+	stored := clone(record)
+	l.entries = append(l.entries, stored) // Preserve in-memory evidence even if disk persistence fails.
+	if l.taskIDs == nil {
+		l.taskIDs = make(map[string]struct{})
+	}
+	l.taskIDs[stored.TaskID] = struct{}{}
 	if l.persistenceErr != nil {
 		return true, l.persistenceErr
 	}
