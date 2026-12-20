@@ -290,6 +290,8 @@ Fixture tests use native Go subprocesses and require no model service. Separate 
 
 The former public session/resume types, session accessors, native protocol clients, and Node/Python runtime fields have been removed. Keep an owned agent object for follow-ups and use `Request.AgentID` in custom backends. Optional `BackendStarter` initializes resources; `BackendCloser.CloseAgent` releases resources by logical ID. `Backend.Run` retains its signature.
 
+`BackendConfigurator` optionally supplies `DefaultBilling(provider)` and `ValidateAgentConfig(config)` during `New`. `SDKRuntime` implements it. A runtime decorator can forward both methods to preserve native billing defaults and early provider rejection. Explicit billing choices are preserved; backends without this interface keep unknown default billing and common validation. Configuration validation receives a copy, and its mutations are discarded. These methods must perform local checks only. Forward lifecycle methods (`BackendStarter`, `BackendCloser`), capabilities and content validation separately when the decorator supports them; configuration forwarding grants no native error-producer trust and does not unwrap the backend.
+
 ## Explicit collaboration checkpoints
 
 Enable a bounded journal with `NewCheckpointCollaboration` and a non-nil

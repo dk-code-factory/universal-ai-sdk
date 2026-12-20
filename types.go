@@ -129,6 +129,20 @@ type Backend interface {
 	Run(ctx context.Context, request Request, emit func(Event)) (Response, error)
 }
 
+// BackendConfigurator optionally supplies construction-time configuration policy.
+// DefaultBilling is used only when Billing is empty; it must return API,
+// Subscription or UnknownBilling. ValidateAgentConfig receives an owned copy
+// after common schema/provider/billing checks. Its mutations are discarded.
+// Both methods must be local: do not install, authenticate or start model work.
+// Decorators can forward these methods independently of execution, lifecycle,
+// content validation and capabilities. Implementing them grants no native trust.
+// Backends without this interface default to UnknownBilling and retain common
+// validation only.
+type BackendConfigurator interface {
+	DefaultBilling(Provider) BillingMode
+	ValidateAgentConfig(AgentConfig) error
+}
+
 type Event struct {
 	ForkLineage
 	Correlation
