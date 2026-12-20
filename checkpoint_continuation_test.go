@@ -512,9 +512,20 @@ func TestCheckpointContinuationActualParentChildFinancialDomain(t *testing.T) {
 				journalError(t, err, nil)
 				runNew := func(count int) {
 					for i := 0; i < count; i++ {
-						freshInput <- Work{ID: fmt.Sprint("child-", i), Assignee: "worker", Goal: "new child instruction"}
+						workID := fmt.Sprint("child-", i)
+						freshInput <- Work{ID: workID, Assignee: "worker", Goal: "new child instruction"}
 						journalFailIf(t, !collabReceive(t, h.Admissions()).Admitted, "child rejected remaining run allowance")
 						journalError(t, collabReceive(t, h.Outcomes()).Outcome.Err, nil)
+						// Logical completion can precede physical delivery settlement.
+						t.Logf("waiting for delivery settlement for %s", workID)
+						collabEventually(t, func() bool {
+							for _, delivery := range h.Snapshot().Delivery.Work {
+								if delivery.WorkID == workID {
+									return delivery.Settled
+								}
+							}
+							return false
+						})
 					}
 				}
 				if denyFresh {
