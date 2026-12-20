@@ -16,6 +16,21 @@ type checkpointTaskBinding struct {
 	checkpointRecipient
 }
 type checkpointRequestIdentity struct{ Work, Root, Parent string }
+
+// Graph lookups retain only the scalar fields they use. Complete detached
+// records stay in the records map without another large copy in each index.
+type checkpointWorkIdentity struct {
+	Mode              string
+	OwnerRevision     uint64
+	Deadline          checkpointTimestamp
+	MaxNativeAttempts uint64
+	MaxRepairsPerRoot uint64
+}
+type checkpointAssignmentIdentity struct {
+	WorkID, AssignmentID, Participant, AgentID, PipelineStageID string
+	Epoch                                                       uint64
+	Supervisor, Unowned, Retired                                bool
+}
 type checkpointIdentityIndex struct {
 	history         map[checkpointReference]checkpointStateRecord
 	historical      bool
@@ -23,8 +38,8 @@ type checkpointIdentityIndex struct {
 	records         map[[2]string]checkpointStateRecord
 	participants    map[[2]string]checkpointParticipantRecord
 	aliases         map[string]bool
-	works           map[string]checkpointWorkRecord
-	assignments     map[checkpointAssignmentKey]checkpointAssignmentRecord
+	works           map[string]checkpointWorkIdentity
+	assignments     map[checkpointAssignmentKey]checkpointAssignmentIdentity
 	proposals       map[string]checkpointProposalRecord
 	decisions       map[string]checkpointDecisionRecord
 	requests        map[string]checkpointRequestIdentity
@@ -51,7 +66,7 @@ func checkpointBuildIdentityIndex(rows []checkpointStateRecord, content checkpoi
 	if uint64(len(rows)) > limits.MaxRecords {
 		return nil, checkpointFailure(errCheckpointLimit, "graph_records", nil)
 	}
-	x := &checkpointIdentityIndex{records: map[[2]string]checkpointStateRecord{}, participants: map[[2]string]checkpointParticipantRecord{}, aliases: map[string]bool{}, works: map[string]checkpointWorkRecord{}, assignments: map[checkpointAssignmentKey]checkpointAssignmentRecord{}, proposals: map[string]checkpointProposalRecord{}, decisions: map[string]checkpointDecisionRecord{}, requests: map[string]checkpointRequestIdentity{}, replacements: map[string]checkpointReplacementRecord{}, groups: map[string]checkpointGroupRecord{}, tasks: map[string]checkpointTaskBinding{}, groupMembers: map[[2]string]bool{}, instances: map[string]checkpointParticipantRecord{}}
+	x := &checkpointIdentityIndex{records: map[[2]string]checkpointStateRecord{}, participants: map[[2]string]checkpointParticipantRecord{}, aliases: map[string]bool{}, works: map[string]checkpointWorkIdentity{}, assignments: map[checkpointAssignmentKey]checkpointAssignmentIdentity{}, proposals: map[string]checkpointProposalRecord{}, decisions: map[string]checkpointDecisionRecord{}, requests: map[string]checkpointRequestIdentity{}, replacements: map[string]checkpointReplacementRecord{}, groups: map[string]checkpointGroupRecord{}, tasks: map[string]checkpointTaskBinding{}, groupMembers: map[[2]string]bool{}, instances: map[string]checkpointParticipantRecord{}}
 	type identity struct {
 		kind, a, b, c string
 		epoch         uint64
@@ -112,12 +127,19 @@ func checkpointBuildIdentityIndex(rows []checkpointStateRecord, content checkpoi
 			x.participants[[2]string{v.Participant, v.AgentID}], x.aliases[v.Participant] = v, true
 			x.instances[v.AgentID] = v
 		case "work":
-			natural.a = r.Work.WorkID
-			x.works[natural.a] = *r.Work
+			v := r.Work
+			natural.a = v.WorkID
+			x.works[natural.a] = checkpointWorkIdentity{
+				Mode: v.Mode, OwnerRevision: v.OwnerRevision, Deadline: v.Deadline,
+				MaxNativeAttempts: v.MaxNativeAttempts, MaxRepairsPerRoot: v.MaxRepairsPerRoot,
+			}
 		case "assignment":
-			v := *r.Assignment
+			v := r.Assignment
 			natural.a, natural.b, natural.epoch = v.WorkID, v.AssignmentID, v.Epoch
-			x.assignments[checkpointAssignmentKey{v.WorkID, v.AssignmentID, v.Epoch}] = v
+			x.assignments[checkpointAssignmentKey{v.WorkID, v.AssignmentID, v.Epoch}] = checkpointAssignmentIdentity{
+				WorkID: v.WorkID, AssignmentID: v.AssignmentID, Participant: v.Participant, AgentID: v.AgentID,
+				PipelineStageID: v.PipelineStageID, Epoch: v.Epoch, Supervisor: v.Supervisor, Unowned: v.Unowned, Retired: v.Retired,
+			}
 		case "proposal":
 			natural.a = r.Proposal.ProposalID
 			x.proposals[natural.a] = *r.Proposal
