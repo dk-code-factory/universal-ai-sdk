@@ -186,6 +186,25 @@ func TestReplacementAllLiveWorkAndExplicitContinuation(t *testing.T) {
 			before := admitOwnershipWork(t, f, ownershipWork("one", "a"))
 			oldSession := collabReceive(t, f.sessions)
 			_ = admitOwnershipWork(t, f, ownershipWork("two", "a"))
+			// Admission precedes activation. Wait for the queued announcement so
+			// activation cannot invalidate the replacement's complete work read set.
+			var queued WorkDeliveryRecord
+			ready := false
+			defer func() {
+				if !ready {
+					t.Logf("work two delivery before replacement: %+v", queued)
+				}
+			}()
+			collabEventually(t, func() bool {
+				for _, work := range f.h.Snapshot().Delivery.Work {
+					if work.WorkID == "two" {
+						queued = work
+						ready = work.Phase == "active" && len(work.Announcements) == 1 && work.Announcements[0].State == "ready" && !work.Announcements[0].Accepted
+						return ready
+					}
+				}
+				return false
+			})
 			// Capture both the running work and the per-instance pending responsibility.
 
 			req := replacementRequest(t, f.h, "all")
