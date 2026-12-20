@@ -238,6 +238,65 @@ func TestCheckpointGraphCompoundIdentityAndDuplicates(t *testing.T) {
 		t.Fatal("NUL accepted")
 	}
 }
+
+func TestCheckpointGraphOwnerIdentityBoundaries(t *testing.T) {
+	t.Parallel()
+	rows := graphRows{}
+	for _, id := range []string{"work-a", "work-b"} {
+		work := checkpointGraphFixtureRecord("work", id)
+		work.Work.WorkID = id
+		rows = append(rows, work)
+	}
+	for i, key := range []checkpointAssignmentKey{{"work-a", "slot", 1}, {"work-a", "slot", 2}, {"work-b", "slot", 1}} {
+		assignment := checkpointGraphFixtureRecord("assignment", fmt.Sprintf("assignment-%d", i))
+		v := assignment.Assignment
+		v.WorkID, v.AssignmentID, v.Epoch = key.Work, key.Assignment, key.Epoch
+		v.Unowned, v.Participant, v.AgentID = true, "", ""
+		rows = append(rows, assignment)
+	}
+	checkpointGraphCheck(t, rows, true)
+	for _, kind := range []string{"work", "assignment"} {
+		t.Run(kind, func(t *testing.T) {
+			original := checkpointGraphFixture()
+			trusted := checkpointValidatedCut{rows: map[checkpointReference]checkpointStateRecord{}, bytes: map[checkpointReference]uint64{}}
+			for _, row := range original {
+				key := checkpointReference{row.Kind, row.ID, row.Version}
+				trusted.rows[key] = row
+				var err error
+				trusted.bytes[key], err = checkpointGraphRecordBytes(row)
+				journalError(t, err, nil)
+			}
+			for _, reuse := range []bool{false, true} {
+				var cuts []checkpointValidatedCut
+				if reuse {
+					cuts = []checkpointValidatedCut{trusted}
+				}
+				duplicate, err := checkpointCopyData(*checkpointGraphRow(original, kind), 1<<20)
+				journalError(t, err, nil)
+				check := func(want error, operation string, limits checkpointReadLimits) {
+					t.Helper()
+					_, err := checkpointBuildIdentityIndex(append(original, duplicate), checkpointContentConfiguration{}, limits, cuts...)
+					var failure *checkpointError
+					if !errors.Is(err, want) || !errors.As(err, &failure) || failure.Operation() != operation {
+						t.Fatalf("trusted=%v: want %s, got %v", reuse, operation, err)
+					}
+				}
+				check(errCheckpointInvalid, "graph_identity", checkpointReadLimits{})
+				duplicate.ID += "-duplicate"
+				if duplicate.Assignment != nil {
+					// This task also belongs to another recipient. The duplicate
+					// owner must be rejected before task-binding validation.
+					duplicate.Assignment.TaskID = "task-b"
+				}
+				check(errCheckpointInvalid, "graph_owner_identity", checkpointReadLimits{})
+				index, err := checkpointBuildIdentityIndex(original, checkpointContentConfiguration{}, checkpointReadLimits{}, cuts...)
+				journalError(t, err, nil)
+				check(errCheckpointLimit, "graph_bytes", checkpointReadLimits{MaxValidationBytes: index.validationBytes})
+			}
+		})
+	}
+}
+
 func TestCheckpointGraphHistoricalCutReferences(t *testing.T) {
 	t.Parallel()
 	original := checkpointGraphFixture()
