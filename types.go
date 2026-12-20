@@ -36,12 +36,16 @@ type Tool struct {
 }
 
 type AgentConfig struct {
-	Provider     Provider                                                   `json:"provider"`
-	Model        string                                                     `json:"model,omitempty"`
-	Instructions string                                                     `json:"instructions,omitempty"`
-	Directory    string                                                     `json:"cwd,omitempty"`
-	Tools        []Tool                                                     `json:"tools,omitempty"`
-	OnInput      func(ctx context.Context, question string) (string, error) `json:"-"`
+	// MaxAcceptedTasks bounds lifetime accepted host tasks for each instance of
+	// this template, including wrappers and forks. Zero is unlimited.
+	// Completion never replenishes it; native children are outside this count.
+	MaxAcceptedTasks int                                                        `json:"maxAcceptedTasks,omitempty"`
+	Provider         Provider                                                   `json:"provider"`
+	Model            string                                                     `json:"model,omitempty"`
+	Instructions     string                                                     `json:"instructions,omitempty"`
+	Directory        string                                                     `json:"cwd,omitempty"`
+	Tools            []Tool                                                     `json:"tools,omitempty"`
+	OnInput          func(ctx context.Context, question string) (string, error) `json:"-"`
 	// OnQuestion handles typed native and shared MCP questions. It takes precedence
 	// over OnInput for native questions; request_input keeps using OnInput.
 	OnQuestion func(context.Context, QuestionRequest) (QuestionResponse, error) `json:"-"`
@@ -201,6 +205,10 @@ type Options struct {
 	// while waiting for execution capacity. Zero is unlimited. Running and
 	// finalizing messages do not count. A full queue rejects with ErrQueueFull.
 	QueueCapacity int
+	// MaxAcceptedTasks bounds lifetime accepted host tasks across this
+	// orchestrator, including explicit, wrapper and forked instances. Zero is
+	// unlimited. Exhaustion rejects with ErrTaskQuotaExceeded before acceptance.
+	MaxAcceptedTasks int
 	// ProviderConcurrency adds positive per-provider turn limits. Omitted
 	// providers have no additional limit; Concurrency always applies too.
 	ProviderConcurrency map[Provider]int

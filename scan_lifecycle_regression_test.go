@@ -96,7 +96,7 @@ func TestInterruptSelectsAcceptedQueueHeadBeforeExecution(t *testing.T) {
 	defer cancel()
 	// Leave the execution loop unstarted to hold the accepted/dequeue boundary.
 	c := &controller{team: team, id: "queued", name: "a", config: team.configs["a"], ctx: ctx, cancel: cancel, wake: make(chan struct{}, 1)}
-	c.work = team.work.register(c.id, c.name, Codex)
+	c.work = team.work.register(c.id, c.name, Codex, 0)
 	defer team.work.unregister(c.work)
 	task, err := c.submit(ctx, "queued message")
 	if err != nil {
