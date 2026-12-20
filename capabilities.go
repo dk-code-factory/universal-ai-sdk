@@ -2,6 +2,7 @@ package agents
 
 import (
 	"encoding/json"
+	"fmt"
 	"runtime"
 	"sync"
 	"time"
@@ -42,6 +43,15 @@ const (
 	FeatureResume             Feature = "resume"
 	FeatureWorkspaceIsolation Feature = "workspace_isolation"
 	FeatureNativeChildren     Feature = "native_children"
+)
+
+const (
+	// FeatureHostCollaboration covers SDK host-controlled coordination, not
+	// admission readiness or model authority to invoke privileged operations.
+	FeatureHostCollaboration Feature = "host_collaboration"
+	// FeatureCollaborationInvocation requires verified originating SDK work.
+	// Ordinary HTTP tool support and native children do not establish it.
+	FeatureCollaborationInvocation Feature = "collaboration_invocation"
 )
 
 // Capability separates adapter support from observed runtime availability.
@@ -95,9 +105,11 @@ func ReviewedCapabilities(p Provider) (CapabilitySnapshot, error) {
 		return CapabilitySnapshot{}, &Error{Kind: ErrUnsupportedFeature, Operation: "capabilities"}
 	}
 	s := CapabilitySnapshot{Provider: p, Version: b.Version, Protocol: b.Protocol, BindingFeatures: append([]string(nil), b.Capabilities...), State: "reviewed"}
-	for _, f := range []Feature{FeatureImages, FeatureResources, FeatureResourceLinks, FeatureStructuredOutput, FeatureStreaming, FeatureHTTPTools, FeatureInstructions, FeatureQuestions, FeatureModelSelection, FeatureInterrupt, FeatureFork, FeatureResume, FeatureWorkspaceIsolation, FeatureNativeChildren} {
+	for _, f := range []Feature{FeatureImages, FeatureResources, FeatureResourceLinks, FeatureStructuredOutput, FeatureStreaming, FeatureHTTPTools, FeatureHostCollaboration, FeatureCollaborationInvocation, FeatureInstructions, FeatureQuestions, FeatureModelSelection, FeatureInterrupt, FeatureFork, FeatureResume, FeatureWorkspaceIsolation, FeatureNativeChildren} {
 		supported := true
 		switch f {
+		case FeatureCollaborationInvocation:
+			supported = false
 		case FeatureNativeChildren:
 			supported = p == Codex || p == Claude
 		case FeatureResources:
@@ -123,12 +135,78 @@ func ReviewedCapabilities(p Provider) (CapabilitySnapshot, error) {
 		if f == FeatureFork && p != OpenCode {
 			evidence = "contracts/" + string(p) + "/" + b.Version + "/fork-contract.json"
 		}
+		if f == FeatureCollaborationInvocation {
+			evidence = "shared adapter; collaboration_tools.go originating-work boundary"
+		}
+		if f == FeatureHostCollaboration {
+			evidence = "shared SDK host-controlled collaboration; admission and host policy required"
+		}
 		if f == FeatureWorkspaceIsolation {
 			evidence = "shared adapter; contracts/workspace-isolation.json"
 		}
 		s.Features = append(s.Features, Capability{Feature: f, Support: support, Availability: AvailabilityUnknown, Evidence: evidence})
 	}
 	return s, nil
+}
+
+// BackendPreflight optionally supplies reviewed support and cached observations
+// before agent startup. It must not install, authenticate, start a process, submit
+// prompts or probe a peer. Claims of collaboration invocation support require
+// verified originating-work evidence, never IDs, tokens, timing or child metadata.
+// Backends without this interface remain unknown, including decorators that only
+// forward BackendCapabilities. Provider identity alone grants no native claims.
+type BackendPreflight interface {
+	Preflight(provider Provider) (CapabilitySnapshot, error)
+}
+
+// Preflight returns reviewed metadata without setting up a runtime or agent.
+// Availability remains unknown; this is not an authentication or readiness check.
+func (r *SDKRuntime) Preflight(provider Provider) (CapabilitySnapshot, error) {
+	return ReviewedCapabilities(provider)
+}
+
+// Preflight queries cached capabilities for a configured name before Start.
+// It never creates a workspace, installs tools or invokes a model. Use
+// Agent.Capabilities after Start for that exact instance's cached observations.
+// Host collaboration support does not prove a Room/Connection/Pipeline is ready.
+func (o *Orchestrator) Preflight(name string) (CapabilitySnapshot, error) {
+	if o == nil {
+		return CapabilitySnapshot{}, ErrClosed
+	}
+	o.mu.Lock()
+	closed := o.closed
+	config, ok := o.configs[name]
+	o.mu.Unlock()
+	if closed {
+		return CapabilitySnapshot{}, ErrClosed
+	}
+	if !ok {
+		return CapabilitySnapshot{}, fmt.Errorf("unknown agent %q", name)
+	}
+	s := CapabilitySnapshot{Provider: config.Provider, State: "unknown"}
+	if b, ok := o.backend.(BackendPreflight); ok {
+		var err error
+		s, err = b.Preflight(config.Provider)
+		if err != nil {
+			return CapabilitySnapshot{}, err
+		}
+	}
+	return withHostCollaboration(s), nil
+}
+
+func withHostCollaboration(s CapabilitySnapshot) CapabilitySnapshot {
+	s = cloneCapabilities(s)
+	host := Capability{Feature: FeatureHostCollaboration, Support: SupportSupported,
+		Availability: AvailabilityUnknown,
+		Evidence:     "shared SDK host-controlled collaboration; admission and host policy required"}
+	for i := range s.Features {
+		if s.Features[i].Feature == host.Feature {
+			s.Features[i] = host
+			return s
+		}
+	}
+	s.Features = append(s.Features, host)
+	return s
 }
 
 // BackendCapabilities optionally supplies cached observations for a logical
@@ -168,9 +246,9 @@ func (a *Agent) Capabilities() (CapabilitySnapshot, error) {
 				}
 			}
 		}
-		return snapshot, err
+		return withHostCollaboration(snapshot), err
 	}
-	return CapabilitySnapshot{Provider: c.config.Provider, State: "unknown"}, nil
+	return withHostCollaboration(CapabilitySnapshot{Provider: c.config.Provider, State: "unknown"}), nil
 }
 
 type capabilityCache struct {

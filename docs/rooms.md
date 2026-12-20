@@ -56,6 +56,9 @@ C5 visibility and grants. Do not serialize a full host snapshot into model promp
 Bundled native HTTP tool calls still lack verified work-origin authority and return
 `ErrCollaborationOrigin`; room construction does not change that provider limit.
 Trusted Go backends may invoke prepared tools using their actual Run context.
+Use [cached collaboration preflight](collaboration-preflight.md) before setup to
+distinguish ordinary tools, host coordination and privileged model invocation.
+The same guide describes a complete host-mediated native-text flow.
 
 ## Persistent and bounded lifetimes
 
