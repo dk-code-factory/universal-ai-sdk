@@ -128,15 +128,20 @@ func checkpointBuildIdentityIndex(rows []checkpointStateRecord, content checkpoi
 			x.instances[v.AgentID] = v
 		case "work":
 			v := r.Work
-			natural.a = v.WorkID
-			x.works[natural.a] = checkpointWorkIdentity{
+			if _, exists := x.works[v.WorkID]; exists {
+				return nil, checkpointFailure(errCheckpointInvalid, "graph_owner_identity", nil)
+			}
+			x.works[v.WorkID] = checkpointWorkIdentity{
 				Mode: v.Mode, OwnerRevision: v.OwnerRevision, Deadline: v.Deadline,
 				MaxNativeAttempts: v.MaxNativeAttempts, MaxRepairsPerRoot: v.MaxRepairsPerRoot,
 			}
 		case "assignment":
 			v := r.Assignment
-			natural.a, natural.b, natural.epoch = v.WorkID, v.AssignmentID, v.Epoch
-			x.assignments[checkpointAssignmentKey{v.WorkID, v.AssignmentID, v.Epoch}] = checkpointAssignmentIdentity{
+			key := checkpointAssignmentKey{v.WorkID, v.AssignmentID, v.Epoch}
+			if _, exists := x.assignments[key]; exists {
+				return nil, checkpointFailure(errCheckpointInvalid, "graph_owner_identity", nil)
+			}
+			x.assignments[key] = checkpointAssignmentIdentity{
 				WorkID: v.WorkID, AssignmentID: v.AssignmentID, Participant: v.Participant, AgentID: v.AgentID,
 				PipelineStageID: v.PipelineStageID, Epoch: v.Epoch, Supervisor: v.Supervisor, Unowned: v.Unowned, Retired: v.Retired,
 			}
@@ -195,10 +200,13 @@ func checkpointBuildIdentityIndex(rows []checkpointStateRecord, content checkpoi
 		case "lifecycle", "genesis":
 			natural.a = ""
 		}
-		if seen[natural] {
-			return nil, checkpointFailure(errCheckpointInvalid, "graph_owner_identity", nil)
+		// Work and assignment indexes already enforce these exact owner keys.
+		if r.Kind != "work" && r.Kind != "assignment" {
+			if seen[natural] {
+				return nil, checkpointFailure(errCheckpointInvalid, "graph_owner_identity", nil)
+			}
+			seen[natural] = true
 		}
-		seen[natural] = true
 		var task string
 		var binding checkpointTaskBinding
 		if v := r.Assignment; v != nil && v.TaskID != "" {
