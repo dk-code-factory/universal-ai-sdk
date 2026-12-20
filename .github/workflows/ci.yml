@@ -58,7 +58,10 @@ jobs:
       - run: go mod download
       - run: go mod verify
       - name: Require parallel top-level tests
-        run: go test -count=1 -run '^TestTopLevelTestsUseParallel$' .
+        # Reuse race-instrumented compilation in the suite below.
+        run: go test -race -count=1 -run '^TestTopLevelTestsUseParallel$' .
+        env:
+          GORACE: atexit_sleep_ms=0
       # Keep the largest package on its own runner. Supporting packages run
       # below so their race workloads do not compete for the same CPUs.
       - run: go test -race -count=1 -timeout=20m -skip '^TestCheckpointCapacityDefaultActual500$' .
