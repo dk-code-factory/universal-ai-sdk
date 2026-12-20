@@ -110,6 +110,7 @@ func checkpointBuildIdentityIndex(rows []checkpointStateRecord, content checkpoi
 		}
 		x.records[key] = r
 		natural := identity{kind: r.Kind, a: r.ID}
+		checkNatural := true
 		switch r.Kind {
 		case "participant":
 			v := *r.Participant
@@ -127,6 +128,7 @@ func checkpointBuildIdentityIndex(rows []checkpointStateRecord, content checkpoi
 			x.participants[[2]string{v.Participant, v.AgentID}], x.aliases[v.Participant] = v, true
 			x.instances[v.AgentID] = v
 		case "work":
+			checkNatural = false
 			v := r.Work
 			if _, exists := x.works[v.WorkID]; exists {
 				return nil, checkpointFailure(errCheckpointInvalid, "graph_owner_identity", nil)
@@ -136,6 +138,7 @@ func checkpointBuildIdentityIndex(rows []checkpointStateRecord, content checkpoi
 				MaxNativeAttempts: v.MaxNativeAttempts, MaxRepairsPerRoot: v.MaxRepairsPerRoot,
 			}
 		case "assignment":
+			checkNatural = false
 			v := r.Assignment
 			key := checkpointAssignmentKey{v.WorkID, v.AssignmentID, v.Epoch}
 			if _, exists := x.assignments[key]; exists {
@@ -199,9 +202,11 @@ func checkpointBuildIdentityIndex(rows []checkpointStateRecord, content checkpoi
 			x.replacements[v.RequestID] = v
 		case "lifecycle", "genesis":
 			natural.a = ""
+		case "delivery", "report", "status", "physical", "fence", "effect", "policy":
+			// Their natural keys are exactly the record keys checked above.
+			checkNatural = false
 		}
-		// Work and assignment indexes already enforce these exact owner keys.
-		if r.Kind != "work" && r.Kind != "assignment" {
+		if checkNatural {
 			if seen[natural] {
 				return nil, checkpointFailure(errCheckpointInvalid, "graph_owner_identity", nil)
 			}
