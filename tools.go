@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/dkropachev/universal-ai-sdk/internal/schema"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 	"github.com/santhosh-tekuri/jsonschema/v6/kind"
 )
@@ -27,23 +28,8 @@ func compileTool(tool Tool) (*jsonschema.Schema, error) {
 }
 
 func compileToolJSON(data []byte) (*jsonschema.Schema, error) {
-	c := jsonschema.NewCompiler()
-	// Schemas are self-contained: never fetch remote references during work.
-	c.UseLoader(noSchemaNetwork{})
-	schema, err := jsonschema.UnmarshalJSON(bytes.NewReader(data))
-	if err != nil {
-		return nil, err
-	}
-	if err := c.AddResource("urn:tool", schema); err != nil {
-		return nil, err
-	}
-	return c.Compile("urn:tool")
-}
-
-type noSchemaNetwork struct{}
-
-func (noSchemaNetwork) Load(string) (any, error) {
-	return nil, errors.New("tool schemas must use local references")
+	compiled, _, err := schema.Compile(data, "urn:tool", errors.New("tool schemas must use local references"))
+	return compiled, err
 }
 func checkToolSchema(tool Tool) error { _, err := compileTool(tool); return err }
 
